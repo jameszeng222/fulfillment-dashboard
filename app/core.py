@@ -164,6 +164,10 @@ def new_sid() -> str:
     return secrets.token_urlsafe(32)
 
 
+def managed_hub_site():
+    return setting("FULFILLMENT_HUB_SITE").lower() == "true"
+
+
 def session_seconds():
     try:
         seconds = int(setting("SESSION_TTL_SEC") or SESSION_TTL_HOURS * 3600)
@@ -226,17 +230,23 @@ def current_user(request: Request) -> dict | None:
     sid = request.cookies.get(SESSION_COOKIE)
     if not sid:
         return None
+    hub = managed_hub_site()
+    # Only the legacy cloud-invite path needs the account marker.
+    marker = "" if hub else ", u.password_hash"
     with ops() as con:
-        row = con.execute("""
-            SELECT s.username, s.expires_at, u.display_name, u.role, u.team, u.active, u.password_hash
+        row = con.execute(f"""
+            SELECT s.username, s.expires_at, u.display_name, u.role, u.team, u.active{marker}
             FROM sessions s JOIN users u ON u.username = s.username
             WHERE s.sid = ?
         """, (sid,)).fetchone()
-    if not row:
-        return None
-    if (datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc)
-            or not row["active"] or not allowed_session_account(row)):
-        return None
+        if not row or not row["active"] or datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+            return None
+        if hub:
+            from .ops_auth import bound_to_hub
+            if not allowed_online_account(row["username"]) or not bound_to_hub(con, row["username"]):
+                return None
+        elif not allowed_session_account(row):
+            return None
     return {
         "username": row["username"],
         "display_name": row["display_name"] or row["username"],

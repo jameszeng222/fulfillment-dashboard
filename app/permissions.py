@@ -13,25 +13,13 @@ SEARCH_LIMIT = 20
 ROLE_LABELS = {key: item["label"] for key, item in core.ROLES.items()}
 
 
-def hub_mode():
-    return core.setting("FULFILLMENT_HUB_SITE").lower() == "true"
-
-
-def bound_to_hub(db, username):
-    return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ops_oauth_identity'").fetchone() and
-                db.execute("SELECT 1 FROM ops_oauth_identity WHERE provider=? AND username=?",
-                           (ops_auth.provider_key(), username)).fetchone())
-
-
 def has_access_link(user):
-    if not hub_mode() or user.get("preview") or user.get("openTest"):
-        return False
-    with core.ops() as db:
-        return bound_to_hub(db, user["username"])
+    # current_user has already verified the account's hub binding in managed mode.
+    return core.managed_hub_site() and not user.get("preview") and not user.get("openTest")
 
 
 def site_account(request, db, *, admin=False):
-    if not hub_mode():
+    if not core.managed_hub_site():
         raise HTTPException(404, "权限管理仅用于中枢站点")
     if core.open_test_enabled():
         raise HTTPException(403, "开放测试账号不能管理权限")
@@ -47,7 +35,7 @@ def site_account(request, db, *, admin=False):
         raise HTTPException(401, "未登录或会话已过期")
     if admin and not core.can(account, "manage_permissions"):
         raise HTTPException(403, "只有本站管理员可以管理角色")
-    if not bound_to_hub(db, account["username"]):
+    if not ops_auth.bound_to_hub(db, account["username"]):
         raise HTTPException(403, "只有已绑定中枢的站内账号可以访问此功能")
     return account
 

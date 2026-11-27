@@ -1,6 +1,7 @@
 """Exercise the FastAPI OPS integration without network access or production data."""
 import asyncio
 from contextlib import closing, nullcontext
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from hashlib import sha256
 from http.cookies import SimpleCookie
@@ -182,6 +183,51 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(self.browser.request("/api/logout", "POST", headers={**csrf, "origin": HUB})[0], 403)
         self.assertEqual(self.browser.request("/api/logout", "POST", headers=csrf)[0], 200)
         self.assertEqual(self.browser.request("/api/me")[0], 401)
+
+    def test_managed_hub_session_outlives_access_token_but_has_a_fixed_end(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": "43200"}):
+            status, headers, _ = self.browser.request(self.begin("/my-access"))
+            self.assertEqual((status, headers[b"location"]), (303, b"/my-access"))
+            for option in (b"Max-Age=43200", b"Secure", b"HttpOnly", b"SameSite=lax"):
+                self.assertIn(option, headers[b"set-cookie"])
+            self.assertEqual(self.token_calls, 1)
+            started = datetime.now(timezone.utc)
+            with patch.object(core, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = started + timedelta(hours=1)
+                status, headers, body = self.browser.request("/api/me")
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"set-cookie", headers)
+                self.assertEqual(json.loads(body)["role"], "admin")
+                self.assertEqual(self.token_calls, 1)
+                clock.now.return_value = started + timedelta(hours=12, seconds=1)
+                self.assertEqual(self.browser.request("/api/me")[0], 401)
+
+    def test_managed_hub_session_still_checks_role_activation_binding_and_logout(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": "28800"}):
+            status, headers, _ = self.browser.request(self.begin("/my-access"))
+            self.assertEqual(status, 303)
+            self.assertIn(b"Max-Age=28800", headers[b"set-cookie"])
+            with core.ops() as db:
+                db.execute("UPDATE users SET role='viewer' WHERE username='operator'")
+            self.assertEqual(self.browser.request("/permissions")[0], 403)
+            profile = json.loads(self.browser.request("/api/me")[2])
+            self.assertEqual(profile["role"], "viewer")
+            with core.ops() as db:
+                db.execute("UPDATE users SET active=0 WHERE username='operator'")
+            self.assertEqual(self.browser.request("/api/me")[0], 401)
+            with core.ops() as db:
+                db.execute("UPDATE users SET active=1 WHERE username='operator'")
+                db.execute("DELETE FROM ops_oauth_identity WHERE username='operator'")
+            self.assertEqual(self.browser.request("/api/me")[0], 401)
+            with core.ops() as db:
+                db.execute("INSERT INTO ops_oauth_identity VALUES (?, ?, 'operator')",
+                           (ops_auth.provider_key(), "stable-subject"))
+            csrf = {"x-csrf-token": profile["csrf"], "origin": SITE}
+            stale_cookie = self.browser.cookies[core.SESSION_COOKIE].value
+            self.assertEqual(self.browser.request("/api/logout", "POST", headers=csrf)[0], 200)
+            self.assertEqual(self.browser.request("/api/me", headers={
+                "cookie": f"{core.SESSION_COOKIE}={stale_cookie}",
+            })[0], 401)
 
     def test_account_modes(self):
         with core.ops() as db:

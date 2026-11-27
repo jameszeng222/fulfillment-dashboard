@@ -78,7 +78,7 @@ class PermissionsTests(unittest.TestCase):
         inactive = self.add_user("inactive", "admin", active=False)
         local_browser = self.login("local-admin")
         self.assertEqual(local_browser.request("/permissions")[0], 403)
-        self.assertFalse(json.loads(local_browser.request("/api/me")[2])["siteAccess"])
+        self.assertEqual(local_browser.request("/api/me")[0], 401)
         self.assertEqual(self.login("viewer-v", -60).request(BASE + "/me")[0], 401)
         for ident in (local, other, inactive):
             self.assertEqual(self.change(self.admin, f"{BASE}/accounts/{ident}/role", headers=self.headers(self.admin)), 404)
@@ -146,4 +146,4 @@ class PermissionsTests(unittest.TestCase):
         with core.ops() as db:
             db.execute("DROP TABLE ops_oauth_identity")
         self.assertEqual(self.admin.request("/permissions")[0], 403)
-        self.assertFalse(json.loads(self.admin.request("/api/me")[2])["siteAccess"])
+        self.assertEqual(self.admin.request("/api/me")[0], 401)

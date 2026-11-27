@@ -124,6 +124,12 @@ def provider_key():
     return https_url("OPS_USERINFO_URL") + "|" + setting("OPS_CLIENT_ID")
 
 
+def bound_to_hub(db, username):
+    return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ops_oauth_identity'").fetchone()
+                and db.execute("SELECT 1 FROM ops_oauth_identity WHERE provider=? AND username=?",
+                               (provider_key(), username)).fetchone())
+
+
 def signup_role():
     value = setting("OPS_SIGNUP_ROLE").lower()
     return value if value in core.ROLES else "viewer"
@@ -181,7 +187,10 @@ def callback(request: Request):
     username = resolve_user(profile)
     if not username or not core.allowed_online_account(username):
         return failed("access", target)
-    max_age = min(ttl, core.session_seconds())
+    # The hub access token is only used to verify identity during this login.
+    # The managed site's independently revocable session follows its local lifetime.
+    local_ttl = core.session_seconds()
+    max_age = local_ttl if core.managed_hub_site() else min(ttl, local_ttl)
     sid, _ = core.create_session(username, ip=request.client.host if request.client else "",
                                  ua=request.headers.get("user-agent", ""), max_age=max_age)
     core.drop_session(request.cookies.get(core.SESSION_COOKIE, ""))
