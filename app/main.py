@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, tracking_full
+from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, permissions, tracking_full
 from .ops_gateway import GatewayError
 from .api import router
 from .pages_api import router as pages_router
@@ -49,6 +49,7 @@ app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_m
 app.include_router(tracking_sync_router)
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
+app.include_router(permissions.router)
 app.include_router(cloud_login.router)
 app.include_router(cloud_sharing.router)
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
@@ -106,6 +107,19 @@ def sharing_page(request: Request):
         return ops_auth.redirect("/login")
     cloud_sharing.require_sharing(request)
     return _page("sharing.html")
+
+
+@app.get("/my-access", response_class=HTMLResponse)
+@app.get("/permissions", response_class=HTMLResponse)
+def permission_page(request: Request):
+    try:
+        permissions.require_page_access(request, admin=request.url.path == "/permissions")
+    except HTTPException as error:
+        if error.status_code == 401:
+            return ops_auth.redirect("/login?" + urlencode({"next": request.url.path}))
+        raise
+    return FileResponse(TPL / "permissions.html", media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/assistant.html")

@@ -40,7 +40,7 @@ def local_login_enabled():
 
 
 def next_path(value):
-    return value if value in ("/", "/assistant.html") else "/"
+    return value if value in ("/", "/assistant.html", "/my-access", "/permissions") else "/"
 
 
 def redirect(path):

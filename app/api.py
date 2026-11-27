@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from track17 import OFFICIAL_STATUS
 
-from . import alert_history, channel_groups, cloud_login, core, ops_auth, ops_assistant, public_preview
+from . import alert_history, channel_groups, cloud_login, core, ops_auth, ops_assistant, permissions, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
 from . import track_lookup
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
@@ -100,6 +100,7 @@ def me(request: Request, response: Response):
     session = {} if u.get("openTest") else {"csrf": core.csrf_token(request.cookies[core.SESSION_COOKIE])}
     return {**u, **session,
             "dataRevision": _revision(),
+            "siteAccess": permissions.has_access_link(u),
             "cloudSharing": u["role"] == "admin" and cloud_login.enabled() and not core.public_preview_enabled(),
             "opsAssistant": ops_assistant.can_use(u) and any(ops_assistant.configured().values())}
 

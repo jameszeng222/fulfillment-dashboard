@@ -3686,6 +3686,14 @@ run(async function boot() {
   $('#opsAssistant').hidden = !ME.opsAssistant;
   $('#openChannelGroups').hidden = !ME.can_edit;
   $('#channelGroupAction').hidden = !ME.can_edit;
+  const accessLink = $('#siteAccess');
+  if (accessLink) {
+    accessLink.hidden = !ME.siteAccess;
+    if (ME.siteAccess && ME.role === 'admin') {
+      accessLink.href = '/permissions';
+      accessLink.textContent = '权限管理';
+    }
+  }
   $('#cloudSharing').hidden = !ME.cloudSharing;
   $('#logout').hidden = ME.preview || ME.openTest;
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';

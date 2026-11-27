@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>站内权限 · 履约监控系统</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .access {max-width:860px;margin:32px auto;padding:0 16px;display:grid;gap:16px}
+  .access-head,.access-form,.access-row,.access-actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .access-head,.access-row {justify-content:space-between}
+  .access .card {padding:20px}
+  .access h1 {font-size:23px}
+  .access h2 {font-size:16px;margin-bottom:10px}
+  .access p {color:var(--ink2);line-height:1.6;margin:8px 0}
+  .access-form {align-items:flex-end;margin-top:12px}
+  .access-form .field {flex:1;min-width:160px;margin:0}
+  .access-row {padding:12px 0;border-top:1px solid var(--line)}
+  .access-name {overflow-wrap:anywhere}
+  .access-meta {color:var(--ink2);margin-top:4px}
+  .access-actions select {padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+  .access .err {color:var(--bad);min-height:0}
+</style>
+</head>
+<body>
+<main class="access">
+  <header class="access-head">
+    <h1 id="accessHeading">我的权限</h1>
+    <a class="btn ghost" href="/">返回履约监控</a>
+  </header>
+  <section class="card" aria-labelledby="currentHeading">
+    <h2 id="currentHeading">当前账号</h2>
+    <p id="currentAccess" role="status">正在加载…</p>
+    <p>申请调整角色时，请将本站账号编号提供给负责授权的管理员。编号不是密码，也不能用于登录。</p>
+  </section>
+  <section class="card" id="manageAccess" aria-labelledby="manageHeading" hidden>
+    <h2 id="manageHeading">分配站内角色</h2>
+    <p>只管理已登录建档的中枢站内账号。变更即时生效并保留审计记录，不影响中枢平台权限或 Cloudflare 站点。</p>
+    <form class="access-form" id="accountSearch" autocomplete="off">
+      <div class="field">
+        <label for="accountQuery">完整显示名或本站账号编号（例如 #123）</label>
+        <input id="accountQuery" required maxlength="120">
+      </div>
+      <button class="btn" type="submit">查询账号</button>
+    </form>
+    <p id="searchNotice" role="status"></p>
+    <div id="matchedAccounts"></div>
+  </section>
+  <p class="err" id="accessError" role="alert" hidden></p>
+  <section class="card" aria-labelledby="rolesHeading">
+    <h2 id="rolesHeading">角色说明</h2>
+    <p><strong>本站管理员</strong>：可管理站内角色、业务规则和渠道 SLA，也可处理日常履约事项。</p>
+    <p><strong>物流专员</strong>：可处理预警、写备注和归档，并按现有权限维护渠道分组和轨迹规则。</p>
+    <p><strong>客服专员</strong>：可处理预警、写备注和维护渠道分组、轨迹规则，不可归档。</p>
+    <p><strong>只读</strong>：不可编辑业务记录；仍可按现有权限查看报表和单据明细。</p>
+    <p>此页分配的是现有角色，不配置板块隐藏或按仓库、平台隔离数据。</p>
+  </section>
+</main>
+<script src="/static/permissions.js" defer></script>
+</body>
+</html>
