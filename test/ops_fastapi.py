@@ -185,10 +185,10 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(self.browser.request("/api/me")[0], 401)
 
     def test_managed_hub_session_outlives_access_token_but_has_a_fixed_end(self):
-        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": "43200"}):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": ""}):
             status, headers, _ = self.browser.request(self.begin("/my-access"))
             self.assertEqual((status, headers[b"location"]), (303, b"/my-access"))
-            for option in (b"Max-Age=43200", b"Secure", b"HttpOnly", b"SameSite=lax"):
+            for option in (b"Max-Age=2592000", b"Secure", b"HttpOnly", b"SameSite=lax"):
                 self.assertIn(option, headers[b"set-cookie"])
             self.assertEqual(self.token_calls, 1)
             started = datetime.now(timezone.utc)
@@ -199,7 +199,9 @@ class OpsTests(unittest.TestCase):
                 self.assertNotIn(b"set-cookie", headers)
                 self.assertEqual(json.loads(body)["role"], "admin")
                 self.assertEqual(self.token_calls, 1)
-                clock.now.return_value = started + timedelta(hours=12, seconds=1)
+                clock.now.return_value = started + timedelta(days=29, hours=23)
+                self.assertEqual(self.browser.request("/api/me")[0], 200)
+                clock.now.return_value = started + timedelta(days=30, seconds=1)
                 self.assertEqual(self.browser.request("/api/me")[0], 401)
 
     def test_managed_hub_session_still_checks_role_activation_binding_and_logout(self):

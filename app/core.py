@@ -20,7 +20,8 @@ DUCK_DB = fact_database()
 OPS_DB = operations_database()
 
 SESSION_COOKIE = "fd_session"
-SESSION_TTL_HOURS = 12
+DEFAULT_SESSION_SECONDS = 12 * 3600
+HUB_SESSION_SECONDS = 30 * 86400
 CLOUD_VIEWER_MARKER = "!cloud-viewer-invite"
 
 OPERATIONS = frozenset({"edit", "archive", "export"})
@@ -169,11 +170,14 @@ def managed_hub_site():
 
 
 def session_seconds():
+    hub = managed_hub_site()
+    default = HUB_SESSION_SECONDS if hub else DEFAULT_SESSION_SECONDS
+    maximum = HUB_SESSION_SECONDS if hub else 86400
     try:
-        seconds = int(setting("SESSION_TTL_SEC") or SESSION_TTL_HOURS * 3600)
-        return seconds if 60 <= seconds <= 86400 else SESSION_TTL_HOURS * 3600
+        seconds = int(setting("SESSION_TTL_SEC") or default)
     except ValueError:
-        return SESSION_TTL_HOURS * 3600
+        return default
+    return seconds if 60 <= seconds <= maximum else default
 
 
 def secure_cookie(request):
