@@ -198,13 +198,15 @@ def require_same_origin(request):
         raise HTTPException(403, "请求来源校验失败")
 
 
-def require_csrf(request):
+def require_csrf(request, *, strict=False):
     require_same_origin(request)
-    if core.open_test_enabled():
+    if not strict and core.open_test_enabled():
         return
     sid = request.cookies.get(core.SESSION_COOKIE)
     browser_request = request.headers.get("origin") or request.headers.get("sec-fetch-site")
-    if sid and (setting("OPS_CLIENT_ID") or browser_request):
+    if strict and not sid:
+        raise HTTPException(403, "安全校验失败，请刷新页面后重试")
+    if sid and (strict or setting("OPS_CLIENT_ID") or browser_request):
         supplied = request.headers.get("x-csrf-token", "")
         if not supplied.isascii() or not secrets.compare_digest(supplied, core.csrf_token(sid)):
             raise HTTPException(403, "安全校验失败，请刷新页面后重试")

@@ -28,7 +28,7 @@ const states = { open: ['gray', '待处理'], claimed: ['blue', '已认领'], ha
   resolved: ['ok', '已解决'], recovered: ['ok', '已不再命中'], archived: ['m', '已归档'] };
 const actions = { resolve: '标记解决', archive: '归档' };
 const allowedActions = () => Object.entries(actions).filter(([key]) =>
-  ME.can_edit && (key !== 'archive' || ['admin', 'logistics'].includes(ME.role)));
+  ME.can_edit && (key !== 'archive' || can('archive')));
 const stateBadge = state => {
   const [tone, label] = states[state] || ['gray', state];
   return `<span class="badge ${tone}">${esc(label)}</span>`;
@@ -38,6 +38,7 @@ const jsonPost = (path, body) => api(path, {
 });
 
 let ME = null, META = null, RULES = null;
+const can = capability => ME?.capabilities?.[capability] === true;
 let lastImportAt = null;
 let snapshotAt = null;
 let metaFetch = null, metaFetchRevision = '';
@@ -388,21 +389,30 @@ function run(work) {
   return Promise.resolve().then(work).catch(error => toast(error.message));
 }
 
-function exportCsv(name, fields, rows) {
-  if (!rows.length) return toast('当前没有可导出的数据');
-  const csvCell = value => {
-    let text = String(value ?? '');
-    if (/^\s*[=+@\-]/.test(text) || /^\d{15,}$/.test(text)) text = "'" + text;
-    return '"' + text.replaceAll('"', '""') + '"';
-  };
-  const content = [fields.map(([label]) => label), ...rows.map(row => fields.map(([, get]) => get(row)))]
-    .map(row => row.map(csvCell).join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\ufeff', content], { type: 'text/csv;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name + '.csv';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+async function downloadReport(button, kind, params = '') {
+  if (!can('export')) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/exports/' + kind + (params ? '?' + params : ''), {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: {'X-CSRF-Token': ME.csrf}, signal: AbortSignal.timeout(30_000),
+    });
+    if (response.status === 401) { location.href = '/login'; return; }
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(typeof error.detail === 'string' ? error.detail : '导出失败，请检查筛选条件后重试');
+    }
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const filename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    if (!filename) throw new Error('未收到导出文件');
+    const link = document.createElement('a');
+    link.download = decodeURIComponent(filename);
+    link.href = URL.createObjectURL(await response.blob());
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', rules: '数据与规则' };
@@ -829,11 +839,12 @@ function renderChannelGroups(data) {
   const host = $('#channelGroupRulesBody');
   host.innerHTML = data.groups.map(group => `<tr><td><b>${esc(group.name)}</b></td>
     <td><ul class="channel-group-members">${group.channels.map(channel => `<li>${esc(channel)}</li>`).join('')}</ul></td>
-    ${ME.can_edit ? `<td><button type="button" class="btn ghost sm" data-edit-group="${esc(group.name)}">编辑</button></td>` : ''}</tr>`)
-    .join('') || blankRow(ME.can_edit ? 3 : 2, '暂无自定义渠道分组');
+    ${can('configure') ? `<td><button type="button" class="btn ghost sm" data-edit-group="${esc(group.name)}">编辑</button></td>` : ''}</tr>`)
+    .join('') || blankRow(can('configure') ? 3 : 2, '暂无自定义渠道分组');
 }
 
 async function openChannelGroups(button, name = '') {
+  if (!can('configure')) return;
   button.disabled = true;
   try {
     const [settings] = await Promise.all([api(channelGroupPath), loadMeta()]);
@@ -889,6 +900,7 @@ function renderChannelGroupOptions() {
 }
 
 async function saveChannelGroup(remove) {
+  if (!can('configure')) return;
   const active = $('#channelGroupChoice').value;
   const name = $('#channelGroupName').value.trim();
   const error = $('#channelGroupError');
@@ -1261,6 +1273,8 @@ let TF = null;
 let AF = null;
 const alertFiltersByMode = {};
 let trackRows = [];
+let trackExportQuery = '';
+let alertsExportQuery = '';
 let trackPage = 1;
 let trackPageSize = 40;
 let renderedTrack = null;
@@ -1302,6 +1316,7 @@ function setTrackMode(mode) {
     $('#alertChips').replaceChildren();
     $('#alertPager').replaceChildren();
     alertRows = [];
+    alertsExportQuery = '';
   }
   trackMode = mode;
   if (mode !== 'tracking') AF = alertFiltersByMode[mode] || null;
@@ -1313,7 +1328,7 @@ function setTrackMode(mode) {
   $('#alertListTitle').textContent = archived ? '归档列表' : '预警处理清单';
   $('#alertListNote').textContent = archived ? '按归档时间从近到远' :
     '按出库时间从近到远 · Postnet 预警暂缓显示';
-  $('#alertBatch').hidden = $('#alertSelectColumn').hidden = archived;
+  $('#alertBatch').hidden = $('#alertSelectColumn').hidden = archived || !ME?.can_edit;
   $('#alertHandlerColumn').hidden = !archived;
   document.querySelectorAll('#trackTabs button').forEach(btn =>
     btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode)));
@@ -1615,6 +1630,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
     return loadTrack(lastPage, false, d.size);
   }
   trackRows = d.rows;
+  trackExportQuery = d.rows.length ? trackRowsPath(f, d.page, d.size).split('?')[1] : '';
   trackPage = d.page;
   trackPageSize = d.size;
   lastTrackingQuery = query || '';
@@ -1719,10 +1735,12 @@ async function loadAlerts(page = 1) {
   await loadMeta();
   if (VIEW !== 'track' || trackMode !== mode) return;
   prepareAlerts();
-  const d = await latest('alerts', '/api/alerts?' + qs({ ...readF(AF), view: archived ? 'archive' : 'pending' }, page, 40));
+  const query = qs({ ...readF(AF), view: archived ? 'archive' : 'pending' }, page, 40);
+  const d = await latest('alerts', '/api/alerts?' + query);
   if (!d || VIEW !== 'track' || trackMode !== mode) return;
   if (!d.rows.length && d.total && page > 1) return loadAlerts(Math.ceil(d.total / d.size));
   alertRows = d.rows;
+  alertsExportQuery = d.rows.length ? query : '';
   alertPage = d.page;
   AF._info.textContent = `共 ${fmt(d.total)} 条${archived ? '归档' : '待处理'}`;
   const categories = $('#alertChips');
@@ -1737,7 +1755,7 @@ async function loadAlerts(page = 1) {
     (button || AF.rule).focus({preventScroll: true});
   }
   $('#alertBody').innerHTML = d.rows.length ? d.rows.map((r, index) => `
-    <tr>${archived ? '' : `<td class="check"><input type="checkbox" data-alert-index="${index}" aria-label="选择这条预警" ${ME.can_edit ? '' : 'disabled'}></td>`}
+    <tr>${archived || !ME.can_edit ? '' : `<td class="check"><input type="checkbox" data-alert-index="${index}" aria-label="选择这条预警"></td>`}
       <td>${orderButton(r.order_no, r.tracking_no)}</td>
       <td class="mono">${esc(r.shipped_at || r.shipped_date || '—')}</td>
       <td>${durationText(r.transport_minutes)}</td>
@@ -1748,7 +1766,7 @@ async function loadAlerts(page = 1) {
       <td>${measure(r.days, ' 天')}</td>
       ${archived ? `<td>${esc(r.handled_by || '—')}<small class="cell-sub">${esc(syncTime(r.handle_at))}</small>
         ${allowedActions().some(([action]) => action === 'archive') ? `<button class="btn ghost sm" type="button" data-undo-archive="${index}">撤销归档</button>` : ''}</td>` : ''}
-    </tr>`).join('') : blankRow(9, archived ? '没有符合条件的归档记录' : '没有符合条件的待处理预警');
+    </tr>`).join('') : blankRow(archived || ME.can_edit ? 9 : 8, archived ? '没有符合条件的归档记录' : '没有符合条件的待处理预警');
   pager($('#alertPager'), d.total, d.page, d.size, p => run(() => loadAlerts(p)));
    $('#alertBody').querySelectorAll('[data-undo-archive]').forEach(button => {
      button.onclick = () => run(() => {
@@ -1811,6 +1829,7 @@ const CHANNEL_DIMENSIONS = {lastmile:'C 端渠道',group:'自定义渠道'};
 const CHANNEL_BASE_CRITERIA = {filters:{date_basis:DEFAULT_DATE_BASIS}, basis:'shipped', dimension:'lastmile'};
 let renderedChannels = null;
 let renderedChannelFilters = {};
+let channelsExportQuery = '';
 /* ---------------- 组合筛选 ---------------- */
 const filterPresetWidgets = new WeakMap();
 
@@ -1884,7 +1903,8 @@ function attachFilterPresets(scope, label, host, refs, {
   const manage = el('button','btn ghost sm','管理组合');
   save.type = manage.type = 'button';
   actions.append(save, manage);
-  panel.append(list, actions);
+  panel.append(list);
+  if (ME.can_edit) panel.append(actions);
   root.append(trigger, panel);
 
   const active = () => preferences.items.find(item => item.id === applied && signature(item.criteria) === signature(read()));
@@ -2193,6 +2213,7 @@ async function loadChannels() {
   if (!CF || VIEW !== 'channels' || channelMode !== 'timing' || !CF.validate()) return;
   const criteria = {filters:readF(CF), basis:channelBasis, dimension:channelDimension};
   const {dimension, filters} = criteria;
+  const path = channelQuery(criteria);
   const loading = $('#channelLoading');
   const results = $('#channelResults');
   const currentResult = Boolean(renderedChannels);
@@ -2200,8 +2221,8 @@ async function loadChannels() {
   loading.textContent = '正在读取渠道时效…';
   results.setAttribute('aria-busy', 'true');
   try {
-    await presentReport('channels', channelQuery(criteria),
-      d => { if (dimension === channelDimension && (d.dimension || 'lastmile') === dimension) renderChannels(d, filters); },
+    await presentReport('channels', path,
+      d => { if (dimension === channelDimension && (d.dimension || 'lastmile') === dimension) renderChannels(d, filters, path); },
       {signal: AbortSignal.timeout(18_000)}, {oldVisible: currentResult});
   } catch (error) {
     if (VIEW === 'channels') {
@@ -2217,7 +2238,7 @@ async function loadChannels() {
   }
 }
 
-function renderChannels(d, filters) {
+function renderChannels(d, filters, path) {
   if (VIEW !== 'channels' || channelMode !== 'timing') return;
   const loading = $('#channelLoading'), results = $('#channelResults');
   loading.hidden = true;
@@ -2226,6 +2247,7 @@ function renderChannels(d, filters) {
   results.setAttribute('aria-busy', 'false');
   if (renderedChannels === d) return;
   renderedChannels = d;
+  channelsExportQuery = d.rows?.length && !d.snapshotFiltersSkipped ? new URL(path, location.origin).search : '';
   const dimension = d.dimension || 'lastmile';
   const dimensionLabel = CHANNEL_DIMENSIONS[dimension];
   $('#channelComparisonName').textContent = dimensionLabel + '时效对比';
@@ -2325,7 +2347,7 @@ function renderTrackRuleCards(counts) {
         <span><b>${fmt(stat.late)}</b> 节点超时</span><span><b>${fmt(stat.missing)}</b> 超时未见节点</span>
         <span><b>${fmt(stat.unverified)}</b> 待轨迹核对</span>
         ${stat.unknown_clock ? `<span><b>${fmt(stat.unknown_clock)}</b> 时区待确认</span>` : ''}</div>` : ''}
-      ${ME.can_edit ? `<button type="button" class="btn ghost sm" data-edit-track-rule="${esc(rule.key)}">编辑规则</button>` : ''}
+      ${can('configure') ? `<button type="button" class="btn ghost sm" data-edit-track-rule="${esc(rule.key)}">编辑规则</button>` : ''}
     </article>`;
   }).join('') || '<p class="tip">暂无规则</p>';
 }
@@ -2396,6 +2418,7 @@ function refreshTrackRuleForm() {
 }
 
 async function openTrackRule(key) {
+  if (!can('configure')) return;
   await loadMeta();
   if (!trajectorySettings) trajectorySettings = await api(trajectoryPath);
   const rule = trajectorySettings.rules.find(row => row.key === key);
@@ -2422,6 +2445,7 @@ async function openTrackRule(key) {
 }
 
 async function saveTrackRule(remove) {
+  if (!can('configure')) return;
   const form = $('#trackRuleForm');
   const {elements} = form;
   let items = trajectorySettings.rules.filter(rule => rule.key !== editingTrackRule);
@@ -2467,7 +2491,7 @@ function setupTrackExceptionControls() {
     setChannelMode(button.dataset.pane);
     showView('channels');
   };
-  $('#addTrackRule').hidden = !ME.can_edit;
+  $('#addTrackRule').hidden = !can('configure');
   $('#addTrackRule').onclick = () => run(() => openTrackRule(null));
   $('#trackRuleCards').onclick = event => {
     const target = event.target.closest('[data-edit-track-rule]');
@@ -3037,7 +3061,8 @@ function renderFullPull(job, available) {
   const detail = job?.detail || {};
   const active = ['queued', 'running'].includes(job?.status);
   const resume = job?.status === 'failed' && detail.total != null;
-  button.disabled = !ME.can_edit || !available || active || fullPullStarting;
+  button.hidden = !can('sync');
+  button.disabled = !can('sync') || !available || active || fullPullStarting;
   button.textContent = active ? '全量拉取中' : resume ? '继续拉取轨迹' : '全量拉取轨迹';
   progress.hidden = !detail.total;
   if (detail.total) {
@@ -3062,6 +3087,7 @@ function renderFullPull(job, available) {
 }
 
 async function startFullPull() {
+  if (!can('sync')) return;
   if (fullPullStarting || $('#startFullPull').disabled) return;
   fullPullStarting = true;
   $('#startFullPull').disabled = true;
@@ -3250,7 +3276,7 @@ function renderRules(d) {
         <span class="cat">${esc(r.category)}</span>
         <span class="badge ${r.enabled ? 'ok' : 'gray'}">${r.enabled ? '已启用' : '已停用'}</span>
         <span class="sp"></span>
-        ${ME.role === 'admin' ? `<button type="button" class="btn ghost sm" data-config-rule="${esc(r.key)}">配置</button>` : ''}
+        ${can('configure') ? `<button type="button" class="btn ghost sm" data-config-rule="${esc(r.key)}">配置</button>` : ''}
         <button type="button" class="btn ghost sm" data-rule-track="${esc(r.key)}">查看命中</button>
         <span class="hit">主预警 ${fmt(r.hits || 0)} 单</span>
       </div>
@@ -3285,19 +3311,19 @@ function renderSLATable() {
       }).join('')}
       <td>${measure(r.avgDays, ' 天')}</td>
       <td><span class="badge ${r.customized ? 'blue' : 'gray'}">${r.customized ? '独立配置' : '沿用初始值'}</span>
-        ${ME.role === 'admin' ? `<button type="button" class="btn ghost sm" data-config-sla="${esc(r.ch)}">编辑</button>` : ''}</td>
+        ${can('configure') ? `<button type="button" class="btn ghost sm" data-config-sla="${esc(r.ch)}">编辑</button>` : ''}</td>
     </tr>`).join('') || blankRow(10, '没有符合条件的当前渠道');
 }
 
 async function openConfiguration(kind, key) {
-  if (ME.role !== 'admin') return;
+  if (!can('configure')) return;
   if (!reportFresh(reportRecord('/api/rules'))) {
     const record = await fetchReport('/api/rules', {}, true);
     renderRules(record.data);
   }
   const isRule = kind === 'rule';
   const item = isRule ? RULES.rules.find(row => row.key === key) : RULES.channels.find(row => row.ch === key);
-  if (!item || ME.role !== 'admin') return;
+  if (!item || !can('configure')) return;
   const numberField = (name, label, value, min, max, step = 1) =>
     `<label><span>${label}</span><input name="${name}" type="number" value="${value}" min="${min}" max="${max}" step="${step}" required></label>`;
   activeConfiguration = { isRule, key, hasThreshold: item.threshold != null };
@@ -3323,6 +3349,7 @@ async function openConfiguration(kind, key) {
 
 async function saveConfiguration(event) {
   event.preventDefault();
+  if (!can('configure') || !activeConfiguration) return;
   const { isRule, key, hasThreshold } = activeConfiguration;
   const fields = new FormData(event.currentTarget);
   const body = isRule ? { enabled: fields.has('enabled'), level: fields.get('level'),
@@ -3681,11 +3708,14 @@ run(async function boot() {
     dataRevision = ME.dataRevision;
     revisionCheckedAt = performance.now();
   }
-  if (v === 'alerts' || v === 'archive') setTrackMode(v);
+  setTrackMode(v === 'alerts' || v === 'archive' ? v : 'tracking');
   if (v === 'channel-exceptions') setChannelMode('exceptions');
   $('#opsAssistant').hidden = !ME.opsAssistant;
-  $('#openChannelGroups').hidden = !ME.can_edit;
-  $('#channelGroupAction').hidden = !ME.can_edit;
+  $('#openChannelGroups').hidden = !can('configure');
+  $('#channelGroupAction').hidden = !can('configure');
+  for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
+    document.getElementById(id).hidden = !can('export');
+  }
   const accessLink = $('#siteAccess');
   if (accessLink) {
     accessLink.hidden = !ME.siteAccess;
@@ -3850,22 +3880,7 @@ run(async function boot() {
     const button = event.currentTarget;
     run(() => openChannelGroups(button));
   };
-  $('#exportChannelGroups').onclick = event => run(async () => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      const config = await api(channelGroupPath);
-      const exportedAt = new Date();
-      const payload = {...config,exportedAt:exportedAt.toISOString()};
-      const name = exportedAt.toLocaleString('sv-SE',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'}).replace(/[: ]/g,'-');
-      const href = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)+'\n'],{type:'application/json;charset=utf-8'}));
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = `自定义渠道_${name}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(href),1000);
-    } finally { button.disabled = false; }
-  });
+  $('#exportChannelGroups').onclick = function () { run(() => downloadReport(this, 'channel-groups')); };
   $('#channelGroupRulesBody').onclick = event => {
     const button = event.target.closest('[data-edit-group]');
     if (button) run(() => openChannelGroups(button, button.dataset.editGroup));
@@ -3884,43 +3899,19 @@ run(async function boot() {
     await reloadRules();
     toast('已刷新数据与规则');
   });
-  $('#exportTrack').onclick = () => exportCsv('履约轨迹-本页', [
-    '履约单号', '快递单号', '物流商', '当前渠道', 'C端承运商', '仓库', '目的国中文', '轨迹状态中文',
-    '轨迹子状态', '运输商代码', '主预警名称', '逐条事件数',
-  ].map(key => [key, row => row[key]]).concat([
-    ['平台名称', row => platformName(row.平台)], ['客户下单（北京时间）', row => row.支付时间],
-    ['履约单创建（北京时间）', row => row.创建时间], ['出库（北京时间）', row => row.签出时间],
-    ['运输时间', row => durationText(row.运输分钟)],
-    ['历史预警', row => row.历史预警?.rule_cn], ['处理人', row => row.历史预警?.handled_by],
-    ['处理时间（北京时间）', row => row.历史预警?.handle_at ? syncTime(row.历史预警.handle_at) : ''],
-    ['ERP / WMS 妥投（原始值）', row => row.签收时间], ['WMS 时间口径', row => row.WMS时间口径],
-    ['妥投统计来源', row => row.妥投统计来源],
-    ['17TRACK 妥投（当地时间或标注 UTC）', row => row.签收当地时间 || row.承运商签收时间 ?
-      trackTime(row.签收当地时间, row.承运商签收时间) : ''],
-    ['最新轨迹（当地时间或标注 UTC）', row => row.最新事件当地时间 || row.最新事件时间 ?
-      trackTime(row.最新事件当地时间, row.最新事件时间) : ''],
-  ]), trackRows);
-  $('#exportAlerts').onclick = () => exportCsv(trackMode === 'archive' ? '归档预警-本页' : '预警处理-本页', [
-    ['履约单号', row => row.order_no], ['运单号', row => row.tracking_no], ['预警', row => row.rule_cn],
-    ['履约出库时间（北京时间）', row => row.shipped_at || row.shipped_date],
-    ['级别', row => row.level], ['运输时间', row => durationText(row.transport_minutes)],
-    ...(trackMode === 'archive' ? [['处理人', row => row.handled_by], ['归档时间', row => syncTime(row.handle_at)]] : []),
-    ['当前物流渠道', row => row.current_channel], ['后台物流商', row => row.carrier], ['异常持续天数', row => row.days],
-  ], alertRows);
-  $('#exportChannels').onclick = () => {
-    if (!renderedChannels) return;
-    const basis = TIMING_BASIS[renderedChannels.basis].label;
-    const dimension = CHANNEL_DIMENSIONS[renderedChannels.dimension || 'lastmile'];
-    const dayLabel = CHANNEL_DAY_LABELS[channelDayMode];
-    exportCsv(`渠道时效-${dimension}-${basis}-${dayLabel}`, [
-    ['时效口径', () => basis],
-    ['妥投率计时', () => dayLabel],
-    [dimension, row => row.channel], ['单量', row => row.orders], ['有妥投时间', row => row.signed],
-    ['有效签收样本', row => row.samples], ['WMS 补算样本', row => row.fallbackSamples],
-    ['平均时效（天）', row => row.avgDays], ['P90（天）', row => row.p90Days],
-    ...DELIVERY_WINDOWS.map(days => [`${days}天内妥投率（${dayLabel}，%，按总单量）`, row => channelDeliveryRate(row, days)]),
-    ['SLA 在途超时', row => row.overdue], ['SLA 有效签收样本', row => row.sla_samples], ['SLA达成率（%）', row => row.slaRate],
-    ], channelRows);
+  $('#exportTrack').onclick = function () {
+    run(() => trackExportQuery ? downloadReport(this, 'track', trackExportQuery) : toast('当前没有可导出的数据'));
+  };
+  $('#exportAlerts').onclick = function () {
+    run(() => alertsExportQuery ? downloadReport(this, 'alerts', alertsExportQuery) : toast('当前没有可导出的数据'));
+  };
+  $('#exportChannels').onclick = function () {
+    run(() => {
+      if (!channelsExportQuery) return toast('当前没有可导出的数据');
+      const query = new URLSearchParams(channelsExportQuery);
+      query.set('day_mode', channelDayMode);
+      return downloadReport(this, 'channels', query);
+    });
   };
   $('#dClose').onclick = closeDrawer;
   $('#mask').onclick = closeDrawer;

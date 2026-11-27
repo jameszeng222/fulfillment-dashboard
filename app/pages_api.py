@@ -8,11 +8,11 @@ from functools import lru_cache
 from typing import Literal
 from unicodedata import normalize
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import alert_history, analytics_snapshot, channel_groups, core, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
+from . import alert_history, analytics_snapshot, channel_groups, core, exports, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
 from .carrier_delivery import (
     DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK, elapsed_minutes, reporting_facts, transport_minutes,
 )
@@ -183,15 +183,19 @@ class OverviewChannelGroups(BaseModel):
 
 
 @router.get("/overview/channel-groups")
+@router.post("/exports/channel-groups", response_class=Response)
 def overview_channel_groups(request: Request):
-    core.require_reader(request)
+    actor = exports.authorize(request) if request.method == "POST" else None
+    if not actor:
+        core.require_reader(request)
     with core.ops() as db:
-        return channel_groups.load(db)
+        config = channel_groups.load(db)
+    return exports.config_download(actor, config) if actor else config
 
 
 @router.put("/overview/channel-groups")
 def update_overview_channel_groups(body: OverviewChannelGroups, request: Request):
-    user = core.require_editor(request)
+    user = core.require_capability(request, "configure")
     groups, group_names, channel_names = [], set(), set()
     for item in body.groups:
         name = item.name.strip()
@@ -516,6 +520,7 @@ def analyze_track(body: TrackAnalysisScope, request: Request, interpret: bool = 
 
 
 @router.get("/track")
+@router.post("/exports/track", response_class=Response)
 def track(request: Request,
           page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
           q: str = "", month: str = "", wh: str = "", pf: str = "", cr: str = "",
@@ -525,9 +530,15 @@ def track(request: Request,
           sub: str = "", coverage: str = "", channel: str = "", week: str = "",
           date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "", resolved_only: bool = False,
           part: Literal["all", "rows", "summary"] = "all"):
-    if core.require_reader(request)["preview"]:
+    actor = exports.authorize(request) if request.method == "POST" else None
+    if actor:
+        exports.require_detail_period(start, end, month, week)
+        if (page - 1) * size >= exports.MAX_DETAIL_SCOPE:
+            raise HTTPException(404, "当前没有可导出的数据")
+        part = "rows"
+    elif core.require_reader(request)["preview"]:
         return public_preview.search("" if resolved_only else q, page, size)
-    selection, resolved = _track_selection(channel_group, resolved_only)
+    selection, resolved = _track_selection(channel_group, resolved_only and not actor)
     if resolved == {}:
         return {"total": 0, "page": page, "size": size, "rows": [], "statusSummary": [], "ruleSummary": []}
     cond, args = _track_conditions(q=q, month=month, wh=wh, pf=pf, cr=cr, cn=cn, tstat=tstat,
@@ -546,6 +557,27 @@ def track(request: Request,
     con = core.duck()
     try:
         facts = delivery_facts(con, core.active_facts(core.order_facts(con)))
+        export_ids = None
+        if actor:
+            # Bound the candidate order IDs before joining alert and tracking data.
+            base_cond, base_args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q,
+                                       lastmile=lastmile, channel=channel, date_basis=date_basis,
+                                       week=week, group_selection=selection)
+            con.execute(f"""CREATE TEMP TABLE export_track_scope AS
+                           SELECT o.履约单号 FROM {facts} o WHERE 1=1{base_cond} LIMIT ?""",
+                        [*base_args, exports.MAX_DETAIL_SCOPE + 1])
+            candidates = con.execute("SELECT count(*) FROM export_track_scope").fetchone()[0]
+            if candidates > exports.MAX_DETAIL_SCOPE:
+                raise exports.outside_detail_scope()
+            export_ids = [row[0] for row in con.execute("SELECT 履约单号 FROM export_track_scope").fetchall()]
+            if not export_ids:
+                raise HTTPException(404, "当前没有可导出的数据")
+            facts = f"(SELECT f.* FROM {facts} f SEMI JOIN export_track_scope USING (履约单号))"
+            if resolved_only:
+                with core.ops() as ops:
+                    resolved = alert_history.resolved_for_orders(ops, export_ids, manual_only=True)
+                if not resolved:
+                    raise HTTPException(404, "当前没有可导出的数据")
         if resolved_only:
             con.register("resolved_alerts", pd.DataFrame.from_records(
                 [(order_no, row["handle_at"]) for order_no, row in resolved.items()],
@@ -570,6 +602,8 @@ def track(request: Request,
                 """, args)
                 search_total = con.execute("SELECT count(*) FROM matching_track_orders").fetchone()[0]
                 if off >= search_total:
+                    if actor:
+                        raise HTTPException(404, "当前没有可导出的数据")
                     return {"total": search_total, "page": page, "size": size, "rows": [],
                             "statusSummary": [], "ruleSummary": []}
                 con.execute(f"""
@@ -586,6 +620,8 @@ def track(request: Request,
                 """, args)
                 search_total = con.execute("SELECT count(*) FROM matching_track_orders").fetchone()[0]
                 if off >= search_total:
+                    if actor:
+                        raise HTTPException(404, "当前没有可导出的数据")
                     return {"total": search_total, "page": page, "size": size, "rows": [],
                             "statusSummary": [], "ruleSummary": []}
                 page_cond, page_args = " AND o.履约单号 IN (SELECT 履约单号 FROM matching_track_orders)", []
@@ -597,8 +633,9 @@ def track(request: Request,
                     LIMIT ? OFFSET ?
                 """, [*page_args, size, off])
         alert_where, alert_args = rules.visible_alerts(), []
-        if fast_page:
-            alert_args = [row[0] for row in con.execute("SELECT 履约单号 FROM selected_track_orders").fetchall()]
+        if fast_page or actor:
+            alert_args = ([row[0] for row in con.execute("SELECT 履约单号 FROM selected_track_orders").fetchall()]
+                          if fast_page else export_ids)
             alert_where += f' AND order_no IN ({",".join("?" * len(alert_args))})' if alert_args else " AND FALSE"
         _register_live_alerts(con, alert_where, alert_args)
         joins = (f"LEFT JOIN {tracking} t ON t.履约单号 = o.履约单号 "
@@ -671,6 +708,8 @@ def track(request: Request,
     finally:
         con.close()
 
+    if actor:
+        return exports.track_download(actor, core.clean(rows))
     return core.clean({"total": int(total), "page": page, "size": size,
                        "rows": rows,
                        "statusSummary": status_summary, "ruleSummary": rule_summary})
@@ -679,12 +718,16 @@ def track(request: Request,
 # ---------------------------------------------------------------- 渠道时效
 
 @router.get("/channels")
+@router.post("/exports/channels", response_class=Response)
 def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
              cn: str = "", min_n: int = Query(100, ge=1), cr: str = "", lastmile: str = "",
              start: str = "", end: str = "", channel: str = "", week: str = "",
              basis: TimingBasis = "shipped", date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "",
-             dimension: Literal["lastmile", "group"] = "lastmile"):
-    core.require_reader(request)
+             dimension: Literal["lastmile", "group"] = "lastmile",
+             day_mode: Literal["calendar", "workday"] = "calendar"):
+    actor = exports.authorize(request) if request.method == "POST" else None
+    if not actor:
+        core.require_reader(request)
     if basis == "created":
         basis = "paid"  # Value used by earlier clients for 下单到签收.
     with core.ops() as ops:
@@ -700,7 +743,8 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
     grouping = json.dumps(groups, ensure_ascii=False, sort_keys=True) if dimension == "group" else ""
     report = _channel_report(core.snapshot_key(), archive, json.dumps(saved, sort_keys=True), basis, cond, tuple(args),
                              date_basis, dimension, grouping)
-    return {**report, "dateBasis": date_basis, "rows": [row for row in report["rows"] if row["orders"] >= min_n]}
+    result = {**report, "dateBasis": date_basis, "rows": [row for row in report["rows"] if row["orders"] >= min_n]}
+    return exports.channels_download(actor, result, day_mode, DELIVERY_WINDOWS) if actor else result
 
 
 @lru_cache(maxsize=32)
@@ -901,7 +945,7 @@ def save_configuration(user, kind, name, config):
 
 @router.put("/rules/business/{key}")
 def configure_rule(key: str, body: RuleConfig, request: Request):
-    user = core.require_admin(request)
+    user = core.require_capability(request, "configure")
     if key not in rules.RULES_BY_KEY:
         raise HTTPException(status_code=404, detail="没有找到这条规则")
     if key in rules.RULE_THRESHOLDS and body.threshold is None:
@@ -911,7 +955,7 @@ def configure_rule(key: str, body: RuleConfig, request: Request):
 
 @router.put("/rules/channel-sla")
 def configure_sla(body: ChannelSLA, request: Request):
-    user = core.require_admin(request)
+    user = core.require_capability(request, "configure")
     config = body.model_dump(exclude={"channel"}, exclude_none=True)
     if config.get("basis") == "created":
         config["basis"] = "paid"

@@ -154,7 +154,7 @@
             <button type="button" class="btn ghost sm" id="retryTrack" hidden>重试列表</button>
             <button type="button" class="btn ghost sm" id="showDetailed">有逐条轨迹</button>
             <button type="button" class="btn ghost sm" id="openTrackAnalysis" aria-haspopup="dialog" aria-controls="trackAnalysisDialog" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>AI 轨迹分析</button>
-            <button type="button" class="btn ghost sm" id="exportTrack">导出本页</button>
+            <button type="button" class="btn ghost sm" id="exportTrack" title="请先筛选一个月、31 天以内的周次或起止日期" hidden>导出本页</button>
           </div></div>
           <div class="tblwrap">
             <table class="tbl">
@@ -181,7 +181,7 @@
                   <select id="batchAction" aria-label="批量处理动作"><option value="">批量操作</option></select>
                   <button type="button" class="btn sm" id="applyBatch" disabled>应用</button>
                 </div>
-                <button type="button" class="btn ghost sm" id="exportAlerts">导出本页</button>
+                <button type="button" class="btn ghost sm" id="exportAlerts" title="请先筛选一个月、31 天以内的周次或起止日期" hidden>导出本页</button>
               </div>
             </div>
             <div class="tblwrap">
@@ -234,7 +234,7 @@
               <button type="button" data-day-mode="calendar" aria-pressed="true">自然日</button>
               <button type="button" data-day-mode="workday" aria-pressed="false">工作日</button>
             </div>
-            <button type="button" class="btn ghost sm" id="exportChannels"><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出结果</button>
+            <button type="button" class="btn ghost sm" id="exportChannels" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出结果</button>
           </div></div>
           <div class="channel-period" id="channelComparisonPeriod" aria-label="统计时间范围"></div>
           <div class="compare-grid compare-head" id="channelCompareHead" aria-hidden="true">
@@ -409,7 +409,7 @@
             <div class="ct sync-card-head">
               <div><h2 id="fullPullTitle">全量拉取</h2>
                 <p class="tip">导入后有运单新进入追踪范围时自动排队，也可手动发起。全量拉取会重新核对最近查过的运单。</p></div>
-              <button type="button" class="btn" id="startFullPull" disabled>全量拉取轨迹</button>
+              <button type="button" class="btn" id="startFullPull" hidden disabled>全量拉取轨迹</button>
             </div>
             <p class="tip full-pull-summary" id="fullPullStatus" role="status">读取任务状态…</p>
             <progress class="full-pull-progress" id="fullPullProgress" aria-label="全量拉取进度" hidden></progress>
@@ -537,7 +537,7 @@
           <div class="ct table-head">
             <div><h2 id="channelGroupRulesTitle"><span class="section-icon tone-blue"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg></span>自定义渠道分组</h2>
               <p class="tip icon-caption">每个履约单的「当前渠道」只能归入一组。分组保存后可在各业务页面筛选。</p></div>
-            <div class="toolbar"><button type="button" class="btn ghost sm" id="exportChannelGroups">导出配置</button>
+            <div class="toolbar"><button type="button" class="btn ghost sm" id="exportChannelGroups" hidden>导出配置</button>
             <button type="button" class="btn ghost sm" id="openChannelGroups" hidden>新增分组</button></div>
           </div>
           <div class="tblwrap"><table class="tbl">
@@ -686,6 +686,6 @@
     </footer>
   </form>
 </dialog>
-<script src="/static/app.js?v=20261127-site-permissions" defer></script>
+<script src="/static/app.js?v=20261127-role-capabilities" defer></script>
 </body>
 </html>

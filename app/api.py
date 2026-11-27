@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from track17 import OFFICIAL_STATUS
 
-from . import alert_history, channel_groups, cloud_login, core, ops_auth, ops_assistant, permissions, public_preview
+from . import alert_history, channel_groups, cloud_login, core, exports, ops_auth, ops_assistant, permissions, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
 from . import track_lookup
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
@@ -77,8 +77,7 @@ def login(body: LoginIn, request: Request, response: Response):
         "username": row["username"],
         "display_name": row["display_name"] or row["username"],
         "role": role,
-        "can_edit": core.ROLES.get(role, {}).get("can_edit", False),
-        "role_label": core.ROLES.get(role, {}).get("label", role),
+        **core.role_details(role),
     }}
 
 
@@ -95,10 +94,11 @@ def logout(request: Request, response: Response):
 def me(request: Request, response: Response):
     u = core.require_reader(request)
     response.headers["Cache-Control"] = "no-store"
+    capabilities = {key: core.can(u, key) for key in ("archive", "configure", "export", "sync")}
     if u["preview"]:
-        return {**u, "cloudSharing": False, "opsAssistant": False}
+        return {**u, "capabilities": capabilities, "cloudSharing": False, "opsAssistant": False}
     session = {} if u.get("openTest") else {"csrf": core.csrf_token(request.cookies[core.SESSION_COOKIE])}
-    return {**u, **session,
+    return {**u, **session, "capabilities": capabilities,
             "dataRevision": _revision(),
             "siteAccess": permissions.has_access_link(u),
             "cloudSharing": u["role"] == "admin" and cloud_login.enabled() and not core.public_preview_enabled(),
@@ -456,6 +456,7 @@ def _with_transport_times(rows):
 
 
 @router.get("/alerts")
+@router.post("/exports/alerts", response_class=Response)
 def list_alerts(request: Request,
                 page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
                 rule: str = "", level: str = "", state: str = "", assignee: str = "",
@@ -466,7 +467,13 @@ def list_alerts(request: Request,
                 tstat: str = "", sub: str = "",
                 date_basis: DateBasis = DEFAULT_DATE_BASIS,
                 view: Literal["pending", "archive"] = "pending"):
-    core.require_user(request)
+    actor = exports.authorize(request) if request.method == "POST" else None
+    if actor:
+        exports.require_detail_period(start, end, month, week)
+        if (page - 1) * size >= exports.MAX_DETAIL_SCOPE:
+            raise HTTPException(404, "当前没有可导出的数据")
+    else:
+        core.require_user(request)
     bounds = time_bounds(start, end)
     pending = view == "pending"
     mode_filter = f"a.state IN {alert_history.PENDING_STATES}" if pending else "a.state='archived'"
@@ -549,13 +556,19 @@ def list_alerts(request: Request,
         shipped_column = "" if has_timestamp else ", NULL AS shipped_at"
         channel_column = "" if has_channel else ", NULL AS current_channel"
         total = o.execute(f"SELECT count(*) {base}{where}", a).fetchone()[0]
+        if actor and total > exports.MAX_DETAIL_SCOPE:
+            raise exports.outside_detail_scope()
+        fields = ("a.order_no,a.tracking_no,a.rule_cn,a.shipped_date,a.level,a.carrier,a.days,a.handle_at"
+                  + (",a.shipped_at" if has_timestamp else "") + (",a.current_channel" if has_channel else "")) if actor else "a.*"
         rows = [dict(r) for r in o.execute(
-            f"SELECT a.*{shipped_column}{channel_column} "
+            f"SELECT {fields}{shipped_column}{channel_column} "
             f"{base}{where} ORDER BY {order_by} LIMIT ? OFFSET ?", a + [size, off]).fetchall()]
-        summ = [dict(r) for r in o.execute(
+        summ = [] if actor else [dict(r) for r in o.execute(
             f"SELECT a.rule, a.rule_cn, a.level, count(*) n {base}{where} GROUP BY 1,2,3 ORDER BY n DESC",
             a).fetchall()]
     _with_transport_times(rows)
+    if actor:
+        return exports.alerts_download(actor, rows, pending=pending)
     return {"total": total, "page": page, "size": size, "rows": rows, "summary": summ}
 
 
@@ -603,8 +616,8 @@ def apply_alert_action(user, action, items, note=""):
               "undo_resolve": "resolved", "undo_archive": "archived"}
     if action not in states:
         raise HTTPException(status_code=400, detail="不支持的预警动作")
-    if states[action] == "archived" and user["role"] not in ("admin", "logistics"):
-        raise HTTPException(status_code=403, detail="归档需要物流或管理员权限")
+    if states[action] == "archived" and not core.can(user, "archive"):
+        raise HTTPException(status_code=403, detail="当前角色没有归档权限")
     target_status = states[action]
     handler = user["display_name"] or user["username"]
     handle_at = datetime.now().astimezone().isoformat(timespec="microseconds")

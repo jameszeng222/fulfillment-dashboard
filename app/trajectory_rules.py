@@ -101,7 +101,7 @@ def get_rules(request: Request):
 
 @router.put("/channel-track-rules")
 def put_rules(body: Configuration, request: Request):
-    user = core.require_editor(request)
+    user = core.require_capability(request, "configure")
     keys = {item.key for item in body.rules}
     names = {item.name.strip().casefold() for item in body.rules}
     if len(keys) != len(body.rules) or len(names) != len(body.rules):

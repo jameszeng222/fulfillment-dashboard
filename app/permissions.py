@@ -1,5 +1,4 @@
 """Manage business roles for this site's existing hub accounts only."""
-import secrets
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request, Response
@@ -11,7 +10,7 @@ router = APIRouter(prefix="/api/permissions")
 Role = Literal["admin", "logistics", "cs", "viewer"]
 AccountId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 SEARCH_LIMIT = 20
-ROLE_LABELS = {**{key: item["label"] for key, item in core.ROLES.items()}, "admin": "本站管理员"}
+ROLE_LABELS = {key: item["label"] for key, item in core.ROLES.items()}
 
 
 def hub_mode():
@@ -46,7 +45,7 @@ def site_account(request, db, *, admin=False):
     """, (sid,)).fetchone()
     if not account or not core.allowed_online_account(account["username"]):
         raise HTTPException(401, "未登录或会话已过期")
-    if admin and account["role"] != "admin":
+    if admin and not core.can(account, "manage_permissions"):
         raise HTTPException(403, "只有本站管理员可以管理角色")
     if not bound_to_hub(db, account["username"]):
         raise HTTPException(403, "只有已绑定中枢的站内账号可以访问此功能")
@@ -61,14 +60,6 @@ def require_page_access(request, *, admin=False):
 def account_summary(row, actor):
     return {"id": str(row["id"]), "display_name": row["display_name"] or "未设置显示名",
             "role": row["role"], "self": row["id"] == actor["id"]}
-
-
-def require_csrf(request):
-    ops_auth.require_same_origin(request)
-    supplied = request.headers.get("x-csrf-token", "")
-    expected = core.csrf_token(request.cookies[core.SESSION_COOKIE])
-    if not supplied.isascii() or not secrets.compare_digest(supplied, expected):
-        raise HTTPException(403, "安全校验失败，请刷新页面后重试")
 
 
 class SearchIn(BaseModel):
@@ -87,7 +78,7 @@ def my_access(request: Request, response: Response):
     with core.ops() as db:
         actor = site_account(request, db)
     response.headers["Cache-Control"] = "no-store"
-    admin = actor["role"] == "admin"
+    admin = core.can(actor, "manage_permissions")
     return {"account": account_summary(actor, actor), "can_manage": admin,
             "roles": ROLE_LABELS,
             **({"csrf": core.csrf_token(request.cookies[core.SESSION_COOKIE])} if admin else {})}
@@ -97,7 +88,7 @@ def my_access(request: Request, response: Response):
 def search_accounts(body: SearchIn, request: Request, response: Response):
     with core.ops() as db:
         actor = site_account(request, db, admin=True)
-        require_csrf(request)
+        ops_auth.require_csrf(request, strict=True)
         query = body.query
         if query.startswith("#"):
             number = query[1:]
@@ -124,7 +115,7 @@ def change_role(account_id: AccountId, body: RoleIn, request: Request, response:
         # change their own role, concurrent demotions cannot remove the last admin.
         db.execute("BEGIN IMMEDIATE")
         actor = site_account(request, db, admin=True)
-        require_csrf(request)
+        ops_auth.require_csrf(request, strict=True)
         target = db.execute("""
             SELECT u.id, u.username, u.display_name, u.role
             FROM users u JOIN ops_oauth_identity i ON i.username=u.username

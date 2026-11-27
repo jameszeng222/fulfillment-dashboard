@@ -35,6 +35,7 @@
   </section>
   <section class="card" id="manageAccess" aria-labelledby="manageHeading" hidden>
     <h2 id="manageHeading">分配站内角色</h2>
+    <p>先在智能中枢给同事开通本站访问权限。请同事登录一次，在「我的权限」查看本站账号编号；再在这里按编号查找并分配角色。</p>
     <p>只管理已登录建档的中枢站内账号。变更即时生效并保留审计记录，不影响中枢平台权限或 Cloudflare 站点。</p>
     <form class="access-form" id="accountSearch" autocomplete="off">
       <div class="field">
@@ -49,11 +50,11 @@
   <p class="err" id="accessError" role="alert" hidden></p>
   <section class="card" aria-labelledby="rolesHeading">
     <h2 id="rolesHeading">角色说明</h2>
-    <p><strong>本站管理员</strong>：可管理站内角色、业务规则和渠道 SLA，也可处理日常履约事项。</p>
-    <p><strong>物流专员</strong>：可处理预警、写备注和归档，并按现有权限维护渠道分组和轨迹规则。</p>
-    <p><strong>客服专员</strong>：可处理预警、写备注和维护渠道分组、轨迹规则，不可归档。</p>
-    <p><strong>只读</strong>：不可编辑业务记录；仍可按现有权限查看报表和单据明细。</p>
-    <p>此页分配的是现有角色，不配置板块隐藏或按仓库、平台隔离数据。</p>
+    <p><strong>本站管理员</strong>：拥有全部站内业务权限，并可分配角色。</p>
+    <p><strong>物流部</strong>：拥有和本站管理员相同的业务权限，包括处理预警、备注、归档、导出，以及维护渠道分组、轨迹规则、业务预警规则和渠道 SLA；不能分配角色。</p>
+    <p><strong>客服、运营</strong>：可处理预警、写备注、归档和导出；不能修改渠道分组、规则或 SLA，也不能分配角色。</p>
+    <p><strong>只读</strong>：可查看报表和单据明细；不能编辑业务记录、修改配置或使用站内导出。</p>
+    <p>轨迹和预警明细仅导出符合条件的当前页；需先筛选一个月、31 天以内的周次或起止日期，必要时再缩小范围。角色不改变业务数据的查看范围。</p>
   </section>
 </main>
 <script src="/static/permissions.js" defer></script>

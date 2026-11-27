@@ -266,7 +266,7 @@ def sync_status(request: Request):
 @router.post("/api/17track/full-pull", status_code=202)
 def start_full_pull(request: Request):
     ops_auth.require_csrf(request)
-    user = core.require_editor(request)
+    user = core.require_capability(request, "sync")
     if not tracking_full.available():
         raise HTTPException(503, "当前服务未连接本机拉取任务")
     return tracking_full.enqueue(user["username"])
