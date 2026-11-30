@@ -4806,22 +4806,30 @@ run(async function boot() {
   }
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
     (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
-  $('#opsAssistant').hidden = !ME.opsAssistant;
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
   for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
     document.getElementById(id).hidden = !can('export');
   }
+  const accountMenu = $('#accountMenu');
   const accessLink = $('#siteAccess');
-  if (accessLink) {
-    accessLink.hidden = !ME.siteAccess;
-    if (ME.siteAccess && ME.role === 'admin') {
-      accessLink.href = '/permissions';
-      accessLink.textContent = '权限管理';
-    }
+  const canSignOut = !ME.preview && !ME.openTest;
+  accessLink.hidden = !ME.siteAccess;
+  if (ME.siteAccess && ME.role === 'admin') {
+    accessLink.href = '/permissions';
+    accessLink.querySelector('span').textContent = '权限管理';
   }
   $('#cloudSharing').hidden = !ME.cloudSharing;
-  $('#logout').hidden = ME.preview || ME.openTest;
+  $('#logout').hidden = !canSignOut;
+  accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
+  document.addEventListener('click', event => {
+    if (accountMenu.open && !accountMenu.contains(event.target)) accountMenu.open = false;
+  });
+  accountMenu.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !accountMenu.open) return;
+    accountMenu.open = false;
+    accountMenu.querySelector('summary').focus();
+  });
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
   if (ME.preview) {
     for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '#openPending',
