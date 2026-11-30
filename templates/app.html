@@ -476,7 +476,7 @@
           </section>
           <details class="tip regional-notes">
             <summary>统计与地图口径</summary>
-            <p>支付取客户下单时间，创建取 ERP 履约单创建时间。上网取 17TRACK 首条有效揽收或运输扫描。统计前换算成北京时间，起止齐全且耗时大于零才纳入时效样本。</p>
+            <p>上网取 17TRACK 首条有效揽收或运输扫描。海外仓妥投按北京时间，国内仓直邮妥投按 17TRACK 原始当地时间。起止齐全且耗时大于零才计入时效样本。</p>
             <p>妥投优先取 17TRACK，缺失时按仓库时间口径用 WMS 补算。P90、P95 表示约 90%、95% 的有效样本在该时长内完成对应阶段。地图颜色按当前范围内的实际数值分级，区间见图例。</p>
             <p>美国按万邑通业务区域划分，阿拉斯加归美国属地，夏威夷归太平洋。优先取收件州，缺失时用 ZIP 邮编补齐。其他国家按目的国统计。地图未绘的小地区可在明细查看。 <a id="regionMapSource" href="https://github.com/apache/echarts-examples/blob/gh-pages/public/data/asset/geo/USA.json" target="_blank" rel="noopener noreferrer">地图数据</a></p>
           </details>
@@ -549,7 +549,7 @@
                 <tr><th scope="row">出库</th><td>ERP / WMS 签出时间</td><td>取同一履约单最早的有效签出时间，按北京时间显示。分配和打包时间取各自在明细中最后一次记录，供查看库内节点。</td></tr>
                 <tr><th scope="row">17TRACK 时间</th><td>原始当地时间和 UTC 时间</td><td>海外仓的妥投时效将 17TRACK 时间换算成北京时间。国内仓直邮直接使用 17TRACK 妥投节点的原始当地时间，减去支付、创建、出库或上网时间。轨迹明细优先显示承运商当地时间，缺少时标注 UTC。</td></tr>
                 <tr><th scope="row">物流上网</th><td>17TRACK 首条有效揽收或运输扫描</td><td>按归一运单号，从关键节点、近期轨迹与可匹配的历史轨迹取最早的一条揽收、起运、到达、清关或其他有效运输扫描。面单创建、电子信息预报、等待收件等记录不计。最早扫描换算后早于建单，或没有可用扫描时，该单不计上网时效。</td></tr>
-                <tr><th scope="row">物流妥投</th><td>优先 17TRACK，缺失时用 ERP / WMS 补算</td><td>国内仓按原值北京时间处理。WINIT 仓按承运商区分，YANWEN、SpeedX、VEHO、FedEx、OnTrac、DHL eCommerce 等已验证渠道按北京时间，其他按目的地当地时区及夏令时换算。早于出库、晚于导出时刻或时区无法确认的 WMS 签收记录不计入时效。</td></tr>
+                <tr><th scope="row">物流妥投</th><td>优先 17TRACK，缺失时用 ERP / WMS 补算</td><td>ERP / WMS 补算时，国内仓记录按原值北京时间处理。WINIT 仓按承运商区分，YANWEN、SpeedX、VEHO、FedEx、OnTrac、DHL eCommerce 等已验证渠道按北京时间，其余按目的地当地时区及夏令时换算。早于出库、晚于导出时刻或时区无法确认的 WMS 签收记录不计入时效。</td></tr>
               </tbody>
             </table></div>
           </section>
