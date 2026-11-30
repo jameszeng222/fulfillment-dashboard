@@ -175,9 +175,9 @@ async function readVersion(bucket, m, url, order, filtered) {
   const dateBasis = url.searchParams.get("date_basis") || "shipped";
   if (path === "/api/overview") {
     const report = stats.overview;
-    if (report.timingClockVersion !== 2) {
+    if (report.timingClockVersion !== 3) {
       const kpi = {...report.kpi, transitDays: null, transitSamples: null, fallbackTransitSamples: null,
-        deliveryRates: null, rate3: null, rate5: null, rate6: null, rate7: null};
+        deliveryRates: null, rate2: null, rate3: null, rate4: null, rate5: null, rate6: null, rate7: null};
       const groups = Object.fromEntries(["monthly", "byCarrier", "byWarehouse"].map(key =>
         [key, (report[key] || []).map(row => ({...row, d: null}))]));
       const countryTiming = (report.countryTiming || []).map(row =>
@@ -190,7 +190,7 @@ async function readVersion(bucket, m, url, order, filtered) {
   const timing = url.searchParams.get("basis") || "shipped";
   const basis = timing === "created" ? "paid" : timing;
   const dimension = url.searchParams.get("dimension") || "lastmile";
-  const minimum = Number(url.searchParams.get("min_n") || 100);
+  const minimum = Number(url.searchParams.get("min_n") || 1);
   if (!["lastmile", "group"].includes(dimension) || !Number.isSafeInteger(minimum) || minimum < 1) {
     return json({detail: "无效渠道统计参数"}, 422);
   }
@@ -198,9 +198,9 @@ async function readVersion(bucket, m, url, order, filtered) {
   if (!reports) return null;
   if (!Object.hasOwn(reports, basis)) return json({detail: "无效渠道统计参数"}, 422);
   const report = reports[basis];
-  const outdated = report.timingClockVersion !== 2;
+  const outdated = report.timingClockVersion !== 3;
   const withoutTiming = row => ({...row, avgDays: null, p90Days: null, samples: null, fallbackSamples: null,
-    deliveryRates: null, workdayDeliveryRates: null, rate3: null, rate5: null, rate6: null, rate7: null, slaRate: null});
+    deliveryRates: null, workdayDeliveryRates: null, rate2: null, rate3: null, rate4: null, rate5: null, rate6: null, rate7: null, slaRate: null});
   let rows = report.rows.filter(row => row.orders >= minimum);
   let byCountry = report.byCountry;
   if (outdated) {

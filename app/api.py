@@ -15,6 +15,7 @@ from track17 import OFFICIAL_STATUS
 
 from . import alert_export, alert_history, channel_groups, cloud_login, core, ops_auth, ops_assistant, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
+from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from . import track_lookup
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
 from .order_time import delivery_facts
@@ -742,16 +743,14 @@ def stats(request: Request, month: str = "", wh: str = "", pf: str = "",
     try:
         facts = reporting_facts(con, delivery_facts(con, core.active_facts()))
         r = con.execute(f"""
-            SELECT count(*) n,
-                   coalesce(sum(件数),0) items,
-                   count({DELIVERED_BJ}) sign,
+            WITH scoped AS (
+                SELECT o.*, {dispatch_days()} AS calendar_days FROM {facts} o{where}
+            )
+            SELECT count(*) n, coalesce(sum(件数),0) items, count({DELIVERED_BJ}) sign,
                    avg(仓内分钟) FILTER (WHERE 仓内分钟 > 0) hm,
                    avg(物流分钟) FILTER (WHERE 物流分钟 > 0) tm,
-                   count(*) FILTER (WHERE 物流分钟 > 0 AND 物流分钟 <= 4320) s3,
-                   count(*) FILTER (WHERE 物流分钟 > 0 AND 物流分钟 <= 7200) s5,
-                   count(*) FILTER (WHERE 物流分钟 > 0 AND 物流分钟 <= 10080) s7,
-                   count(*) FILTER (WHERE 物流分钟 > 0) sg
-            FROM {facts}{where}
+                   {delivery_window_counts("calendar_days")}
+            FROM scoped
         """, args).fetchone()
         months = con.execute(f"""
             SELECT 创建月份 m, count(*) n, count({DELIVERED_BJ}) s,
@@ -772,14 +771,14 @@ def stats(request: Request, month: str = "", wh: str = "", pf: str = "",
         con.close()
 
     n = r[0] or 0
+    rates = delivery_rates(dict(zip(DELIVERY_WINDOWS, r[5:], strict=True)), n)
     return core.clean({
         "orders": n, "items": int(r[1] or 0),
         "signRate": (100.0 * (r[2] or 0) / n) if n else None,
         "inboundHours": (r[3] / 60.0) if r[3] else None,
         "transitDays": (r[4] / 1440.0) if r[4] else None,
-        "rate3": (100.0 * r[5] / r[8]) if r[8] else None,
-        "rate5": (100.0 * r[6] / r[8]) if r[8] else None,
-        "rate7": (100.0 * r[7] / r[8]) if r[8] else None,
+        "deliveryRates": rates,
+        **{f"rate{day}": rates[str(day)] for day in (3, 5, 7)},
         "months": months, "byCarrier": by_carrier, "byWarehouse": by_wh,
     })
 

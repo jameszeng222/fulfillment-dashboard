@@ -13,11 +13,13 @@ from pydantic import BaseModel, Field
 import pandas as pd
 
 from . import alert_export, alert_history, analytics_snapshot, channel_groups, core, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
+from . import sku_analysis
 from .carrier_delivery import (
-    DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, TIMING_CLOCK_VERSION, WMS_CLOCK,
+    DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK,
     elapsed_minutes, reporting_facts, transport_minutes, warehouse_region,
 )
-from .channel_timing import ONLINE_START, TimingBasis, timing_start, transport_archive_version, workday_minutes
+from .channel_timing import ONLINE_START, TimingBasis, timing_start, transport_archive_version
+from .delivery_attainment import ATTAINMENT_VERSION, DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
 from .order_time import delivery_facts
 from .tracking_archive import fill_local_times
@@ -26,23 +28,6 @@ from .waybill import key_sql, normalized as normalize_waybill
 router = APIRouter(prefix="/api")
 
 TRACK_STATUS_LABEL = "t.状态标签"
-DELIVERY_WINDOWS = (2, 3, 5, 6, 7)
-
-
-# ---------------------------------------------------------------- 公共
-
-def delivery_window_counts(minutes, *, prefix="d", include_zero=False):
-    minimum = ">=0" if include_zero else ">0"
-    return ", ".join(
-        f"count(*) FILTER (WHERE {minutes}{minimum} AND {minutes}<={day * 1440}) AS {prefix}{day}"
-        for day in DELIVERY_WINDOWS
-    )
-
-
-def delivery_rates(counts, orders):
-    return {str(day): round(100 * counts[day] / orders, 1) if orders else None for day in DELIVERY_WINDOWS}
-
-
 def _cond(month="", wh="", pf="", cr="", cn="", status="", start="", end="", q="",
           alias="o", lastmile="", channel="", date_basis=DEFAULT_DATE_BASIS, week="", require_time=False,
           group_selection=(None, None)):
@@ -254,12 +239,12 @@ def _overview_timing(_snapshot, archive, basis, date_basis, cond, args):
                  else f"strftime(o.{DATE_BASIS_FIELDS[date_basis]}, '%Y-%m')")
         con.execute(f"""
             CREATE TEMP TABLE overview_alternate AS
-            SELECT {month} AS month_key, o.目的国, o.目的国中文, {minutes} AS 物流分钟
+            SELECT {month} AS month_key, o.目的国, o.目的国中文, {minutes} AS 物流分钟, {dispatch_days()} AS calendar_days
             FROM {facts} o {join} WHERE 1=1{cond}
         """, args)
         orders, average, *counts = con.execute(f"""
             SELECT count(*), round(avg(物流分钟) FILTER (WHERE 物流分钟>0)/1440.0, 2),
-                   {delivery_window_counts("物流分钟")}
+                   {delivery_window_counts("calendar_days")}
             FROM overview_alternate
         """).fetchone()
         monthly = con.execute("""
@@ -300,7 +285,8 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
         con.execute(f"""
             CREATE TEMP TABLE overview_timing AS
             SELECT o.创建月份,o.仓内分钟,o.物流分钟,o.件数,o.仓库,o.物流商,o.目的国,o.目的国中文,
-                   o.C端承运商,o.当前渠道,o.签出时间,o.支付时间,o.平台,o.订单号,o.{DELIVERED_BJ},o.{DELIVERY_SOURCE}
+                   o.C端承运商,o.当前渠道,o.签出时间,o.支付时间,o.平台,o.订单号,o.{DELIVERED_BJ},o.{DELIVERY_SOURCE},
+                   {dispatch_days()} AS calendar_days
             FROM {facts} o WHERE 1=1{cond}
         """, args)
         k = con.execute(f"""
@@ -310,7 +296,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
                    count(*) FILTER (WHERE 物流分钟 > 0) sgn,
                    count(*) FILTER (WHERE {DELIVERY_SOURCE}='WMS') fallback_signed,
                    count(*) FILTER (WHERE {DELIVERY_SOURCE}='WMS' AND 物流分钟>0) fallback_samples,
-                   {delivery_window_counts("物流分钟")}
+                   {delivery_window_counts("calendar_days")}
             FROM overview_timing
         """).fetchone()
         warehouse_shipping = _warehouse_shipping_mix(con)
@@ -343,6 +329,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
 
         by_carrier = by("物流商", 20)
         by_wh = by("仓库", 20)
+        platforms = con.execute("SELECT 平台 AS k, count(*) AS n FROM overview_timing GROUP BY 1 ORDER BY n DESC, k").df().to_dict("records")
         by_country = by("目的国中文", 15)
         country_timing = _overview_country_timing(con, "overview_timing")
         status_cond, status_args = filters(date_basis)
@@ -367,7 +354,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
     n = k[0] or 0
     sgn = k[5] or 0
     window_counts = dict(zip(DELIVERY_WINDOWS, k[8:], strict=True))
-    sample_rates = delivery_rates(window_counts, sgn)
+    rates = delivery_rates(window_counts, n)
 
     return core.clean({
         "asof": str(asof),
@@ -377,19 +364,30 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
             "inboundHours": round(k[3] / 60.0, 2) if k[3] else None,
             "transitDays": round(k[4] / 1440.0, 2) if k[4] else None,
             "transitSamples": sgn,
-            "deliveryRates": delivery_rates(window_counts, n),
-            # Existing API fields continue to mean rates among valid timing samples.
-            **{f"rate{day}": sample_rates[str(day)] for day in DELIVERY_WINDOWS if day != 2},
+            "deliveryRates": rates,
+            **{f"rate{day}": rates[str(day)] for day in DELIVERY_WINDOWS},
             "signed": int(k[2] or 0),
             "fallbackSigned": k[6], "fallbackTransitSamples": k[7],
         },
         "monthly": monthly, "byCarrier": by_carrier, "byWarehouse": by_wh,
         "warehouseShipping": warehouse_shipping, "orderSplit": order_split,
         **daily,
-        "byCountry": by_country, "countryTiming": country_timing, "byStatus": by_status,
+        "byCountry": by_country, "countryTiming": country_timing, "byStatus": by_status, "byPlatform": platforms,
         "byLastMile": by_last_mile, "byCurrentChannel": current_channels[:10], "_currentChannels": current_channels,
-        "byTrackingStatus": track_states, "dateBasis": date_basis, "timingClockVersion": TIMING_CLOCK_VERSION,
+        "byTrackingStatus": track_states, "dateBasis": date_basis, "timingClockVersion": ATTAINMENT_VERSION,
     })
+
+
+# ---------------------------------------------------------------- SKU 分析
+
+@router.get("/sku-analysis")
+def sku_report(request: Request, days: int = Query(30, ge=1, le=366), pf: str = "", wh: str = "",
+               category: str = "", mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
+               sort: Literal["shipped", "paidShipped", "domestic", "domesticRate", "splitRate", "orders", "skus"] = "shipped",
+               ascending: bool = False, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
+    core.require_user(request)
+    data = sku_analysis.report(core.snapshot_key(), days, tuple(sorted(core.filter_values(pf))), tuple(sorted(core.filter_values(wh))))
+    return sku_analysis.selection(data, category, mode, q.strip().casefold(), sort, ascending, page, size)
 
 
 # ---------------------------------------------------------------- 区域分析
@@ -400,7 +398,7 @@ def usa(request: Request, month: str = "", wh: str = "", pf: str = "", cr: str =
         start: str = "", end: str = "", lastmile: str = "", channel: str = "", week: str = "",
         date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "",
         basis: us_analysis.TransitBasis = "paid", dimension: us_analysis.ChannelDimension = "lastmile",
-        market: us_analysis.Market = "us", cn: str = "", detail: Literal["map", "segments"] = "map",
+        market: us_analysis.Market = "us", cn: str = "", detail: Literal["map", "segments", "attainment"] = "map",
         level: us_analysis.PlaceLevel = "all", place: str = "", focus: str = ""):
     core.require_user(request)
     groups = []
@@ -414,6 +412,10 @@ def usa(request: Request, month: str = "", wh: str = "", pf: str = "", cr: str =
                        group_selection=channel_groups.filter_values(channel_group, groups))
     settings = json.dumps(groups, ensure_ascii=False, sort_keys=True) if dimension == "group" else ""
     snapshot = core.snapshot_key()
+    if detail == "attainment":
+        if market != "us":
+            raise HTTPException(422, "妥投率视图仅支持美国")
+        return us_analysis.attainment(snapshot, dimension, cond, tuple(args), settings)
     if detail == "segments":
         return us_analysis.segments(snapshot, market, date_basis, dimension, cond, tuple(args), settings,
                                     level, place, focus, transport_archive_version())
@@ -789,24 +791,22 @@ def _channel_trends(_snapshot, archive, date_basis, basis, cond, args, bounds, m
         first, latest = con.execute(f"SELECT min({field}),max({field}) FROM {raw_facts}").fetchone()
         facts = analytics_snapshot.facts(con)
         join, online_start = analytics_snapshot.scan_source(con, archive) if basis == "online" else ("", ONLINE_START)
-        report_start, minutes = _channel_duration(basis, online_start)
+        _, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
             WITH scoped AS (
                 SELECT date_trunc('month',o.{field})::DATE AS month_start,
                        time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02') AS week_start,
-                       {minutes} AS duration_min,{report_start} AS report_start,o.{DELIVERY_CLOCK} AS delivered
+                       {minutes} AS duration_min, {dispatch_days()} AS calendar_days,
+                       {dispatch_days(workdays=True)} AS weekday_days
                 FROM {facts} o {join} WHERE o.{field} IS NOT NULL{cond}
-            ), measured AS (
-                SELECT *,CASE WHEN duration_min>0 THEN {workday_minutes("report_start", "delivered")} END AS workday_min
-                FROM scoped
             )
             SELECT grouping(week_start) AS by_month,coalesce(month_start,week_start) AS period,
                    count(*) AS orders,count(*) FILTER (WHERE duration_min>0) AS samples,
                    round(avg(duration_min) FILTER (WHERE duration_min>0)/1440.0,2) AS avg,
                    round(quantile_cont(duration_min,0.90) FILTER (WHERE duration_min>0)/1440.0,2) AS p90,
-                   count(*) FILTER (WHERE duration_min>0 AND duration_min<=8640) AS within6,
-                   count(*) FILTER (WHERE workday_min>=0 AND workday_min<=8640) AS workdayWithin6
-            FROM measured GROUP BY GROUPING SETS ((month_start),(week_start)) ORDER BY 1,2
+                   count(*) FILTER (WHERE calendar_days BETWEEN 0 AND 6) AS within6,
+                   count(*) FILTER (WHERE weekday_days BETWEEN 0 AND 6) AS workdayWithin6
+            FROM scoped GROUP BY GROUPING SETS ((month_start),(week_start)) ORDER BY 1,2
         """, list(args))
         names = [column[0] for column in cursor.description]
         records = [dict(zip(names, row)) for row in cursor.fetchall()]
@@ -827,7 +827,7 @@ def _channel_trends(_snapshot, archive, date_basis, basis, cond, args, bounds, m
 
 @router.get("/channels")
 def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
-             cn: str = "", min_n: int = Query(100, ge=1), cr: str = "", lastmile: str = "",
+             cn: str = "", min_n: int = Query(1, ge=1), cr: str = "", lastmile: str = "",
              start: str = "", end: str = "", channel: str = "", week: str = "",
              basis: TimingBasis = "shipped", date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "",
              dimension: Literal["lastmile", "group"] = "lastmile"):
@@ -885,24 +885,21 @@ def _channel_members(_snapshot, archive, basis, members, cond, args):
     with core.duck() as con:
         facts = analytics_snapshot.facts(con)
         join, online_start = analytics_snapshot.scan_source(con, archive) if basis == "online" else ("", ONLINE_START)
-        report_start, minutes = _channel_duration(basis, online_start)
+        _, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
             WITH scoped AS (
                 SELECT trim(o.当前渠道) AS channel,coalesce(nullif(o.C端承运商,''),'__empty__') AS lastmile,
                        {minutes} AS duration_min,
-                       {report_start} AS report_start,o.{DELIVERY_CLOCK} AS delivered
+                       {dispatch_days()} AS calendar_days, {dispatch_days(workdays=True)} AS weekday_days
                 FROM {facts} o {join}
                 WHERE trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
-            ), measured AS (
-                SELECT *,CASE WHEN duration_min>0 THEN {workday_minutes("report_start", "delivered")} END AS workday_min
-                FROM scoped
             )
             SELECT channel,lastmile,count(*) AS orders,count(*) FILTER(WHERE duration_min>0) AS samples,
                    round(avg(duration_min) FILTER(WHERE duration_min>0)/1440.0,2) AS "avgDays",
                    round(quantile_cont(duration_min,0.90) FILTER(WHERE duration_min>0)/1440.0,2) AS "p90Days",
-                   {delivery_window_counts("duration_min")},
-                   {delivery_window_counts("workday_min", prefix="w", include_zero=True)}
-            FROM measured GROUP BY GROUPING SETS ((channel),(lastmile),(channel,lastmile))
+                   {delivery_window_counts("calendar_days")},
+                   {delivery_window_counts("weekday_days", prefix="w")}
+            FROM scoped GROUP BY GROUPING SETS ((channel),(lastmile),(channel,lastmile))
         """, [list(members), *args])
         names = [column[0] for column in cursor.description]
         rows = [dict(zip(names, row)) for row in cursor.fetchall()]
@@ -945,7 +942,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         sla_sql, sla_values = rules.sla_table(slas)
         sla_scans = any(config["basis"] == "online" for config in slas.values())
         scan_join, online_start = analytics_snapshot.scan_source(con, _archive) if basis == "online" or sla_scans else ("", ONLINE_START)
-        report_start, minutes = _channel_duration(basis, online_start)
+        _, minutes = _channel_duration(basis, online_start)
         sla_start = timing_start("tgt.basis", sla_scans, online_start)
         active = f"o.已签收=0 AND o.{DELIVERED_UTC} IS NULL AND (o.状态 IS DISTINCT FROM '已完成' OR o.签收时间 IS NOT NULL) AND o.签出时间 IS NOT NULL"
         group_join = ""
@@ -958,7 +955,8 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         scoped = f"""SELECT {key} AS key,
                             coalesce(o.目的国中文,o.目的国) AS ctry,
                             o.{DELIVERY_CLOCK} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,
-                            {minutes} AS duration_min, {report_start} AS report_start, {sla_start} AS sla_start,
+                            {minutes} AS duration_min, {sla_start} AS sla_start,
+                            {dispatch_days()} AS calendar_days, {dispatch_days(workdays=True)} AS weekday_days,
                             coalesce(tgt.days,{rules.DEFAULT_SLA_DAYS}) AS sla_days,
                             {active} AS in_transit
                      FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
@@ -967,25 +965,22 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         sla_minutes = elapsed_minutes("o.sla_start", "o.delivered")
         sla_usable = f"{sla_minutes}>0"
         grouped = con.execute(f"""
-            WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS ({scoped}), measured AS (
-                SELECT *, CASE WHEN duration_min>0 THEN {workday_minutes("report_start", "delivered")} END AS workday_min
-                FROM scoped
-            )
+            WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS ({scoped})
             SELECT grouping(o.ctry) AS channel_total, o.key, o.ctry, count(*) AS orders,
                    count(o.delivered) AS signed,
                    count(*) FILTER (WHERE {usable}) AS samples,
                    count(*) FILTER (WHERE {usable} AND o.delivery_source='WMS') AS fallbackSamples,
                    round(avg(o.duration_min) FILTER (WHERE {usable}) / 1440.0, 2) AS avgDays,
                    round(quantile_cont(o.duration_min, 0.9) FILTER (WHERE {usable}) / 1440.0, 2) AS p90Days,
-                   {delivery_window_counts("o.duration_min")},
-                   {delivery_window_counts("o.workday_min", prefix="w", include_zero=True)},
+                   {delivery_window_counts("o.calendar_days")},
+                   {delivery_window_counts("o.weekday_days", prefix="w")},
                    count(*) FILTER (WHERE {sla_usable}) AS sla_samples,
                    count(*) FILTER (WHERE {sla_usable} AND {sla_minutes}<=o.sla_days*1440) AS within_sla,
                    count(*) FILTER (WHERE o.in_transit) AS inTransit,
                    count(*) FILTER (WHERE o.in_transit AND o.sla_start IS NOT NULL) AS slaInTransit,
                    count(*) FILTER (WHERE o.in_transit AND
                       date_diff('second',o.sla_start,?::TIMESTAMP)>o.sla_days*86400) AS overdue
-            FROM measured o
+            FROM scoped o
             GROUP BY GROUPING SETS ((o.key), (o.key, o.ctry))
             HAVING grouping(o.ctry)=1 OR count(*)>=200
             ORDER BY orders DESC,o.key,o.ctry
@@ -1013,17 +1008,17 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                                    "avgDays": row["avgDays"], "samples": row["samples"],
                                    "deliveryRates": row["deliveryRates"],
                                    "workdayDeliveryRates": row["workdayDeliveryRates"],
-                                   "rate6": pct(window_counts[6], row["samples"])})
+                                   "rate6": row["deliveryRates"]["6"]})
             continue
         row.pop("ctry")
         row["channel"] = name
-        for day in (3, 5, 6, 7):
-            row[f"rate{day}"] = pct(window_counts[day], row["samples"])
+        for day in DELIVERY_WINDOWS:
+            row[f"rate{day}"] = row["deliveryRates"][str(day)]
         row["slaRate"] = pct(row.pop("within_sla"), row["sla_samples"])
         row["overRate"] = pct(row["overdue"], row["slaInTransit"])
         records.append(row)
     return core.clean({"asof": str(asof), "dateAsof": date_asof, "basis": basis, "dimension": dimension,
-                       "rows": records, "byCountry": by_country, "timingClockVersion": TIMING_CLOCK_VERSION})
+                       "rows": records, "byCountry": by_country, "timingClockVersion": ATTAINMENT_VERSION})
 
 
 # ---------------------------------------------------------------- 规则与 SLA
@@ -1051,16 +1046,17 @@ def rules_api(request: Request):
         usable = "duration_min>0"
         perf = con.execute(f"""
             WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS (
-                SELECT o.当前渠道, o.{DELIVERED_BJ}, {elapsed_minutes(start_at, f"o.{DELIVERY_CLOCK}")} AS duration_min
+                SELECT o.当前渠道, o.{DELIVERED_BJ}, {elapsed_minutes(start_at, f"o.{DELIVERY_CLOCK}")} AS duration_min,
+                       {dispatch_days()} AS calendar_days
                 FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
                 {scan_join} WHERE o.当前渠道 IS NOT NULL
             )
             SELECT 当前渠道 AS ch, count(*) AS n,
                    count({DELIVERED_BJ}) AS signed,
                    count(*) FILTER (WHERE {usable}) AS samples,
-                   count(*) FILTER (WHERE {usable} AND duration_min<=4320) AS d3,
-                   count(*) FILTER (WHERE {usable} AND duration_min<=7200) AS d5,
-                   count(*) FILTER (WHERE {usable} AND duration_min<=8640) AS d6,
+                   count(*) FILTER (WHERE calendar_days BETWEEN 0 AND 3) AS d3,
+                   count(*) FILTER (WHERE calendar_days BETWEEN 0 AND 5) AS d5,
+                   count(*) FILTER (WHERE calendar_days BETWEEN 0 AND 6) AS d6,
                    round(avg(duration_min) FILTER (WHERE {usable}) / 1440.0, 2) AS avgDays
             FROM scoped GROUP BY 1 ORDER BY n DESC,ch
         """, sla_values).df().to_dict("records")
@@ -1074,7 +1070,7 @@ def rules_api(request: Request):
                    channelGroup=membership.get(row["ch"].strip(), channel_groups.UNGROUPED))
         for day in (3, 5, 6):
             count = row.pop(f"d{day}")
-            row[f"rate{day}"] = round(100 * count / row["samples"], 1) if row["samples"] else None
+            row[f"rate{day}"] = round(100 * count / row["n"], 1) if row["n"] else None
     active_rules = rules.effective_rules(rule_overrides)
     for row in active_rules:
         row["hits"] = hits.get(row["key"], 0)

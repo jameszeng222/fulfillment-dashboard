@@ -5,7 +5,8 @@ import duckdb
 
 from app.carrier_delivery import with_delivery_clock
 from app.channel_timing import workday_minutes
-from app.pages_api import DELIVERY_WINDOWS, _period_is_partial, delivery_rates, delivery_window_counts
+from app.delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
+from app.pages_api import _period_is_partial
 from app.tracking_issues import address_issue_sql
 
 
@@ -30,9 +31,22 @@ class DeliveryRatesTest(unittest.TestCase):
             sql = with_delivery_clock(db, "facts")
             rows = dict(db.execute(f"SELECT 履约单号,物流分钟 FROM {sql}").fetchall())
             self.assertEqual(rows, {"direct": 8520, "overseas": 9300, "missing": None, "wms": 9300})
-            total, *counts = db.execute(f"SELECT count(*), {delivery_window_counts('物流分钟')} FROM {sql}").fetchone()
-        rates = delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), total)
-        self.assertEqual(rates, {"2": 0.0, "3": 0.0, "5": 0.0, "6": 25.0, "7": 75.0})
+
+    def test_dispatch_dates_use_eastern_dst_and_beijing_for_overseas(self):
+        with duckdb.connect() as db:
+            rows = db.execute(f"""
+                SELECT {dispatch_days()}, {dispatch_days(workdays=True)}
+                FROM (VALUES
+                    ('XC01', TIMESTAMP '2026-07-01 23:59', TIMESTAMP '2026-07-06 11:59', TIMESTAMP '2026-07-06 03:59'),
+                    ('USKY3-WINIT', TIMESTAMP '2026-07-01 23:59', TIMESTAMP '2026-07-06 11:59', TIMESTAMP '2026-07-06 03:59'),
+                    ('JY01', TIMESTAMP '2026-11-01 23:59', TIMESTAMP '2026-11-05 12:59', TIMESTAMP '2026-11-05 04:59'),
+                    ('XC01', TIMESTAMP '2026-07-03 23:59', TIMESTAMP '2026-07-05 14:00', NULL),
+                    ('NF01', TIMESTAMP '2026-07-01 23:59', TIMESTAMP '2026-07-01 00:01', NULL),
+                    ('XC01', TIMESTAMP '2026-07-01 23:59', TIMESTAMP '2026-07-01 05:00', TIMESTAMP '2026-06-30 21:00'),
+                    ('NF01', TIMESTAMP '2026-07-01 23:59', NULL, NULL)
+                ) o(仓库,签出时间,统计妥投北京时间,"17TRACK妥投UTC")
+            """).fetchall()
+        self.assertEqual(rows, [(4,2), (5,3), (3,3), (2,0), (0,0), (None,None), (None,None)])
 
     def test_address_warning_can_use_carrier_status_or_description(self):
         with duckdb.connect() as db:
@@ -65,11 +79,11 @@ class DeliveryRatesTest(unittest.TestCase):
 
     def test_all_orders_are_in_denominator(self):
         durations = (
-            [2880] * 40 + [4320] * 15 + [7200] * 15 + [8640] * 5
-            + [10080] * 3 + [10080.001] * 2 + [None] * 18 + [0, -1]
+            [2] * 39 + [0] + [3] * 15 + [5] * 15 + [6] * 5
+            + [7] * 3 + [8] * 2 + [None] * 19 + [-1]
         )
         self.assertEqual(self.report(durations), {
-            "2": 40.0, "3": 55.0, "5": 70.0, "6": 75.0, "7": 78.0,
+            "2": 40.0, "3": 55.0, "4": 55.0, "5": 70.0, "6": 75.0, "7": 78.0,
         })
 
     def test_zero_confirmed_versus_no_orders(self):
@@ -95,8 +109,8 @@ class DeliveryRatesTest(unittest.TestCase):
     def test_workday_window_counts_weekend_deliveries_and_keeps_missing_in_total(self):
         with duckdb.connect() as db:
             total, *counts = db.execute(f"""
-                SELECT count(*), {delivery_window_counts("minutes", prefix="w", include_zero=True)}
-                FROM (VALUES (0), (2880), (2880.001), (NULL)) AS orders(minutes)
+                SELECT count(*), {delivery_window_counts("days", prefix="w")}
+                FROM (VALUES (0), (2), (3), (NULL)) AS orders(days)
             """).fetchone()
         rates = delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), total)
         self.assertEqual(rates["2"], 50.0)

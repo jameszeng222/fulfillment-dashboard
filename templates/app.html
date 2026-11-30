@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=channel-layout">
+<link rel="stylesheet" href="/static/app.css?v=sku-attainment">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -55,6 +55,7 @@
       <button type="button" data-v="track"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg>轨迹监控</button>
       <button type="button" data-v="channels"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>渠道时效</button>
       <button type="button" data-v="us"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg>区域分析</button>
+      <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>SKU 分析</button>
       <button type="button" data-v="rules"><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders"/></svg>数据与规则</button>
     </nav>
     <div class="sidefoot">
@@ -164,6 +165,7 @@
           <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-scan"/></svg></span>17TRACK 轨迹覆盖与状态</h2></div></div><div id="cTrackingStatus"></div></section>
           <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-truck"/></svg></span>后台物流商单量</h2></div></div><div id="cCarrier"></div></section>
           <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-warehouse"/></svg></span>发货仓分布</h2></div></div><div id="cWarehouse"></div></section>
+          <section class="card plot-card"><div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>平台分布</h2></div><div id="cPlatform" class="dashboard-platform-list"></div></section>
           <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg></span>目的国家分布</h2></div></div><div id="cCountry"></div></section>
           <section class="card plot-card" aria-labelledby="currentChannelTitle">
             <div class="ct"><div><h2 id="currentChannelTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg></span>当前渠道单量</h2><p class="sr-only" id="currentChannelTip">单量前 10</p></div></div>
@@ -301,15 +303,15 @@
               <button type="button" data-day-mode="calendar" role="radio" aria-checked="true" tabindex="0">自然日</button>
               <button type="button" data-day-mode="workday" role="radio" aria-checked="false" tabindex="-1">工作日</button>
             </div>
-            <button type="button" class="btn ghost" id="channelCompareSla" aria-pressed="false" aria-controls="channelComparisonRows" hidden>SLA 与在途</button>
           </div></div>
           <div class="channel-period" id="channelComparisonPeriod" aria-label="统计时间范围"></div>
+          <div class="channel-compare-scroll" role="region" aria-label="渠道时效对比表" tabindex="0">
           <div class="compare-grid compare-head" id="channelCompareHead" aria-hidden="true">
             <div id="channelCompareLabel">C 端渠道</div><div>有效样本 / 单量</div><div>平均用时</div><div>P90 用时</div>
-            <div>2 天内妥投</div><div>3 天内妥投</div><div>5 天内妥投</div><div>6 天内妥投</div><div>7 天内妥投</div>
+            <div>2 天内妥投</div><div>3 天内妥投</div><div>4 天内妥投</div><div>5 天内妥投</div><div>6 天内妥投</div><div>7 天内妥投</div>
           </div>
           <ul class="compare-list" id="channelComparisonRows" aria-label="渠道时效图与数据"></ul>
-          <div class="channel-compare-expand" id="channelCompareExpand" hidden><button type="button" id="channelCompareToggle" class="btn ghost sm"></button></div>
+          </div>
           <p class="tip compare-empty" id="channelChartEmpty" hidden>暂无符合条件的渠道。</p>
         </section>
         <section class="card plot-card channel-trend" id="channelTrend" aria-labelledby="channelTrendTitle">
@@ -367,20 +369,6 @@
             </table></div>
           </div>
         </section>
-        <div class="card table-card" id="channelPerformance" hidden>
-          <div class="ct table-head"><div><h2 id="channelPerformanceTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span><span id="channelPerformanceName">C 端渠道表现对比</span></h2><p class="sr-only" id="channelDetailedRateScope">自然日妥投率按全部有效单 · SLA 按当前渠道配置及有效签收样本 · 超时占比按可计时在途单</p></div></div>
-          <div class="channel-period" id="channelTablePeriod" aria-label="表格时间范围"></div>
-          <div class="tblwrap" style="max-height:none">
-            <table class="tbl">
-              <thead><tr>
-                <th id="channelTableLabel">C 端显示物流渠道</th><th>单量</th><th>有妥投时间</th><th>有效样本</th><th>平均时效</th><th>P90</th>
-                <th>2 天内妥投</th><th>3 天内妥投</th><th>5 天内妥投</th><th>6 天内妥投</th><th>7 天内妥投</th><th>SLA 达成率</th>
-                <th>在途</th><th>超时在途</th>
-              </tr></thead>
-              <tbody id="channelBody"></tbody>
-            </table>
-          </div>
-        </div>
         <div class="card table-card">
           <div class="ct table-head"><h2 id="channelCountryTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg></span><span id="channelCountryName">C 端渠道 × 国家</span></h2><div class="sr-only" id="channelCountryRateScope">单量 ≥ 200 的组合 · 自然日妥投率</div></div>
           <div class="channel-period" id="channelCountryPeriod" aria-label="表格时间范围"></div>
@@ -459,6 +447,28 @@
               </table></div>
             </section>
           </div>
+          <div class="workspace-stack" id="usAttainment" hidden>
+            <section class="card plot-card" aria-labelledby="attainmentTitle">
+              <div class="ct"><div><h2 id="attainmentTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>美国整体时效达成曲线</h2>
+                <p class="tip" id="attainmentStatus" role="status">正在读取妥投率…</p></div></div>
+              <div class="chart attainment-chart" id="usAttainmentChart" role="img" aria-label="美国整体、海外仓和国内直邮的 2 至 7 天累计妥投率"></div>
+            </section>
+            <section class="card table-card" aria-labelledby="attainmentHeatTitle">
+              <div class="ct table-head">
+                <h2 id="attainmentHeatTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>美国妥投率热力图</h2>
+                <div class="toolbar">
+                  <div class="tabs period-tabs segmented-switch" id="attainmentDimension" role="radiogroup" aria-label="热力图维度">
+                    <button type="button" data-heat="channels" role="radio" aria-checked="true" tabindex="0">按渠道</button>
+                    <button type="button" data-heat="states" role="radio" aria-checked="false" tabindex="-1">按州</button>
+                  </div>
+                </div>
+              </div>
+              <div class="attainment-legend" aria-label="妥投率色阶"><span class="heat-low">&lt;50%</span><span class="heat-fair">50–&lt;75%</span><span class="heat-mid">75–&lt;90%</span><span class="heat-high">90–&lt;97%</span><span class="heat-top">≥97%</span></div>
+              <div class="tblwrap attainment-scroll" role="region" aria-label="美国妥投率热力表" tabindex="0">
+                <table class="tbl attainment-table"><thead id="attainmentHead"></thead><tbody id="attainmentBody"></tbody></table>
+              </div>
+            </section>
+          </div>
           <section class="card plot-card" id="regionSegmentsPanel" aria-labelledby="regionalSegmentsTitle">
             <div class="ct"><div><h2 id="regionalSegmentsTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg></span>分段时效</h2>
               <p class="tip" id="regionalSegmentStatus" role="status"></p></div></div>
@@ -482,6 +492,51 @@
             <p>美国按万邑通业务区域划分，阿拉斯加归美国属地，夏威夷归太平洋。优先取收件州，缺失时用 ZIP 邮编补齐。其他国家按目的国统计。地图未绘的小地区可在明细查看。 <a id="regionMapSource" href="https://github.com/apache/echarts-examples/blob/gh-pages/public/data/asset/geo/USA.json" target="_blank" rel="noopener noreferrer">地图数据</a></p>
           </details>
         </div>
+      </section>
+
+      <section class="view" id="v-sku" aria-labelledby="skuTitle">
+        <div class="page-head"><h1 id="skuTitle">SKU 分析</h1></div>
+        <div class="tabs" id="skuModes" role="group" aria-label="SKU 分析分类">
+          <button type="button" data-mode="sku" aria-pressed="true">SKU</button>
+          <button type="button" data-mode="category" aria-pressed="false">品类</button>
+        </div>
+        <div class="filters" id="skuFilters"></div>
+        <p class="tip" id="skuStatus" role="status"></p>
+        <div class="workspace-stack" id="skuResults" hidden>
+          <div class="kpis sku-kpis" id="skuKpis"></div>
+          <div class="grid overview-lead">
+            <section class="card plot-card">
+              <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>SKU 发货趋势</h2></div>
+              <div class="chart attainment-chart" id="skuTrend" role="img" aria-label="逐周国内和海外发货件数"></div>
+            </section>
+            <section class="card plot-card">
+              <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span id="skuRankTitle">重点 SKU</span></h2></div>
+              <div class="tabs period-tabs segmented-switch" id="skuRankMode" role="radiogroup" aria-label="SKU 榜单指标">
+                <button type="button" data-metric="domestic" role="radio" aria-checked="true" tabindex="0">国内发货</button>
+                <button type="button" data-metric="splitRate" role="radio" aria-checked="false" tabindex="-1">拆单率</button>
+                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1">支付出库</button>
+              </div>
+              <div id="skuRanks" class="sku-ranks"></div>
+            </section>
+          </div>
+          <section class="card table-card">
+            <div class="ct table-head">
+              <h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg></span><span id="skuTableTitle">SKU 明细</span></h2>
+              <span class="search-field inline-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" maxlength="100" id="skuSearch" aria-label="搜索 SKU、商品或品类" placeholder="搜索 SKU、商品或品类"></span>
+            </div>
+            <div class="tblwrap"><table class="tbl sku-table"><thead id="skuColumns"></thead><tbody id="skuBody"></tbody></table></div>
+          </section>
+          <div class="pager" id="skuPager"></div>
+          <details class="tip regional-notes"><summary>指标口径</summary>
+            <p>国内发货占比按出库件数计算。「支付出库件数」取已记录支付时间的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
+            <p>拆单率以对应 SKU 或品类下可识别的 ERP 订单为分母。同一订单在该分组只计一次，整张订单产生多张有效履约单即为拆单。</p>
+            <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
+          </details>
+        </div>
+        <dialog class="settings-dialog" id="skuDetail" aria-labelledby="skuDetailTitle">
+          <header><h2 id="skuDetailTitle"></h2><form method="dialog"><button class="btn ghost sm" aria-label="关闭 SKU 明细">关闭</button></form></header>
+          <div class="settings-fields" id="skuDetailBody"></div>
+        </dialog>
       </section>
 
       <!-- ============ 数据与规则 ============ -->
@@ -560,11 +615,11 @@
               <thead><tr><th scope="col">指标</th><th scope="col">计算方式</th></tr></thead>
               <tbody>
                 <tr><th scope="row">库内处理</th><td>出库时间减创建履约单时间。按分钟计算，取大于 0 的样本平均值，换算为小时。分配、打包节点供核对过程。</td></tr>
-                <tr><th scope="row">妥投时效</th><td>各页的平均时效、P90、P95、妥投率、趋势及 SLA 达成情况均按上表的分仓时间口径计算。缺有效起点、国内仓直邮缺 17TRACK 原始当地妥投时间，或耗时小于等于 0 的订单，不计入有效时效样本和按期妥投单数。</td></tr>
+                <tr><th scope="row">妥投时效</th><td>各页的平均时效、P90、P95 和时长趋势按上表的分仓时间口径计算。缺有效起点、国内仓直邮缺 17TRACK 原始当地妥投时间，或耗时小于等于 0 的订单，不计入有效时效样本。</td></tr>
                 <tr><th scope="row">妥投覆盖率</th><td>有有效妥投时间的履约单数 ÷ 本次筛选范围内的履约单数。取消单仅计入出库单状态统计。</td></tr>
                 <tr><th scope="row">海外仓发货占比</th><td>海外仓已出库履约单 ÷ 筛选范围内全部已出库履约单。按仓库代码判断，WINIT、NF01 和 MGZYTH01 归为海外仓，未归类仓库单独显示。</td></tr>
-                <tr><th scope="row">2、3、5、6、7 天内妥投率</th><td>在对应天数内确认妥投的履约单数 ÷ 筛选范围内全部有效履约单数。在途、超时、缺可用时效的单均计入分母。两页均按所选起点计算，总览用自然日，渠道时效可切换自然日和工作日。</td></tr>
-                <tr><th scope="row">妥投率计时方式</th><td>自然日连续计时。工作日按上述起止时间的日期与时分累计周一至周五，周末暂停，法定节假日未单独剔除。每天折合 24 小时。平均时效、P90、P95 和 SLA 达成情况按自然时间计算。</td></tr>
+                <tr><th scope="row">2 至 7 天内妥投率</th><td>在对应天数内妥投的履约单数 ÷ 筛选范围内全部有效履约单数。签出统一取北京时间日期。海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，妥投日期早于签出日期的只计入分母。</td></tr>
+                <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。渠道时效切换为工作日时，从签出日的次日起累计周一至周五至妥投日，法定节假日不另作扣除。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
                 <tr><th scope="row">订单拆单率</th><td>拆单订单数 ÷ 筛选命中的可识别订单数。按平台和 ERP 订单号识别，一张订单有两个或以上有效履约单即为拆单。筛选命中任一履约单即纳入订单，判定类型时看整张订单。同仓指所有履约单仓库相同，异仓指涉及两个或以上仓库。仓库缺失且无法判定时单独显示。</td></tr>
                 <tr><th scope="row">承诺时效达成率</th><td>在承诺天数内妥投的有效样本数 ÷ 有效签收样本数。按每单的「当前渠道」配置确定 SLA 起点与承诺天数，渠道表现按 C 端显示物流渠道对比。</td></tr>
                 <tr><th scope="row">平均时效和 P90</th><td>使用当前选择的时效起点及有效妥投样本。P90 是时效的第 90 百分位，约 90% 的有效样本在这个耗时内妥投。</td></tr>
@@ -781,6 +836,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=channel-layout" defer></script>
+<script src="/static/app.js?v=sku-attainment" defer></script>
 </body>
 </html>

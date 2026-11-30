@@ -9,7 +9,11 @@ from typing import Literal
 import pandas as pd
 
 from . import core, analytics_snapshot
-from .carrier_delivery import DELIVERY_CLOCK, DELIVERY_SOURCE, elapsed_minutes, reporting_facts
+from .carrier_delivery import (
+    DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, confirmed_delivery_facts,
+    elapsed_minutes, reporting_facts, warehouse_region,
+)
+from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from .order_time import delivery_facts
 
 ChannelDimension = Literal["lastmile", "current", "group"]
@@ -93,9 +97,11 @@ def geography_sql(con, orders):
     return sql, [str(REFERENCE / "us-postal-timezones.csv"), UNKNOWN]
 
 
-def _build_scope(con, market, dimension, cond, args, settings, level="all", place="", focus=""):
+def _build_scope(con, market, dimension, cond, args, settings, level="all", place="", focus="", *, rates=False):
     stored = analytics_snapshot.available(con)
     orders = analytics_snapshot.facts(con) if stored else delivery_facts(con, core.active_facts(core.order_facts(con)))
+    if rates:
+        orders = analytics_snapshot.TABLE if stored else confirmed_delivery_facts(con, orders)
     country_filter = f"lower(trim(o.目的国)) {'IN' if market == 'us' else 'NOT IN'} {US_COUNTRIES}"
     group_join = ""
     if dimension == "group":
@@ -118,8 +124,10 @@ def _build_scope(con, market, dimension, cond, args, settings, level="all", plac
         else:
             geography_join = ""
             state, region = "o.目的国", "o.目的国"
-        scope = f"""SELECT o.履约单号,o.单号归一,o.目的国,o.目的国中文,o.支付时间,o.创建时间,o.签出时间,
-                         o.{DELIVERY_CLOCK},o.{DELIVERY_SOURCE},o.analytics_online,
+        fields = (f"o.仓库,o.签出时间,o.{DELIVERED_BJ},o.{DELIVERED_UTC}" if rates else
+                  f"""o.履约单号,o.单号归一,o.目的国,o.目的国中文,o.支付时间,o.创建时间,o.签出时间,
+                      o.{DELIVERY_CLOCK},o.{DELIVERY_SOURCE},o.analytics_online""")
+        scope = f"""SELECT {fields},
                          {state} AS geo_state,{region} AS geo_region,{channel} AS geo_channel
                     FROM {orders} o {group_join} {geography_join}
                     WHERE {country_filter} AND nullif(trim(o.目的国),'') IS NOT NULL {cond}"""
@@ -161,6 +169,36 @@ def _metric_sources(con, keys, archive_version):
         join, start = analytics_snapshot.scan_source(con, archive_version)
         facts = f"(SELECT o.*, {start} AS regional_online FROM {facts} o {join})"
     return facts, f"o.{DELIVERY_SOURCE}" if delivery else "NULL"
+
+
+@lru_cache(maxsize=24)
+def attainment(_snapshot, dimension, cond, args, settings):
+    with core.duck() as con:
+        states = _build_scope(con, "us", dimension, cond, args, settings, rates=True)
+        rows = con.execute(f"""
+            WITH scoped AS (
+                SELECT coalesce(nullif(o.geo_state,''),'{UNKNOWN}') AS state, o.geo_channel AS channel,
+                       {warehouse_region('o.仓库')} AS shipping, {dispatch_days()} AS calendar_days
+                FROM regional_scope o
+            )
+            SELECT grouping_id(state,channel,shipping), state, channel, shipping, count(*),
+                   {delivery_window_counts("calendar_days")}
+            FROM scoped GROUP BY GROUPING SETS ((),(shipping),(state),(channel,shipping))
+            ORDER BY count(*) DESC, state, channel, shipping
+        """).fetchall()
+    result = {"overall": {"orders": 0, "rates": delivery_rates({}, 0)}, "shipping": {}, "channels": [], "states": []}
+    for grouping, state, channel, shipping, orders, *counts in rows:
+        values = {"orders": orders, "rates": delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), orders)}
+        if grouping == 7:
+            result["overall"] = values
+        elif grouping == 6:
+            result["shipping"][shipping] = values
+        elif grouping == 3:
+            label = states.get(state, {}).get("label", state)
+            result["states"].append({"label": f"{label}（{state}）" if state in states else label, **values})
+        elif grouping == 4:
+            result["channels"].append({"label": channel, "shipping": shipping, **values})
+    return result
 
 
 @lru_cache(maxsize=16)

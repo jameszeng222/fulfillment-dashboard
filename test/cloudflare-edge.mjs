@@ -129,7 +129,8 @@ test("a visitor can open Pages and look up a complete reference without the tunn
   assert.equal(weekly.snapshotFiltersSkipped, true);
   const grouped = await (await get("/api/overview?channel_group=test-group")).json();
   assert.equal(grouped.snapshotFiltersSkipped, true);
-  assert.equal((await (await get("/api/channels")).json()).rows.length, 1);
+  assert.equal((await (await get("/api/channels")).json()).rows.length, 2);
+  assert.equal((await (await get("/api/channels?min_n=100")).json()).rows.length, 1);
   const groupedChannels = await (await get("/api/channels?dimension=group")).json();
   assert.equal(groupedChannels.dimension, "group");
   assert.equal(groupedChannels.rows[0].channel, "WF7日达");
