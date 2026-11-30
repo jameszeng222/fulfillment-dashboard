@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=split-analysis">
+<link rel="stylesheet" href="/static/app.css?v=split-analysis-filters">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -514,7 +514,7 @@
               <div class="tabs period-tabs segmented-switch" id="skuRankMode" role="radiogroup" aria-label="SKU 榜单指标">
                 <button type="button" data-metric="domestic" role="radio" aria-checked="true" tabindex="0">国内发货</button>
                 <button type="button" data-metric="splitRate" role="radio" aria-checked="false" tabindex="-1">拆单率</button>
-                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1">支付出库</button>
+                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1" title="已记录付款时间的出库件数">已付款出库件数</button>
               </div>
               <div id="skuRanks" class="sku-ranks"></div>
             </section>
@@ -539,7 +539,7 @@
             </div>
             <div class="tblwrap" id="skuCompareWrap" hidden>
               <table class="tbl sku-compare-table">
-                <thead><tr><th scope="col">SKU / 商品</th><th scope="col">上期国内件数</th><th scope="col">本期国内件数</th><th scope="col">件数变化</th><th scope="col">件数环比</th><th scope="col">上期国内占比</th><th scope="col">本期国内占比</th><th scope="col">占比变化</th></tr></thead>
+                <thead><tr><th scope="col">商品名称</th><th scope="col">上期国内件数</th><th scope="col">本期国内件数</th><th scope="col">件数变化</th><th scope="col">件数环比</th><th scope="col">上期国内占比</th><th scope="col">本期国内占比</th><th scope="col">占比变化</th></tr></thead>
                 <tbody id="skuCompareBody"></tbody>
               </table>
             </div>
@@ -553,7 +553,7 @@
           </section>
           <div class="pager" id="skuPager"></div>
           <details class="tip regional-notes"><summary>指标口径</summary>
-            <p>国内发货占比按出库件数计算。「支付出库件数」取已记录支付时间的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
+            <p>国内发货占比按出库件数计算。「已付款出库件数」统计有付款时间记录的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
             <p>拆单率以对应 SKU 或品类下可识别的 ERP 订单为分母。同一订单在该分组只计一次，整张订单产生多张有效履约单即为拆单。</p>
             <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
           </details>
@@ -563,6 +563,7 @@
           <div class="sku-picker-content">
             <div class="toolbar">
               <span class="search-field inline-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="skuCompareQuery" maxlength="100" aria-label="搜索 SKU 或商品" placeholder="搜索 SKU 或商品" autofocus></span>
+              <select id="skuCompareCategory" aria-label="筛选对比 SKU 品类"></select>
               <select id="skuCompareSort" aria-label="SKU 排序"><option value="domestic">按国内发货件数</option><option value="domesticRate">按国内发货占比</option></select>
             </div>
             <div class="tblwrap sku-picker-results">
@@ -580,10 +581,10 @@
             <button type="button" class="btn" id="skuCompareApply">应用</button>
           </footer>
         </dialog>
-        <dialog class="settings-dialog" id="skuDetail" aria-labelledby="skuDetailTitle">
+        <dialog class="settings-dialog sku-detail-dialog" id="skuDetail" aria-labelledby="skuDetailTitle">
           <header><h2 id="skuDetailTitle"></h2><form method="dialog"><button class="btn ghost sm" aria-label="关闭 SKU 明细">关闭</button></form></header>
-          <div class="settings-fields" id="skuDetailBody"></div>
-          <div class="settings-actions"><button type="button" class="btn ghost" id="skuCompareAdd">加入国内发货对比</button></div>
+          <dl class="sku-detail-fields" id="skuDetailBody"></dl>
+          <footer><button type="button" class="btn" id="skuCompareAdd">加入国内发货对比</button></footer>
         </dialog>
       </section>
 
@@ -884,6 +885,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=split-analysis" defer></script>
+<script src="/static/app.js?v=split-analysis-filters" defer></script>
 </body>
 </html>

@@ -57,3 +57,36 @@ class SkuAnalysisTest(unittest.TestCase):
         self.assertEqual(data["series"][0]["values"], [
             {"total":1,"domestic":1,"share":100.0}, {"total":10,"domestic":6,"share":60.0},
             {"total":0,"domestic":0,"share":None}])
+
+    def test_trend_period_switch_preserves_selected_weeks_and_start(self):
+        from app.pages_api import _cond
+        from app.filter_time import REPORTING_WEEKS
+
+        chosen_weeks = tuple(key for key, (begin, _) in REPORTING_WEEKS.items()
+                             if begin in (date(2026,11,8), date(2026,11,22)))
+        cutoff = datetime(2026,11,9,12)
+        cond, args = _cond(month='2026-11', week=','.join(chosen_weeks), start=cutoff.isoformat(timespec='minutes'))
+        con = duckdb.connect()
+        con.execute("""
+            CREATE TABLE fct_order(履约单号 VARCHAR, 仓库 VARCHAR, 状态 VARCHAR, 签出时间 TIMESTAMP);
+            INSERT INTO fct_order VALUES
+                ('F1','XC01','已完成','2026-10-30 12:00'),
+                ('F2','XC01','已完成','2026-11-09 11:00'),
+                ('F3','XC01','已完成','2026-11-09 12:00'),
+                ('F4','XC01','已完成','2026-11-16 12:00'),
+                ('F5','NF01','已完成','2026-11-22 12:00'),
+                ('F6','XC01','已完成','2026-12-01 12:00');
+            CREATE TABLE v_order_sku(履约单号 VARCHAR, sku VARCHAR, 数量 INTEGER);
+            INSERT INTO v_order_sku VALUES ('F1','X',10), ('F2','X',12), ('F3','X',3), ('F4','X',15), ('F5','X',2), ('F6','X',1);
+        """)
+        with patch("app.core.duck", side_effect=lambda: con.cursor()):
+            data = {period: trends.__wrapped__(None, "shipped", date(2026,11,30), period, ("X",), cond, args,
+                                               start_limit=cutoff, months=("2026-11",), weeks=chosen_weeks)
+                    for period in ("week", "month")}
+        con.close()
+        self.assertEqual(data["week"]["periods"], ["2026-11-08", "2026-11-22"])
+        self.assertEqual(data["week"]["complete"], ["2026-11-22"])
+        self.assertEqual(data["month"]["periods"], ["2026-11-01"])
+        self.assertEqual(data["month"]["complete"], [])
+        self.assertTrue(all(sum(point["total"] for point in trend["series"][0]["values"]) == 5
+                            for trend in data.values()))

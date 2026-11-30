@@ -411,13 +411,17 @@ def _sku_conditions(wh, pf, cr, cn, lastmile, channel, channel_group, date_basis
 @router.get("/sku-analysis/trends")
 def sku_trends(request: Request, sku: str = Query("", max_length=900), through: date | None = None, end: str = "",
                period: Literal["week","month"] = "week", date_basis: DateBasis = DEFAULT_DATE_BASIS,
+               start: str = "", month: str = "", week: str = "",
                wh: str = "", pf: str = "", cr: str = "", cn: str = "", lastmile: str = "",
                channel: str = "", channel_group: str = ""):
     core.require_user(request)
     date_basis = date_basis or DEFAULT_DATE_BASIS
     scope = tuple(dict.fromkeys(item.strip().upper() for item in core.filter_values(sku) if item.strip()))[:5]
-    cond, args = _sku_conditions(wh,pf,cr,cn,lastmile,channel,channel_group,date_basis)
-    return sku_analysis.trends(core.snapshot_key(), date_basis, through, period, scope, cond, tuple(args), time_bounds("",end)[1])
+    cond, args = _sku_conditions(wh,pf,cr,cn,lastmile,channel,channel_group,date_basis,month,week,start,end)
+    lower, upper = time_bounds(start,end)
+    return sku_analysis.trends(core.snapshot_key(), date_basis, through, period, scope, cond, tuple(args), upper,
+                               start_limit=lower, months=tuple(core.filter_values(month)),
+                               weeks=tuple(core.filter_values(week)))
 
 
 # ---------------------------------------------------------------- 区域分析

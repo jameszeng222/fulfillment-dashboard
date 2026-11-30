@@ -1035,15 +1035,16 @@ button, input, select { accent-color: var(--brand); }
   padding: 12px 32px; gap: 8px 32px; border-bottom: 1px solid var(--line); background: var(--card);
 }
 .masthead .brand { gap: 4px; padding: 0; }
-.masthead .brand b { color: var(--ink); font-size: 16px; font-weight: 600; }
+.masthead .brand b { color: var(--ink); font-family: "Microsoft YaHei", "微软雅黑", "Noto Sans SC", sans-serif; font-size: 16px; font-weight: 700; }
 .masthead .brand .logo { width: 24px; height: 24px; background: transparent; color: var(--ink); }
 .masthead .nav { gap: 4px 8px; }
-.masthead .nav button { padding: 8px; gap: 4px; min-height: 40px; font-size: 14px; font-weight: 500; border-radius: 8px; }
-.masthead .nav button.on { color: var(--brand); background: var(--selection); font-weight: 650; }
+.masthead .nav button { padding: 8px; gap: 4px; min-height: 40px; font-size: 14px; font-weight: 700; border-radius: 8px; }
+.masthead .nav button.on { color: var(--brand); background: var(--selection); }
 .masthead .nav button:not(.on):is(:hover,:focus-visible) { background: var(--surface-muted); }
 .masthead .nav button .ui-icon { display: inline-block; width: 24px; height: 24px; }
 .masthead .sidefoot { gap: 8px; }
 .masthead .sidefoot .who, .report-cache-status, .date-tag { font-size: 14px; }
+.masthead .sidefoot :is(.who,.btn,select) { font-weight: 700; }
 .theme-picker { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink2); }
 .theme-control { display: inline-flex; align-items: center; position: relative; }
 .theme-control select, #interfaceDensity {
@@ -1449,11 +1450,12 @@ button, input, select { accent-color: var(--brand); }
 .sku-rank-label small { color: var(--ink3); }
 .sku-compare-chart { height: 256px; }
 .sku-compare-table { min-width: 920px; }
-.sku-compare-table tbody th { background: transparent; position: static; }
+.sku-compare-table tbody th { background: transparent; position: static; overflow-wrap: anywhere; }
 .sku-compare-table :is(th,td):not(:first-child) { text-align: right; }
 .sku-compare-picker { width: min(704px, calc(100vw - 32px)); }
 .sku-picker-content { display: grid; gap: 12px; padding: 0 24px; }
 .sku-picker-content .search-field { flex: 1; min-width: 0; }
+.sku-picker-content select { max-width: 192px; }
 .sku-picker-content .sku-picker-results { max-height: min(320px, 40vh); overflow: auto; }
 .sku-picker-table :is(th,td):not(:first-child) { text-align: right; white-space: nowrap; }
 .sku-picker-option { display: flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -1461,6 +1463,13 @@ button, input, select { accent-color: var(--brand); }
 .sku-picker-option small { overflow-wrap: anywhere; }
 .sku-picker-content .pager { margin: 0; }
 .sku-compare-picker footer .tip { margin-right: auto; }
+.sku-compare-picker #skuCompareSelected > button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sku-detail-dialog { width: min(560px, calc(100vw - 32px)); }
+.sku-detail-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 20px; margin: 0; padding-inline: 20px; }
+.sku-detail-fields > div { display: grid; align-content: start; gap: 4px; padding-block: 12px; border-top: 1px solid var(--line); }
+.sku-detail-fields dt { color: var(--ink3); }
+.sku-detail-fields dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+#skuDetail footer { justify-content: center; }
 #openSkuSplits span { color: var(--brand); margin-left: 4px; }
 .sku-table { min-width: 860px; }
 .sku-table :is(th,td):not(:first-child) { text-align: right; }

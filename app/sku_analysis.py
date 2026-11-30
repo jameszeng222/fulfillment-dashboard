@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from . import analytics_snapshot, core
 from .carrier_delivery import warehouse_region
-from .filter_time import DATE_BASIS_FIELDS
+from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
 
 @lru_cache(maxsize=12)
@@ -124,7 +124,8 @@ def _advance(start, period, count):
 
 
 @lru_cache(maxsize=48)
-def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_limit=None):
+def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_limit=None,
+           *, start_limit=None, months=(), weeks=()):
     if not sku_list:
         return {"periods": [], "complete": [], "series": []}
     field = DATE_BASIS_FIELDS[date_basis]
@@ -140,7 +141,24 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
         complete_before = min(limit.date(), latest)
         current = through - timedelta(days=(through.weekday()+1) % 7) if period == "week" else through.replace(day=1)
         slots = [_advance(current, period, i) for i in range(-7 if period == "week" else -5, 1)]
-        slots = [slot for slot in slots if _advance(slot,period,1) > first] or [current]
+        lower = max(datetime.combine(first,time.min),
+                    start_limit if isinstance(start_limit,datetime) else datetime.combine(start_limit or first,time.min))
+        week_ranges = [REPORTING_WEEKS[week] for week in weeks]
+        visible, complete = [], []
+        for slot in slots:
+            stop = _advance(slot,period,1)
+            days = [(slot + timedelta(days=offset)) for offset in range((stop-slot).days)]
+            selected = [day for day in days
+                        if (not months or day.strftime('%Y-%m') in months)
+                        and (not week_ranges or any(begin <= day < finish for begin, finish in week_ranges))]
+            if any(datetime.combine(day + timedelta(days=1),time.min) > lower
+                   and datetime.combine(day,time.min) < limit for day in selected):
+                visible.append(slot)
+                if len(selected) == len(days) and datetime.combine(slot,time.min) >= lower and stop <= complete_before:
+                    complete.append(slot.isoformat())
+        slots = visible
+        if not slots:
+            return {"periods": [], "complete": [], "series": []}
         bucket = f"time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02')" if period=="week" else f"date_trunc('month',o.{field})"
         rows = con.execute(f"""
             SELECT upper(trim(s.sku)), {bucket}::DATE,
@@ -150,9 +168,8 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
             WHERE o.签出时间 IS NOT NULL AND o.{field}>=? AND o.{field}<?
               AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[])){cond}
             GROUP BY 1,2
-        """, [slots[0], limit, list(sku_list), *args]).fetchall()
+        """, [max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
     values = {(sku, start): (total, domestic) for sku, start, total, domestic in rows}
-    complete = [slot.isoformat() for slot in slots if slot >= first and _advance(slot,period,1) <= complete_before]
     series = []
     for sku in sku_list:
         records = []

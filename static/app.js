@@ -3158,9 +3158,10 @@ function renderChannelRates(d, rows) {
 let skuFilters, skuReport, skuSearchTimer, skuJump, skuCompareScope, skuCompareResult, skuComparePanelVisible;
 let skuComparePicked = null, skuComparePeriod = 'week';
 const MAX_SKU_COMPARISON = 5;
+const skuProductName = item => item?.name?.trim() || '未命名商品';
 const skuView = {mode:'sku', page:1, sort:'shipped', ascending:false, rank:'domestic'};
 const skuColumns = [
-  ['shipped','出库件数'], ['paidShipped','支付出库件数'], ['domestic','国内发货件数'],
+  ['shipped','出库件数'], ['paidShipped','已付款出库件数'], ['domestic','国内发货件数'],
   ['domesticRate','国内发货占比'], ['orders','ERP 订单'], ['splitRate','拆单率'],
 ];
 
@@ -3242,13 +3243,14 @@ function setupSkuControls() {
 function setupSkuComparePicker() {
   const dialog = $('#skuComparePicker');
   const query = $('#skuCompareQuery');
+  const category = $('#skuCompareCategory');
   const sort = $('#skuCompareSort');
   const options = $('#skuCompareOptions');
   const pages = $('#skuComparePager');
   const clear = $('#skuCompareClear');
   const apply = $('#skuCompareApply');
   const draft = new Map();
-  let timer, request;
+  let timer, request, categoryChoice = '';
 
   function updateSelection() {
     $('#skuCompareCount').textContent = '已选 ' + draft.size + ' / ' + MAX_SKU_COMPARISON;
@@ -3257,11 +3259,13 @@ function setupSkuComparePicker() {
       option.checked = draft.has(option.value);
       option.disabled = !option.checked && draft.size >= MAX_SKU_COMPARISON;
     }
-    $('#skuCompareSelected').replaceChildren(...Array.from(draft.keys(), sku => {
+    $('#skuCompareSelected').replaceChildren(...Array.from(draft, ([sku,item]) => {
       const button = el('button', 'btn ghost sm');
       button.type = 'button';
-      button.textContent = sku + ' ×';
-      button.setAttribute('aria-label', '移除 ' + sku);
+      const name = skuProductName(item);
+      button.textContent = name + ' ×';
+      button.title = name;
+      button.setAttribute('aria-label', '移除 ' + name);
       button.onclick = () => {
         draft.delete(sku);
         updateSelection();
@@ -3283,7 +3287,8 @@ function setupSkuComparePicker() {
       $('#' + id).setAttribute('aria-sort', key === sortKey ? 'descending' : 'none');
     }
     try {
-      const params = qs({...skuCompareScope.filters, mode:'sku', sort:sortKey, q:query.value.trim(), page, size:12});
+      const params = qs({...skuCompareScope.filters, category:category.value,
+        mode:'sku', sort:sortKey, q:query.value.trim(), page, size:12});
       const data = await api('/api/sku-analysis?' + params, {signal:controller.signal});
       if (controller.signal.aborted || !dialog.open) return;
       options.innerHTML = data.rows.map((row,index) => `<tr><td>
@@ -3311,10 +3316,13 @@ function setupSkuComparePicker() {
 
   $('#skuComparePick').onclick = () => {
     if (!skuCompareScope) return;
+    const {filters,report} = skuCompareScope;
     draft.clear();
-    for (const item of skuComparePicked || skuCompareScope.report.compareSkus) draft.set(item.sku,item);
-    query.value = '';
-    sort.value = 'domestic';
+    for (const item of skuComparePicked || report.compareSkus) draft.set(item.sku,item);
+    category.disabled = Boolean(filters.category);
+    category.replaceChildren(...(filters.category ? [new Option(filters.category,filters.category)] :
+      [new Option('全部品类',''), ...report.categories.map(name => new Option(name,name))]));
+    category.value = filters.category || (report.categories.includes(categoryChoice) ? categoryChoice : '');
     dialog.showModal();
     updateSelection();
     void list(1);
@@ -3325,6 +3333,11 @@ function setupSkuComparePicker() {
     timer = setTimeout(() => list(1), 200);
   };
   sort.onchange = () => {
+    clearTimeout(timer);
+    void list(1);
+  };
+  category.onchange = () => {
+    categoryChoice = category.value;
     clearTimeout(timer);
     void list(1);
   };
@@ -3427,7 +3440,7 @@ function renderSku(report, mode, filters) {
   const stats = report.summary || {};
   $('#skuKpis').innerHTML = [
     ['出库件数', fmt(stats.shipped ?? 0), '', 'box', 'blue'],
-    ['支付出库件数', fmt(stats.paidShipped ?? 0), '', 'wallet', 'green'],
+    ['已付款出库件数', fmt(stats.paidShipped ?? 0), '', 'wallet', 'green'],
     ['国内发货占比', measure(stats.domesticRate, '%'), '', 'warehouse', 'blue'],
     ['拆单率', measure(stats.splitRate, '%'), '', 'layers', 'green'],
     ['库存周转', '—', '缺少日库存快照', 'clock', 'blue'],
@@ -3449,7 +3462,7 @@ function renderSku(report, mode, filters) {
   pager($('#skuPager'), report.total, report.page, report.size, page => { skuView.page = page; run(loadSku); });
   renderSkuRanks(report);
   void drawSkuTrend(report);
-  const scopeKey = qs(filters);
+  const scopeKey = reportPath('/?' + qs(filters));
   if (skuCompareScope?.key !== scopeKey) {
     skuComparePicked = null;
     skuCompareResult = null;
@@ -3490,8 +3503,11 @@ function openSkuRow(row) {
     ['拆单订单 / 有效订单',fmt(row.splits) + ' / ' + fmt(row.orders) + ' 单'],
     ['库存周转','缺少日库存快照']];
   $('#skuDetailBody').replaceChildren(...metrics.map(([label,value]) => {
-    const line = el('p');
-    line.append(el('strong','',label), '　', value);
+    const line = el('div');
+    const term = el('dt'), description = el('dd');
+    term.textContent = label;
+    description.textContent = value || '—';
+    line.append(term, description);
     return line;
   }));
   $('#skuCompareAdd').onclick = () => {
@@ -3516,7 +3532,8 @@ async function loadSkuComparison() {
     note.textContent = '当前筛选没有可比较的 SKU';
     return;
   }
-  const {days, month, week, start, category, ...scope} = filters;
+  const {days, category, ...scope} = filters;
+  if (Number(days) > 0 && !scope.start) scope.start = report.start;
   const period = skuComparePeriod;
   const path = reportPath('/api/sku-analysis/trends?' + qs({...scope,sku:items.map(item => item.sku), through:report.end,period}));
   const previous = skuCompareResult;
@@ -3530,7 +3547,7 @@ async function loadSkuComparison() {
       renderSkuComparison(skuCompareResult);
     },{}, {oldVisible:Boolean(previous)});
   } catch {
-    if (VIEW === 'sku' && skuCompareScope?.key === key) {
+    if (VIEW === 'sku' && skuCompareScope?.key === key && skuComparePeriod === period) {
       const retry = el('button','btn ghost sm','重试');
       retry.onclick = () => run(loadSkuComparison);
       note.replaceChildren('SKU 环比暂时无法载入。 ',retry);
@@ -3542,21 +3559,28 @@ function renderSkuComparison(result) {
   const {period,items,data,basis} = result;
   const label = value => period === 'month' ? value.slice(0,7) : value;
   const [prior,current] = data.complete.slice(-2);
-  const names = new Map(items.map(item => [item.sku,item.name]));
+  const next = prior && new Date(prior + 'T00:00:00Z');
+  if (next) {
+    if (period === 'week') next.setUTCDate(next.getUTCDate() + 7);
+    else next.setUTCMonth(next.getUTCMonth() + 1);
+  }
+  const comparable = Boolean(next && current === next.toISOString().slice(0,10));
+  const names = new Map(items.map(item => [item.sku,skuProductName(item)]));
   const context = '按' + dateBasisLabel[basis || DEFAULT_DATE_BASIS] + '归组';
-  $('#skuCompareNote').textContent = prior && current ?
+  $('#skuCompareNote').textContent = comparable ?
     context + ' · 完整周期 ' + label(prior) + ' 与 ' + label(current) + (period === 'week' ? ' 起（周日）' : '') + ' · * 部分周期' :
-    context + ' · 完整周期不足 2 个 · * 部分周期';
+    context + ' · ' + (prior ? '最新完整周期缺少相邻上期' : '筛选范围内完整周期不足两个') +
+      (data.periods.length > data.complete.length ? ' · * 部分周期' : '');
   $('#skuCompareCharts').hidden = !data.series.length;
-  $('#skuCompareWrap').hidden = !prior || !current;
+  $('#skuCompareWrap').hidden = !comparable;
   const prevIdx = data.periods.indexOf(prior), currIdx = data.periods.indexOf(current);
   const signValue = (value, format, suffix = '') => value == null ? '—' : (value > 0 ? '+' : '') + format(value) + suffix;
-  $('#skuCompareBody').innerHTML = prior && current ? data.series.map(row => {
+  $('#skuCompareBody').innerHTML = comparable ? data.series.map(row => {
     const before = row.values[prevIdx], after = row.values[currIdx];
     const delta = after.domestic - before.domestic;
     const ratio = before.domestic ? 100 * delta / before.domestic : null;
     const share = before.total && after.total ? 100 * (after.domestic / after.total - before.domestic / before.total) : null;
-    return `<tr><th scope="row">${esc(row.sku)}<small class="cell-sub">${esc(names.get(row.sku) || '')}</small></th>
+    return `<tr><th scope="row">${esc(names.get(row.sku) || '未命名商品')}</th>
       <td>${fmt(before.domestic)}</td><td>${fmt(after.domestic)}</td><td>${signValue(delta,fmt)}</td><td>${signValue(ratio,fmt1,'%')}</td>
       <td>${measure(before.share,'%')}</td><td>${measure(after.share,'%')}</td><td>${signValue(share,fmt1,' 个百分点')}</td></tr>`;
   }).join('') : '';
@@ -3566,19 +3590,26 @@ function renderSkuComparison(result) {
 async function drawSkuComparison(result) {
   try { await loadChartLibrary(); } catch { return; }
   if (VIEW !== 'sku' || result !== skuCompareResult || $('#skuCompareCharts').hidden) return;
-  const {data,period} = result;
+  const {data,period,items} = result;
+  const names = new Map(items.map(item => [item.sku,skuProductName(item)]));
   const colors = [chartTheme.accent,'#577a9a','#9b744d','#7e6687','#66736c'];
   const x = data.periods.map(date => (period === 'month' ? date.slice(0,7) : date.slice(5)) + (data.complete.includes(date) ? '' : '*'));
   for (const [id,key,isShare] of [['skuDomesticQty','domestic',false],['skuDomesticShare','share',true]]) {
     const values = data.series.map(row => row.values.map(point => point[key]));
     const scale = isShare ? 100 : Math.max(1,...values.flat().filter(value => value != null));
     const chart = initChart(id);
+    const previousLegend = chart.getOption()?.legend?.[0]?.selected;
+    const selected = Object.fromEntries(data.series.map(({sku}) => [sku,previousLegend?.[sku] !== false]));
     chart.resize();
     chart.setOption({
       animation:chartMotion, animationDuration:220,
       grid:{left:12,right:20,top:48,bottom:20,containLabel:true},
-      color:colors, legend:{top:4,type:'scroll',textStyle:{color:chartTheme.muted}},
-      tooltip:{...chartTip,trigger:'axis',valueFormatter:value => isShare ? measure(value,'%') : fmt(value) + ' 件'},
+      color:colors, legend:{top:4,type:'scroll',selected,formatter:sku => names.get(sku),textStyle:{color:chartTheme.muted}},
+      tooltip:{...chartTip,trigger:'axis',formatter:points => [
+        esc(points[0]?.axisValueLabel || ''),
+        ...points.map(point => point.marker + esc(names.get(point.seriesName)) + '　' +
+          (isShare ? measure(point.value,'%') : fmt(point.value) + ' 件')),
+      ].join('<br>')},
       xAxis:{type:'category',data:x,axisLabel:{color:chartTheme.muted},axisTick:{show:false}},
       yAxis:{type:'value',min:0,...(isShare ? {max:100} : {}),
         axisLabel:{formatter:isShare ? '{value}%' : compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
