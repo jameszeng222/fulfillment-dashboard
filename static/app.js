@@ -129,6 +129,7 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
+  if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v1:' + (ME?.username || 'preview') + ':' + path;
   const version = /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
@@ -191,7 +192,7 @@ function fetchReport(path, options = {}, force = false) {
   return promise;
 }
 
-const cacheKeyView = {dash: 'dash', channels: 'channels', us: 'us', health: 'rules', rules: 'rules',
+const cacheKeyView = {dash: 'dash', channels: 'channels', us: 'us', sku: 'sku', skuCompare: 'sku', health: 'rules', rules: 'rules',
   trackSync: 'rules', channelGroups: 'rules', trackExceptions: 'track'};
 function reportStatus(key, text) {
   if (cacheKeyView[key] !== VIEW) return;
@@ -530,6 +531,7 @@ function multiFilter(def, onChange) {
   const trigger = el('summary', 'multi-trigger');
   const name = el('strong', 'filter-name');
   name.textContent = def.label;
+  name.title = def.label;
   const badge = el('span', 'filter-value');
   trigger.append(filterGlyph(def.key), name, badge, el('span', 'multi-caret'));
   const panel = el('div', 'multi-popover');
@@ -974,7 +976,7 @@ function makeFilters(host, defs, onChange) {
           const t = (o && typeof o === 'object') ? (o.t != null ? o.t : o.v) : o;
           return `<option value="${esc(v)}">${esc(t)}</option>`;
         }).join('');
-      s.onchange = () => change(1);
+      s.onchange = () => { d.onChange?.(); change(1); };
       if (d.defaultValue != null) {
         s.value = d.defaultValue;
         defaults.set(d.key, d.defaultValue);
@@ -3153,7 +3155,8 @@ function renderChannelRates(d, rows) {
 }
 
 /* ================= SKU 分析 ================= */
-let skuFilters, skuReport, skuSearchTimer;
+let skuFilters, skuReport, skuSearchTimer, skuJump, skuCompareScope, skuCompareResult, skuComparePanelVisible;
+let skuComparePicked = null, skuComparePeriod = 'week';
 const skuView = {mode:'sku', page:1, sort:'shipped', ascending:false, rank:'domestic'};
 const skuColumns = [
   ['shipped','出库件数'], ['paidShipped','支付出库件数'], ['domestic','国内发货件数'],
@@ -3170,6 +3173,18 @@ function selectSkuMode(mode) {
 }
 
 function setupSkuControls() {
+  $('#openSkuSplits').hidden = ME.preview;
+  $('#splitShareStatic').hidden = !ME.preview;
+  $('#openSkuSplits').onclick = () => {
+    skuJump = {...overviewTimingFilters, days:'0', category:''};
+    selectSkuMode('sku');
+    skuView.sort = 'splitRate';
+    skuView.ascending = false;
+    skuView.rank = 'splitRate';
+    $('#skuRankMode').querySelectorAll('button').forEach(button => setSwitchChoice(button, button.dataset.metric === 'splitRate'));
+    $('#skuSearch').value = '';
+    showView('sku');
+  };
   $('#skuModes').onclick = event => {
     const button = event.target.closest('button[data-mode]');
     if (!button || button.dataset.mode === skuView.mode) return;
@@ -3205,6 +3220,37 @@ function setupSkuControls() {
     const button = event.target.closest('button[data-row]');
     if (button) openSkuRow(skuReport.ranks[skuView.rank][Number(button.dataset.row)]);
   };
+  $('#skuComparePeriod').onclick = event => {
+    const button = event.target.closest('button[data-period]');
+    if (!button || button.dataset.period === skuComparePeriod) return;
+    skuComparePeriod = button.dataset.period;
+    $('#skuComparePeriod').querySelectorAll('button').forEach(item => setSwitchChoice(item,item === button));
+    run(loadSkuComparison);
+  };
+  $('#skuCompareReset').onclick = () => {
+    skuComparePicked = null;
+    run(loadSkuComparison);
+  };
+  new IntersectionObserver(([entry]) => {
+    skuComparePanelVisible = entry.isIntersecting;
+    if (skuComparePanelVisible) run(loadSkuComparison);
+  }, {rootMargin:'220px 0px'}).observe($('#skuComparePanel'));
+}
+
+function setSkuCategory(name) {
+  const control = skuFilters.category;
+  if (name && ![...control.options].some(option => option.value === name)) control.add(new Option(name,name));
+  control.value = name || '';
+}
+
+function syncSkuDateFilters() {
+  const {days,start,end,month,week,date_basis} = skuFilters;
+  updateDateOptions(skuFilters,date_basis.value);
+  const explicit = start.value || end.value || month.value.length || week.value.length;
+  const custom = Array.from(days.options).find(option => option.value === 'custom');
+  if (explicit) days.value = 'custom';
+  else if (days.value === 'custom') days.value = '30';
+  custom.hidden = !explicit;
 }
 
 async function loadSku() {
@@ -3213,20 +3259,43 @@ async function loadSku() {
     if (!skuFilters) {
       await loadMeta();
       if (VIEW !== 'sku') return;
-      if (!skuFilters) skuFilters = makeFilters($('#skuFilters'), [
-        {type:'select', key:'days', label:'统计周期', defaultValue:'30',
-          options:[{v:'30',t:'近 30 天'},{v:'90',t:'近 90 天'}]},
-        {type:'multi', key:'pf', label:'平台', options:META.filterOptions.pf || []},
-        {type:'multi', key:'wh', label:'仓库', options:META.filterOptions.wh || []},
-        {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
-      ], () => { skuView.page = 1; run(loadSku); });
+      if (!skuFilters) {
+        const host = $('#skuFilters');
+        skuFilters = makeFilters(host, [
+          {type:'select', key:'days', label:'统计周期', defaultValue:'30',
+            options:[...['7','14','30','60','90'].map(value => ({v:value,t:'近 ' + value + ' 天'})),
+              {v:'0',t:'全部日期'},{v:'custom',t:'自定义日期'}],
+            onChange:() => {
+              if (skuFilters.days.value === 'custom') return;
+              skuFilters.start.value = skuFilters.end.value = '';
+              skuFilters.month.value = skuFilters.week.value = [];
+            }},
+          ...commonDateFilters(),
+          {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
+        ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
+        skuFilters._info.hidden = true;
+        attachFilterPresets('sku','SKU 分析',host,skuFilters,{
+          onApply:() => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); },
+          readExtra:() => ({skuCategory:skuFilters.category.value}),
+          writeExtra:({skuCategory}) => setSkuCategory(skuCategory),
+        });
+      }
     }
     if (VIEW !== 'sku') return;
+    if (skuJump) {
+      applySavedFilters(skuFilters,skuJump,{date_basis:DEFAULT_DATE_BASIS,days:'0'});
+      skuJump = null;
+      syncFilterPreset(skuFilters);
+    }
+    syncSkuDateFilters();
+    if (!skuFilters.validate()) return;
     const {mode, page, sort, ascending} = skuView;
-    const query = qs({...readF(skuFilters), mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page});
+    const filters = readF(skuFilters);
+    if (filters.days === 'custom') delete filters.days;
+    const query = qs({...filters, mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page});
     if (!skuReport) status.textContent = '正在读取 SKU 数据…';
     return await presentReport('sku', '/api/sku-analysis?' + query, report => {
-      if (VIEW === 'sku' && mode === skuView.mode) renderSku(report, mode);
+      if (VIEW === 'sku' && mode === skuView.mode) renderSku(report, mode, filters);
     }, {}, {oldVisible:Boolean(skuReport)});
   } catch {
     if (VIEW !== 'sku') return;
@@ -3237,16 +3306,14 @@ async function loadSku() {
   }
 }
 
-function renderSku(report, mode) {
+function renderSku(report, mode, filters) {
   skuReport = report;
   skuView.page = report.page;
   const inCategory = mode === 'category';
   const category = skuFilters.category.value;
   skuFilters.category.replaceChildren(new Option('品类：全部', ''), ...report.categories.map(name => new Option(name,name)));
-  // Preserve the current selection, including a category with no orders under a changed filter.
-  if (category && !report.categories.includes(category)) skuFilters.category.append(new Option(category,category));
-  skuFilters.category.value = category;
-  skuFilters._info.textContent = report.start ? report.start + ' 至 ' + report.end : '';
+  setSkuCategory(category);
+  $('#skuPageRange').textContent = report.start ? report.start + ' 至 ' + report.end : '';
   $('#skuStatus').hidden = !category || Boolean(report.summary?.shipped);
   $('#skuStatus').textContent = category && !report.summary?.shipped ? '当前筛选无该品类出库记录' : '';
   $('#skuResults').hidden = false;
@@ -3275,6 +3342,15 @@ function renderSku(report, mode) {
   pager($('#skuPager'), report.total, report.page, report.size, page => { skuView.page = page; run(loadSku); });
   renderSkuRanks(report);
   void drawSkuTrend(report);
+  const scopeKey = qs(filters);
+  if (skuCompareScope?.key !== scopeKey) {
+    skuComparePicked = null;
+    skuCompareResult = null;
+    $('#skuCompareCharts').hidden = $('#skuCompareWrap').hidden = true;
+    $('#skuCompareNote').textContent = '正在准备当前筛选的 SKU 对比…';
+  }
+  skuCompareScope = {key:scopeKey, filters, report};
+  if (skuComparePanelVisible) run(loadSkuComparison);
 }
 
 function renderSkuRanks(report) {
@@ -3284,7 +3360,8 @@ function renderSkuRanks(report) {
     const value = row[skuView.rank];
     const label = esc(row.sku || row.category);
     return `<li><button type="button" class="sku-rank-row" data-row="${index}">
-      <span class="rank-name" title="${label}">${label}</span>
+      <span class="sku-rank-label"><span class="rank-name" title="${label}">${label}</span>
+        ${row.sku && row.name ? `<small class="rank-name" title="${esc(row.name)}">${esc(row.name)}</small>` : ''}</span>
       <span class="rank-track" aria-hidden="true"><span style="width:${value * 100 / maximum}%"></span></span>
       <strong>${skuView.rank === 'splitRate' ? measure(value,'%') : fmt(value)}</strong>
     </button></li>`;
@@ -3310,7 +3387,95 @@ function openSkuRow(row) {
     line.append(el('strong','',label), '　', value);
     return line;
   }));
+  $('#skuCompareAdd').onclick = () => {
+    const current = skuComparePicked || skuReport.compareSkus;
+    skuComparePicked = [{sku:row.sku,name:row.name}, ...current.filter(item => item.sku !== row.sku)].slice(0,5);
+    $('#skuDetail').close();
+    $('#skuComparePanel').scrollIntoView({block:'start'});
+    run(loadSkuComparison);
+  };
   $('#skuDetail').showModal();
+}
+
+async function loadSkuComparison() {
+  if (VIEW !== 'sku' || !skuCompareScope) return;
+  const {filters, report, key} = skuCompareScope;
+  const items = skuComparePicked || report.compareSkus || [];
+  $('#skuCompareReset').hidden = !skuComparePicked;
+  const note = $('#skuCompareNote');
+  if (!items.length || !report.end) {
+    $('#skuCompareCharts').hidden = $('#skuCompareWrap').hidden = true;
+    note.textContent = '当前筛选没有可比较的 SKU';
+    return;
+  }
+  const {days, month, week, start, category, ...scope} = filters;
+  const period = skuComparePeriod;
+  const path = reportPath('/api/sku-analysis/trends?' + qs({...scope,sku:items.map(item => item.sku), through:report.end,period}));
+  const previous = skuCompareResult;
+  if (previous?.path === path && previous?.key === key && reportFresh(reportRecord(path))) return;
+  note.textContent = '正在读取 SKU 环比…';
+  try {
+    await presentReport('skuCompare',path,data => {
+      if (VIEW !== 'sku' || skuCompareScope?.key !== key || skuComparePeriod !== period ||
+          (skuComparePicked || skuCompareScope.report.compareSkus).map(item => item.sku).join() !== items.map(item => item.sku).join()) return;
+      skuCompareResult = {path,key,period,items,data,basis:filters.date_basis};
+      renderSkuComparison(skuCompareResult);
+    },{}, {oldVisible:Boolean(previous)});
+  } catch {
+    if (VIEW === 'sku' && skuCompareScope?.key === key) {
+      const retry = el('button','btn ghost sm','重试');
+      retry.onclick = () => run(loadSkuComparison);
+      note.replaceChildren('SKU 环比暂时无法载入。 ',retry);
+    }
+  }
+}
+
+function renderSkuComparison(result) {
+  const {period,items,data,basis} = result;
+  const label = value => period === 'month' ? value.slice(0,7) : value;
+  const [prior,current] = data.complete.slice(-2);
+  const names = new Map(items.map(item => [item.sku,item.name]));
+  const context = '按' + dateBasisLabel[basis || DEFAULT_DATE_BASIS] + '归组';
+  $('#skuCompareNote').textContent = prior && current ?
+    context + ' · 完整周期 ' + label(prior) + ' 与 ' + label(current) + (period === 'week' ? ' 起（周日）' : '') + ' · * 部分周期' :
+    context + ' · 完整周期不足 2 个 · * 部分周期';
+  $('#skuCompareCharts').hidden = !data.series.length;
+  $('#skuCompareWrap').hidden = !prior || !current;
+  const prevIdx = data.periods.indexOf(prior), currIdx = data.periods.indexOf(current);
+  const signValue = (value, format, suffix = '') => value == null ? '—' : (value > 0 ? '+' : '') + format(value) + suffix;
+  $('#skuCompareBody').innerHTML = prior && current ? data.series.map(row => {
+    const before = row.values[prevIdx], after = row.values[currIdx];
+    const delta = after.domestic - before.domestic;
+    const ratio = before.domestic ? 100 * delta / before.domestic : null;
+    const share = before.total && after.total ? 100 * (after.domestic / after.total - before.domestic / before.total) : null;
+    return `<tr><th scope="row">${esc(row.sku)}<small class="cell-sub">${esc(names.get(row.sku) || '')}</small></th>
+      <td>${fmt(before.domestic)}</td><td>${fmt(after.domestic)}</td><td>${signValue(delta,fmt)}</td><td>${signValue(ratio,fmt1,'%')}</td>
+      <td>${measure(before.share,'%')}</td><td>${measure(after.share,'%')}</td><td>${signValue(share,fmt1,' 个百分点')}</td></tr>`;
+  }).join('') : '';
+  void drawSkuComparison(result);
+}
+
+async function drawSkuComparison(result) {
+  try { await loadChartLibrary(); } catch { return; }
+  if (VIEW !== 'sku' || result !== skuCompareResult || $('#skuCompareCharts').hidden) return;
+  const {data,period} = result;
+  const colors = [chartTheme.accent,'#577a9a','#9b744d','#7e6687','#66736c'];
+  const x = data.periods.map(date => (period === 'month' ? date.slice(0,7) : date.slice(5)) + (data.complete.includes(date) ? '' : '*'));
+  for (const [id,key,isShare] of [['skuDomesticQty','domestic',false],['skuDomesticShare','share',true]]) {
+    const chart = initChart(id);
+    chart.resize();
+    chart.setOption({
+      animation:chartMotion, animationDuration:220,
+      grid:{left:8,right:12,top:42,bottom:8,containLabel:true},
+      color:colors, legend:{top:4,type:'scroll',textStyle:{color:chartTheme.muted}},
+      tooltip:{...chartTip,trigger:'axis',valueFormatter:value => isShare ? measure(value,'%') : fmt(value) + ' 件'},
+      xAxis:{type:'category',data:x,axisLabel:{color:chartTheme.muted},axisTick:{show:false}},
+      yAxis:{type:'value',min:0,...(isShare ? {max:100} : {}),
+        axisLabel:{formatter:isShare ? '{value}%' : compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
+      series:data.series.map(row => ({name:row.sku,type:'line',symbol:'circle',symbolSize:6,
+        data:row.values.map(value => value[key]),connectNulls:false})),
+    },{notMerge:true});
+  }
 }
 
 async function drawSkuTrend(report) {
@@ -4838,7 +5003,10 @@ const themedCharts = {
     drawUsMap();
     if (attainmentReport) void drawAttainmentCurve(attainmentReport);
   },
-  sku: () => { if (skuReport) void drawSkuTrend(skuReport); },
+  sku: () => {
+    if (skuReport) void drawSkuTrend(skuReport);
+    if (skuCompareResult) void drawSkuComparison(skuCompareResult);
+  },
 };
 const staleThemeCharts = new Set();
 function refreshThemedCharts() {
