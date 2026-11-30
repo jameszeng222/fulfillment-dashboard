@@ -175,6 +175,16 @@ async function readVersion(bucket, m, url, order, filtered) {
   const dateBasis = url.searchParams.get("date_basis") || "shipped";
   if (path === "/api/overview") {
     const report = stats.overview;
+    if (report.timingClockVersion !== 2) {
+      const kpi = {...report.kpi, transitDays: null, transitSamples: null, fallbackTransitSamples: null,
+        deliveryRates: null, rate3: null, rate5: null, rate6: null, rate7: null};
+      const groups = Object.fromEntries(["monthly", "byCarrier", "byWarehouse"].map(key =>
+        [key, (report[key] || []).map(row => ({...row, d: null}))]));
+      const countryTiming = (report.countryTiming || []).map(row =>
+        ({...row, days: null, p90: null, p95: null, samples: null}));
+      return json({...report, ...groups, kpi, countryTiming, snapshotTimingOutdated: true,
+        snapshotAt: m.at, snapshotFiltersSkipped: filtered || dateBasis !== (report.dateBasis || "created")});
+    }
     return json({...report, snapshotAt: m.at, snapshotFiltersSkipped: filtered || dateBasis !== (report.dateBasis || "created")});
   }
   const timing = url.searchParams.get("basis") || "shipped";
@@ -188,7 +198,16 @@ async function readVersion(bucket, m, url, order, filtered) {
   if (!reports) return null;
   if (!Object.hasOwn(reports, basis)) return json({detail: "无效渠道统计参数"}, 422);
   const report = reports[basis];
-  return json({...report, rows: report.rows.filter(row => row.orders >= minimum), snapshotAt: m.at,
+  const outdated = report.timingClockVersion !== 2;
+  const withoutTiming = row => ({...row, avgDays: null, p90Days: null, samples: null, fallbackSamples: null,
+    deliveryRates: null, workdayDeliveryRates: null, rate3: null, rate5: null, rate6: null, rate7: null, slaRate: null});
+  let rows = report.rows.filter(row => row.orders >= minimum);
+  let byCountry = report.byCountry;
+  if (outdated) {
+    rows = rows.map(withoutTiming);
+    byCountry = (byCountry || []).map(withoutTiming);
+  }
+  return json({...report, rows, byCountry, snapshotTimingOutdated: outdated, snapshotAt: m.at,
     snapshotFiltersSkipped: filtered || dateBasis !== (report.dateBasis || "created")});
 }
 

@@ -3,11 +3,47 @@ import unittest
 
 import duckdb
 
+from app.carrier_delivery import with_delivery_clock
 from app.channel_timing import workday_minutes
 from app.pages_api import DELIVERY_WINDOWS, _period_is_partial, delivery_rates, delivery_window_counts
+from app.tracking_issues import address_issue_sql
 
 
 class DeliveryRatesTest(unittest.TestCase):
+    def test_carrier_wall_time_is_used_only_for_domestic_17track_timings(self):
+        with duckdb.connect() as db:
+            db.execute("""
+                CREATE TABLE facts AS
+                SELECT id AS 履约单号,id AS 单号归一,wh AS 仓库,
+                       TIMESTAMP '2026-11-16 12:00:00' AS 签出时间,
+                       TIMESTAMP '2026-11-22 23:00:00' AS 统计妥投北京时间,
+                       TIMESTAMP '2026-11-22 15:00:00' AS "17TRACK妥投UTC",
+                       source AS 妥投统计来源, 9300 AS 物流分钟
+                FROM (VALUES ('direct','XC01','17TRACK'), ('overseas','USKY3-WINIT','17TRACK'),
+                             ('missing','JY02','17TRACK'), ('wms','XC01','WMS')) AS t(id,wh,source);
+                CREATE TABLE trk_status AS
+                SELECT 单号归一 AS 单号, 123 AS carrier, "17TRACK妥投UTC" AS 签收时间,
+                       '2026-11-22 10:00:00 -05:00' AS 签收当地时间
+                FROM facts WHERE 履约单号 IN ('direct','overseas');
+            """)
+            db.execute("UPDATE trk_status SET 签收时间=签收时间-INTERVAL '1 hour' WHERE 单号='overseas'")
+            sql = with_delivery_clock(db, "facts")
+            rows = dict(db.execute(f"SELECT 履约单号,物流分钟 FROM {sql}").fetchall())
+            self.assertEqual(rows, {"direct": 8520, "overseas": 9300, "missing": None, "wms": 9300})
+            total, *counts = db.execute(f"SELECT count(*), {delivery_window_counts('物流分钟')} FROM {sql}").fetchone()
+        rates = delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), total)
+        self.assertEqual(rates, {"2": 0.0, "3": 0.0, "5": 0.0, "6": 25.0, "7": 75.0})
+
+    def test_address_warning_can_use_carrier_status_or_description(self):
+        with duckdb.connect() as db:
+            rows = db.execute(f"""
+                SELECT {address_issue_sql("substatus", "description")}
+                FROM (VALUES ('Exception_Other','Incorrect/Insufficient Address, Additional Details Required'),
+                             ('DeliveryFailure_InvalidAddress','Delivery attempt'), (NULL,'地址有误'),
+                             ('InTransit_Other','Address updated'), (NULL,NULL)) AS t(substatus,description)
+            """).fetchall()
+        self.assertEqual(rows, [(True,), (True,), (True,), (False,), (False,)])
+
     def test_trend_marks_cutoff_and_calendar_filter_edges_partial(self):
         first, latest = datetime(2026, 1, 1, 1), datetime(2026, 11, 27, 10)
         def partial(start, end, bounds=(None, None), months=(), weeks=()):

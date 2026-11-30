@@ -129,10 +129,7 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  const version = /^\/api\/channel-members(?:\?|$)/.test(path) ? 'member-lastmile:' :
-    /^\/api\/channels(?:\?|$)/.test(path) ? 'channel-members:' :
-    /^\/api\/overview(?:\?|$)/.test(path) ? 'country-timing-p90:' :
-      /^\/api\/regional-analysis(?:\?|$)/.test(path) ? 'regional-geography:' : '';
+  const version = /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'warehouse-timing:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -1257,8 +1254,9 @@ function loadOverview(f) {
 
 function syncOverviewFilterNote(d) {
   if (!DF) return;
-  DF._info.hidden = !d.snapshotFiltersSkipped;
-  DF._info.textContent = d.snapshotFiltersSkipped ? '实时筛选暂不可用，图表显示全量快照' : '';
+  DF._info.hidden = !d.snapshotFiltersSkipped && !d.snapshotTimingOutdated;
+  DF._info.textContent = d.snapshotTimingOutdated ? '当前为离线快照，新口径时效待同步' :
+    d.snapshotFiltersSkipped ? '实时筛选暂不可用，图表显示全量快照' : '';
 }
 
 async function loadOverviewTiming() {
@@ -2591,7 +2589,8 @@ function showChannelDataDate(data) {
   const date = data.snapshotFiltersSkipped ? '实时筛选暂不可用，表格显示全量快照' :
     `${data.snapshotAt ? '离线快照 · ' : ''}数据截止 ${data.asof}`;
   const missing = [...(data.rows || []), ...(data.byCountry || [])].some(row => !channelDeliveryRates(row));
-  CF._info.textContent = date + (missing ? ` · ${CHANNEL_DAY_LABELS[channelDayMode]}妥投率待同步` : '');
+  CF._info.textContent = date + (data.snapshotTimingOutdated ? ' · 新口径时效待同步' :
+    missing ? ` · ${CHANNEL_DAY_LABELS[channelDayMode]}妥投率待同步` : '');
 }
 
 function renderChannelPeriod(data, filters) {
@@ -3628,7 +3627,7 @@ function renderRegionSegments(report, path, selection) {
     renderedSegments = report;
     const byKey = new Map(report.segments.map(row => [row.key, row]));
     $('#regionalSegmentContent').innerHTML = [
-      ['接单与物流交接', earlySegments], ['运输与全链路', lateSegments],
+      ['库内时效', earlySegments], ['运输与全链路', lateSegments],
     ].map(([heading, keys]) => {
       const rows = keys.map(key => byKey.get(key));
       const max = Math.max(1, ...rows.flatMap(row => [row.avgMinutes || 0, row.p90Minutes || 0]));
@@ -4262,9 +4261,14 @@ const carrierEventLabels = {
   customsOpen: ['清关中', 'customs', 'globe'],
   customsReleased: ['清关放行', 'customs', 'globe'],
   failure: ['派送失败', 'attention', 'alert'],
+  address: ['地址错误', 'attention', 'alert'],
 };
 
 function carrierEventLabel(stage, sub, description) {
+  if (/(?:^|_)(?:invalid|incorrect|insufficient|incomplete|wrong)address$/i.test(sub) ||
+      /\b(?:incorrect|insufficient|invalid|incomplete|wrong|missing|undeliverable)[ /-]+(?:(?:delivery|shipping|street|destination) )?address\b|\baddress (?:is |was )?(?:incorrect|insufficient|invalid|incomplete|wrong|not found|not recognized)\b|\bno such (?:street|number|address)\b|地址(?:错误|有误|不详|无效|不全|不完整|无法识别)/i.test(description)) {
+    return carrierEventLabels.address;
+  }
   if (sub === 'InTransit_CustomsRequiringInformation' ||
       /clearance delay|customs (?:delay|hold)|held by customs|held in customs|清关延误|海关扣留|清关需补充材料|等待清关资料/i.test(description)) {
     return carrierEventLabels.customsHold;

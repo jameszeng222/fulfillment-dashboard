@@ -102,7 +102,7 @@ test("a visitor can open Pages and look up a complete reference without the tunn
   pack("orders", id, [{履约单号: id, 快递单号: number, 单号归一: number, 轨迹状态: "InTransit"}, 12, null]);
   pack("events", number, {n: {12: [["known-event", now, "2026-11-20 00:00:00 -08:00", "Carrier", "已揽收"]]}});
   values.set("preview/v1/blocks/reports", Uint8Array.from(gzipSync(JSON.stringify({
-    meta: {range: {orders: 1}}, overview: {kpi: {orders: 1}, dateBasis: "shipped"},
+    meta: {range: {orders: 1}}, overview: {kpi: {orders: 1, transitDays: 4, deliveryRates: {"6": 80}}, dateBasis: "shipped"},
     channels: {shipped: {dateBasis: "shipped", rows: [{orders: 240}, {orders: 9}]}},
     channelGroups: {shipped: {dateBasis: "shipped", dimension: "group", rows: [{channel: "WF7日达", orders: 249}]}},
   }))).buffer);
@@ -120,6 +120,9 @@ test("a visitor can open Pages and look up a complete reference without the tunn
   assert.equal(filtered.snapshotFiltersSkipped, true);
   const defaultDates = await (await get("/api/overview?date_basis=shipped")).json();
   assert.equal(defaultDates.snapshotFiltersSkipped, false);
+  assert.equal(defaultDates.snapshotTimingOutdated, true);
+  assert.equal(defaultDates.kpi.transitDays, null);
+  assert.equal(defaultDates.kpi.deliveryRates, null);
   const paidDates = await (await get("/api/channels?date_basis=paid")).json();
   assert.equal(paidDates.snapshotFiltersSkipped, true);
   const weekly = await (await get("/api/overview?week=W47")).json();

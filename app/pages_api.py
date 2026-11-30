@@ -14,7 +14,8 @@ import pandas as pd
 
 from . import alert_export, alert_history, analytics_snapshot, channel_groups, core, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
 from .carrier_delivery import (
-    DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK, elapsed_minutes, reporting_facts, transport_minutes,
+    DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, TIMING_CLOCK_VERSION, WMS_CLOCK,
+    elapsed_minutes, reporting_facts, transport_minutes, warehouse_region,
 )
 from .channel_timing import ONLINE_START, TimingBasis, timing_start, transport_archive_version, workday_minutes
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
@@ -104,21 +105,15 @@ def _cond(month="", wh="", pf="", cr="", cn="", status="", start="", end="", q="
 # ---------------------------------------------------------------- 总览
 
 def _warehouse_shipping_mix(con):
-    result = con.execute("""
+    result = con.execute(f"""
         WITH shipped AS (
-            SELECT upper(trim(仓库)) AS warehouse FROM overview_timing
-            WHERE 签出时间 IS NOT NULL
-        ), regions AS (
-            SELECT CASE
-                WHEN contains(warehouse,'WINIT') OR warehouse IN ('MGZYTH01','NF01') THEN 'overseas'
-                WHEN warehouse IN ('JY01','JY02','JY03','XC01','XCWH01','WH01','ZBJ') THEN 'domestic'
-                ELSE 'unknown' END AS region
-            FROM shipped
+            SELECT {warehouse_region('仓库')} AS region
+            FROM overview_timing WHERE 签出时间 IS NOT NULL
         )
         SELECT count(*) AS total, count(*) FILTER (WHERE region='overseas') AS overseas,
                count(*) FILTER (WHERE region='domestic') AS domestic,
                count(*) FILTER (WHERE region='unknown') AS unknown
-        FROM regions
+        FROM shipped
     """)
     return dict(zip((column[0] for column in result.description), result.fetchone()))
 
@@ -393,7 +388,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
         **daily,
         "byCountry": by_country, "countryTiming": country_timing, "byStatus": by_status,
         "byLastMile": by_last_mile, "byCurrentChannel": current_channels[:10], "_currentChannels": current_channels,
-        "byTrackingStatus": track_states, "dateBasis": date_basis,
+        "byTrackingStatus": track_states, "dateBasis": date_basis, "timingClockVersion": TIMING_CLOCK_VERSION,
     })
 
 
@@ -680,7 +675,7 @@ def track(request: Request,
             page_facts = "selected_track_orders"
             joined = joins
             args, off = [], 0
-        timing_columns = f"o.{DELIVERED_UTC}, o.{DELIVERED_BJ}, o.{DELIVERY_SOURCE}, o.{WMS_CLOCK}," if timed_sort else ""
+        timing_columns = f"o.{DELIVERED_UTC}, o.{DELIVERED_BJ}, o.{DELIVERY_CLOCK}, o.{DELIVERY_SOURCE}, o.{WMS_CLOCK}," if timed_sort else ""
         resolution_column = "o.解决时间," if sc == "o.解决时间" else ""
         page_query = f"""
             SELECT o.履约单号, o.订单号, o.快递单号, o.单号归一, o.平台, o.仓库, o.物流商, o.C端承运商, o.当前渠道,
@@ -701,7 +696,7 @@ def track(request: Request,
             LIMIT ? OFFSET ?
         """
         measured = "page_rows" if timed_sort else reporting_facts(con, "page_rows", page_only=True)
-        excluded = [DELIVERED_UTC, DELIVERED_BJ, "tracked_delivery", "tracked_delivery_local"]
+        excluded = [DELIVERED_UTC, DELIVERED_BJ, DELIVERY_CLOCK, "tracked_delivery", "tracked_delivery_local"]
         sort_field = sc.split(".")[-1]
         page_query = f"""
             WITH page_rows AS MATERIALIZED ({page_query})
@@ -739,7 +734,7 @@ def track(request: Request,
 
 def _channel_duration(basis, online_start):
     start = {"paid": "o.支付时间", "shipped": "o.签出时间", "online": online_start}[basis]
-    return start, "o.物流分钟" if basis == "shipped" else elapsed_minutes(start, f"o.{DELIVERED_BJ}")
+    return start, "o.物流分钟" if basis == "shipped" else elapsed_minutes(start, f"o.{DELIVERY_CLOCK}")
 
 
 @router.get("/channel-trends")
@@ -799,7 +794,7 @@ def _channel_trends(_snapshot, archive, date_basis, basis, cond, args, bounds, m
             WITH scoped AS (
                 SELECT date_trunc('month',o.{field})::DATE AS month_start,
                        time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02') AS week_start,
-                       {minutes} AS duration_min,{report_start} AS report_start,o.{DELIVERED_BJ} AS delivered
+                       {minutes} AS duration_min,{report_start} AS report_start,o.{DELIVERY_CLOCK} AS delivered
                 FROM {facts} o {join} WHERE o.{field} IS NOT NULL{cond}
             ), measured AS (
                 SELECT *,CASE WHEN duration_min>0 THEN {workday_minutes("report_start", "delivered")} END AS workday_min
@@ -895,7 +890,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args):
             WITH scoped AS (
                 SELECT trim(o.当前渠道) AS channel,coalesce(nullif(o.C端承运商,''),'__empty__') AS lastmile,
                        {minutes} AS duration_min,
-                       {report_start} AS report_start,o.{DELIVERED_BJ} AS delivered
+                       {report_start} AS report_start,o.{DELIVERY_CLOCK} AS delivered
                 FROM {facts} o {join}
                 WHERE trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
             ), measured AS (
@@ -962,7 +957,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
             key = f"coalesce(g.label,'{channel_groups.UNGROUPED}')"
         scoped = f"""SELECT {key} AS key,
                             coalesce(o.目的国中文,o.目的国) AS ctry,
-                            o.{DELIVERED_BJ} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,
+                            o.{DELIVERY_CLOCK} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,
                             {minutes} AS duration_min, {report_start} AS report_start, {sla_start} AS sla_start,
                             coalesce(tgt.days,{rules.DEFAULT_SLA_DAYS}) AS sla_days,
                             {active} AS in_transit
@@ -1028,7 +1023,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         row["overRate"] = pct(row["overdue"], row["slaInTransit"])
         records.append(row)
     return core.clean({"asof": str(asof), "dateAsof": date_asof, "basis": basis, "dimension": dimension,
-                       "rows": records, "byCountry": by_country})
+                       "rows": records, "byCountry": by_country, "timingClockVersion": TIMING_CLOCK_VERSION})
 
 
 # ---------------------------------------------------------------- 规则与 SLA
@@ -1056,7 +1051,7 @@ def rules_api(request: Request):
         usable = "duration_min>0"
         perf = con.execute(f"""
             WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS (
-                SELECT o.当前渠道, o.{DELIVERED_BJ}, {elapsed_minutes(start_at, f"o.{DELIVERED_BJ}")} AS duration_min
+                SELECT o.当前渠道, o.{DELIVERED_BJ}, {elapsed_minutes(start_at, f"o.{DELIVERY_CLOCK}")} AS duration_min
                 FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
                 {scan_join} WHERE o.当前渠道 IS NOT NULL
             )

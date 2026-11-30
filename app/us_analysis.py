@@ -9,7 +9,7 @@ from typing import Literal
 import pandas as pd
 
 from . import core, analytics_snapshot
-from .carrier_delivery import DELIVERED_BJ, DELIVERY_SOURCE, elapsed_minutes, reporting_facts
+from .carrier_delivery import DELIVERY_CLOCK, DELIVERY_SOURCE, elapsed_minutes, reporting_facts
 from .order_time import delivery_facts
 
 ChannelDimension = Literal["lastmile", "current", "group"]
@@ -23,10 +23,10 @@ SEGMENTS = {
     "paid_create": ("o.支付时间", "o.创建时间"),
     "create_ship": ("o.创建时间", "o.签出时间"),
     "ship_pickup": ("o.签出时间", "o.regional_online"),
-    "pickup_delivered": ("o.regional_online", f"o.{DELIVERED_BJ}"),
-    "shipped": ("o.签出时间", f"o.{DELIVERED_BJ}"),
-    "created": ("o.创建时间", f"o.{DELIVERED_BJ}"),
-    "paid": ("o.支付时间", f"o.{DELIVERED_BJ}"),
+    "pickup_delivered": ("o.regional_online", f"o.{DELIVERY_CLOCK}"),
+    "shipped": ("o.签出时间", f"o.{DELIVERY_CLOCK}"),
+    "created": ("o.创建时间", f"o.{DELIVERY_CLOCK}"),
+    "paid": ("o.支付时间", f"o.{DELIVERY_CLOCK}"),
 }
 WORLD_ALIASES = {
     "South Korea": "Korea", "Congo, The Democratic Republic Of The": "Dem. Rep. Congo",
@@ -95,7 +95,7 @@ def geography_sql(con, orders):
 
 def _build_scope(con, market, dimension, cond, args, settings, level="all", place="", focus=""):
     stored = analytics_snapshot.available(con)
-    orders = analytics_snapshot.TABLE if stored else delivery_facts(con, core.active_facts(core.order_facts(con)))
+    orders = analytics_snapshot.facts(con) if stored else delivery_facts(con, core.active_facts(core.order_facts(con)))
     country_filter = f"lower(trim(o.目的国)) {'IN' if market == 'us' else 'NOT IN'} {US_COUNTRIES}"
     group_join = ""
     if dimension == "group":
@@ -119,7 +119,7 @@ def _build_scope(con, market, dimension, cond, args, settings, level="all", plac
             geography_join = ""
             state, region = "o.目的国", "o.目的国"
         scope = f"""SELECT o.履约单号,o.单号归一,o.目的国,o.目的国中文,o.支付时间,o.创建时间,o.签出时间,
-                         o.{DELIVERED_BJ},o.{DELIVERY_SOURCE},o.analytics_online,
+                         o.{DELIVERY_CLOCK},o.{DELIVERY_SOURCE},o.analytics_online,
                          {state} AS geo_state,{region} AS geo_region,{channel} AS geo_channel
                     FROM {orders} o {group_join} {geography_join}
                     WHERE {country_filter} AND nullif(trim(o.目的国),'') IS NOT NULL {cond}"""
@@ -153,7 +153,7 @@ def _build_scope(con, market, dimension, cond, args, settings, level="all", plac
 
 
 def _metric_sources(con, keys, archive_version):
-    delivery = any(SEGMENTS[key][1] == f"o.{DELIVERED_BJ}" for key in keys)
+    delivery = any(SEGMENTS[key][1] == f"o.{DELIVERY_CLOCK}" for key in keys)
     facts = "regional_scope"
     if delivery and not analytics_snapshot.available(con):
         facts = reporting_facts(con, facts, page_only=True)

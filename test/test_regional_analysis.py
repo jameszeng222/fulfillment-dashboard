@@ -11,7 +11,7 @@ def regional_facts():
     con.execute("""
         CREATE TABLE fct_analytics(
             履约单号 VARCHAR, 单号归一 VARCHAR, 目的国 VARCHAR, 目的国中文 VARCHAR, C端承运商 VARCHAR,
-            支付时间 TIMESTAMP, 创建时间 TIMESTAMP, 签出时间 TIMESTAMP, 统计妥投北京时间 TIMESTAMP,
+            支付时间 TIMESTAMP, 创建时间 TIMESTAMP, 签出时间 TIMESTAMP, 妥投时效终点 TIMESTAMP,
             妥投统计来源 VARCHAR, analytics_online TIMESTAMP, analytics_state VARCHAR, analytics_region VARCHAR
         );
         INSERT INTO fct_analytics
