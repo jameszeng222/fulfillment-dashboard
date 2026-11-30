@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import main
+from app import core, main
 from app.datapaths import fact_database, operations_database
 from deploy import run_site
 
@@ -30,6 +30,19 @@ class HubDeploymentTest(unittest.TestCase):
             with patch.object(run_site.subprocess, "run") as spawn:
                 run_site.init_database()
                 spawn.assert_not_called()
+
+    def test_session_default_and_bounds_are_specific_to_managed_hub(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(core.session_seconds(), 43200)
+            os.environ["SESSION_TTL_SEC"] = "2592000"
+            self.assertEqual(core.session_seconds(), 43200)
+            del os.environ["SESSION_TTL_SEC"]
+            run_site.configure()
+            self.assertEqual(core.session_seconds(), 2592000)
+            for value, expected in [("28800", 28800), ("2592000", 2592000),
+                                    ("2592001", 2592000), ("59", 2592000), ("invalid", 2592000)]:
+                os.environ["SESSION_TTL_SEC"] = value
+                self.assertEqual(core.session_seconds(), expected, value)
 
     def test_tls_uses_only_injected_paths(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True):

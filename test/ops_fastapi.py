@@ -1,6 +1,7 @@
 """Exercise the FastAPI OPS integration without network access or production data."""
 import asyncio
 from contextlib import closing, nullcontext
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from hashlib import sha256
 from http.cookies import SimpleCookie
@@ -182,6 +183,111 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(self.browser.request("/api/logout", "POST", headers={**csrf, "origin": HUB})[0], 403)
         self.assertEqual(self.browser.request("/api/logout", "POST", headers=csrf)[0], 200)
         self.assertEqual(self.browser.request("/api/me")[0], 401)
+
+    def test_managed_hub_pages_skip_the_local_login_screen_and_return_to_destination(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true"}):
+            for path, target in (("/", "/"), ("/my-access", "/my-access"),
+                                 ("/permissions", "/permissions"), ("/assistant.html", "/assistant.html"),
+                                 ("/login?next=%2Fpermissions", "/permissions"),
+                                 ("/login?next=https%3A%2F%2Foutside.example", "/")):
+                with self.subTest(path=path):
+                    self.browser = Browser()
+                    status, headers, _ = self.browser.request(path)
+                    location = headers[b"location"].decode()
+                    auth = urlsplit(location)
+                    self.assertEqual((status, auth.netloc, auth.path), (303, "hub.example", "/authorize"))
+                    self.assertTrue(location.endswith("#"))
+                    self.assertEqual(headers[b"cache-control"], b"no-store")
+                    self.assertIn(b"Secure", headers[b"set-cookie"])
+                    query = parse_qs(auth.query)
+                    self.assertEqual(query["redirect_uri"], [ENV["OPS_REDIRECT_URI"]])
+                    callback = "/ops/auth/callback?" + urlencode({"state": query["state"][0], "code": "mock-code"})
+                    status, headers, _ = self.browser.request(callback)
+                    self.assertEqual((status, headers[b"location"].decode()), (303, target))
+                    self.assertEqual(self.browser.request(target)[0], 200)
+                    status, headers, _ = self.browser.request("/ops/auth/login?next=%2Fmy-access")
+                    self.assertEqual((status, headers[b"location"]), (303, b"/my-access"))
+                    self.assertNotIn(b"set-cookie", headers)
+
+    def test_managed_hub_failures_and_explicit_logout_stay_on_site(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true"}):
+            status, headers, _ = self.browser.request("/ops/auth/callback?state=bad&code=bad")
+            status, headers, body = self.browser.request(headers[b"location"].decode())
+            self.assertEqual(status, 200)
+            self.assertNotIn(b"location", headers)
+            self.assertIn(ops_auth.ERRORS["state"], body.decode())
+            self.assertIn("使用智能中枢登录", body.decode())
+            self.assertEqual(self.token_calls, 0)
+            self.browser.request(self.begin())
+            profile = json.loads(self.browser.request("/api/me")[2])
+            self.assertEqual(self.browser.request("/api/logout", "POST", headers={
+                "origin": SITE, "x-csrf-token": profile["csrf"],
+            })[0], 200)
+            status, headers, body = self.browser.request("/login?signed_out=1")
+            self.assertEqual(status, 200)
+            self.assertNotIn(b"location", headers)
+            self.assertIn("已退出本站", body.decode())
+            self.assertEqual(self.browser.request("/api/me")[0], 401)
+            with patch.dict("os.environ", {"OPS_AUTHORIZE_URL": ""}):
+                status, headers, _ = self.browser.request("/")
+                self.assertEqual(status, 303)
+                status, headers, body = self.browser.request(headers[b"location"].decode())
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"location", headers)
+                self.assertIn(ops_auth.ERRORS["unavailable"], body.decode())
+
+    def test_non_hub_keeps_the_local_login_page(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "false"}):
+            status, headers, _ = self.browser.request("/")
+            self.assertEqual((status, headers[b"location"]), (302, b"/login"))
+            self.assertEqual(self.browser.request("/login")[0], 200)
+
+    def test_managed_hub_session_outlives_access_token_but_has_a_fixed_end(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": ""}):
+            status, headers, _ = self.browser.request(self.begin("/my-access"))
+            self.assertEqual((status, headers[b"location"]), (303, b"/my-access"))
+            for option in (b"Max-Age=2592000", b"Secure", b"HttpOnly", b"SameSite=lax"):
+                self.assertIn(option, headers[b"set-cookie"])
+            self.assertEqual(self.token_calls, 1)
+            started = datetime.now(timezone.utc)
+            with patch.object(core, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = started + timedelta(hours=1)
+                status, headers, body = self.browser.request("/api/me")
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"set-cookie", headers)
+                self.assertEqual(json.loads(body)["role"], "admin")
+                self.assertEqual(self.token_calls, 1)
+                clock.now.return_value = started + timedelta(days=29, hours=23)
+                self.assertEqual(self.browser.request("/api/me")[0], 200)
+                clock.now.return_value = started + timedelta(days=30, seconds=1)
+                self.assertEqual(self.browser.request("/api/me")[0], 401)
+
+    def test_managed_hub_session_still_checks_role_activation_binding_and_logout(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": "28800"}):
+            status, headers, _ = self.browser.request(self.begin("/my-access"))
+            self.assertEqual(status, 303)
+            self.assertIn(b"Max-Age=28800", headers[b"set-cookie"])
+            with core.ops() as db:
+                db.execute("UPDATE users SET role='viewer' WHERE username='operator'")
+            self.assertEqual(self.browser.request("/permissions")[0], 403)
+            profile = json.loads(self.browser.request("/api/me")[2])
+            self.assertEqual(profile["role"], "viewer")
+            with core.ops() as db:
+                db.execute("UPDATE users SET active=0 WHERE username='operator'")
+            self.assertEqual(self.browser.request("/api/me")[0], 401)
+            with core.ops() as db:
+                db.execute("UPDATE users SET active=1 WHERE username='operator'")
+                db.execute("DELETE FROM ops_oauth_identity WHERE username='operator'")
+            self.assertEqual(self.browser.request("/api/me")[0], 401)
+            with core.ops() as db:
+                db.execute("INSERT INTO ops_oauth_identity VALUES (?, ?, 'operator')",
+                           (ops_auth.provider_key(), "stable-subject"))
+            csrf = {"x-csrf-token": profile["csrf"], "origin": SITE}
+            stale_cookie = self.browser.cookies[core.SESSION_COOKIE].value
+            self.assertEqual(self.browser.request("/api/logout", "POST", headers=csrf)[0], 200)
+            self.assertEqual(self.browser.request("/api/me", headers={
+                "cookie": f"{core.SESSION_COOKIE}={stale_cookie}",
+            })[0], 401)
 
     def test_account_modes(self):
         with core.ops() as db:

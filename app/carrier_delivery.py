@@ -1,13 +1,99 @@
 """Prefer carrier delivery instants, with a warehouse-aware WMS fallback."""
 from . import core
 from .order_time import wms_clock_basis
-from .tracking_archive import TABLE as ARCHIVE
+from .tracking_archive import EVENT_TABLE as ARCHIVE_EVENTS, TABLE as ARCHIVE
 
 
 DELIVERED_UTC = '"17TRACK妥投UTC"'
 DELIVERED_BJ = '"统计妥投北京时间"'
 DELIVERY_SOURCE = '"妥投统计来源"'
 WMS_CLOCK = '"WMS时间口径"'
+DELIVERY_CLOCK = '"妥投时效终点"'
+
+DOMESTIC_WAREHOUSES = "('JY01','JY02','JY03','XC01','XCWH01','WH01','ZBJ')"
+
+
+def warehouse_region(column):
+    warehouse = f"upper(trim({column}))"
+    return f"""CASE WHEN contains({warehouse},'WINIT') OR {warehouse} IN ('MGZYTH01','NF01') THEN 'overseas'
+                    WHEN {warehouse} IN {DOMESTIC_WAREHOUSES} THEN 'domestic'
+                    ELSE 'unknown' END"""
+
+
+def _wall_timestamp(value):
+    clock_pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?"
+    return f"try_cast(nullif(regexp_extract({value},'{clock_pattern}'),'') AS TIMESTAMP)"
+
+
+def domestic_delivery_walls(con, facts):
+    """Resolve the original wall clock for the same confirmed 17TRACK delivery instant."""
+    has_archive = {"签收时间", "carrier"} <= core.columns(con, ARCHIVE)
+    archive_match = f"""
+        SELECT c.履约单号,c.单号归一,c.instant,min(h.carrier) AS carrier
+        FROM candidates c JOIN {ARCHIVE} h
+          ON h.履约单号=c.履约单号 AND h.单号=c.单号归一 AND h.签收时间=c.instant
+        WHERE h.回补状态='tracked' GROUP BY 1,2,3 HAVING count(DISTINCT h.carrier)=1
+    """ if has_archive else """SELECT 履约单号,单号归一,instant,NULL::INTEGER AS carrier FROM candidates WHERE FALSE"""
+    prefer_native = "LEFT JOIN archive_matches h ON c.履约单号=h.履约单号"
+    preferred = "h.carrier IS NULL OR h.carrier IS NOT DISTINCT FROM s.carrier"
+    sources = []
+    if "签收当地时间" in core.columns(con, "trk_status"):
+        sources.append(f"""
+            SELECT c.履约单号,{_wall_timestamp("s.签收当地时间")} AS local_time,0 AS priority
+            FROM candidates c JOIN trk_status s ON s.单号=c.单号归一 AND s.签收时间=c.instant
+            {prefer_native} WHERE {preferred}
+        """)
+    native_fields = core.columns(con, "trk_event")
+    if "当地时间" in native_fields:
+        same_carrier = "AND (e.运输商代码 IS NULL OR e.运输商代码=s.carrier)" if "运输商代码" in native_fields else ""
+        sources.append(f"""
+            SELECT c.履约单号,{_wall_timestamp("e.当地时间")} AS local_time,1 AS priority
+                FROM candidates c JOIN trk_status s ON s.单号=c.单号归一
+            JOIN trk_event e ON e.单号=c.单号归一 AND e.事件时间=c.instant {same_carrier}
+            {prefer_native} WHERE ({preferred})
+                AND (e.主状态='Delivered' OR starts_with(e.子状态,'Delivered_'))
+        """)
+    archive_fields = core.columns(con, ARCHIVE_EVENTS)
+    if has_archive and "event_time_raw" in archive_fields:
+        raw = "try_cast(e.event_time_raw AS JSON)"
+        date = f"json_extract_string({raw},'$.date')"
+        clock = f"json_extract_string({raw},'$.time')"
+        original = _wall_timestamp(f"({date} || ' ' || {clock})")
+        wall = f"coalesce({original},{_wall_timestamp('e.event_time_iso')})" if "event_time_iso" in archive_fields else original
+        sources.append(f"""
+            SELECT c.履约单号,{wall} AS local_time,2 AS priority
+            FROM archive_matches c JOIN {ARCHIVE_EVENTS} e
+              ON e.tracking_no=c.单号归一 AND e.carrier_code=c.carrier
+             AND timezone('UTC',try_cast(e.event_time_utc AS TIMESTAMPTZ))=c.instant
+            WHERE e.stage='Delivered' OR starts_with(e.substatus,'Delivered_')
+        """)
+    if not sources:
+        return f"SELECT 履约单号,NULL::TIMESTAMP AS local_time FROM {facts} WHERE FALSE"
+    return f"""
+        WITH candidates AS MATERIALIZED (
+            SELECT 履约单号,单号归一,{DELIVERED_UTC} AS instant FROM {facts}
+            WHERE upper(trim(仓库)) IN {DOMESTIC_WAREHOUSES} AND {DELIVERED_UTC} IS NOT NULL
+        ), archive_matches AS ({archive_match}), clocks AS ({" UNION ALL ".join(sources)})
+        SELECT 履约单号,arg_min(local_time, priority ORDER BY local_time) AS local_time
+        FROM clocks WHERE local_time IS NOT NULL GROUP BY 1
+    """
+
+
+def with_delivery_clock(con, facts):
+    walls = domestic_delivery_walls(con, "confirmed_deliveries")
+    end = f"""CASE WHEN upper(trim(o.仓库)) IN {DOMESTIC_WAREHOUSES} AND o.{DELIVERY_SOURCE}='17TRACK'
+                   THEN wall.local_time ELSE o.{DELIVERED_BJ} END"""
+    return f"""(
+        WITH confirmed_deliveries AS MATERIALIZED (SELECT * FROM {facts}), timed AS (
+            SELECT o.* EXCLUDE (物流分钟), {end} AS {DELIVERY_CLOCK}
+            FROM confirmed_deliveries o LEFT JOIN ({walls}) wall USING (履约单号)
+        )
+        SELECT timed.*, {elapsed_minutes("签出时间", DELIVERY_CLOCK)} AS 物流分钟 FROM timed
+    )"""
+
+
+def reporting_facts(con, facts, *, page_only=False):
+    return with_delivery_clock(con, confirmed_delivery_facts(con, facts, page_only=page_only))
 
 
 def elapsed_minutes(start, end):
@@ -17,14 +103,14 @@ def elapsed_minutes(start, end):
 
 
 def transport_minutes(alias, delivered):
-    end = f"""CASE WHEN {alias}.{DELIVERED_BJ} IS NOT NULL THEN {alias}.{DELIVERED_BJ}
+    end = f"""CASE WHEN {alias}.{DELIVERED_BJ} IS NOT NULL THEN {alias}.{DELIVERY_CLOCK}
                     WHEN {alias}.已签收=0 AND ({alias}.状态 IS DISTINCT FROM '已完成' OR {alias}.签收时间 IS NOT NULL)
                          AND NOT ({delivered})
                     THEN timezone('Asia/Shanghai', current_timestamp) END"""
     return elapsed_minutes(f"{alias}.签出时间", end)
 
 
-def reporting_facts(con, facts, *, page_only=False):
+def confirmed_delivery_facts(con, facts, *, page_only=False):
     where = f"WHERE 单号 IN (SELECT 单号归一 FROM {facts})" if page_only else ""
     statuses = f"(SELECT * FROM trk_status {where})" if where else "trk_status"
     event_fields = core.columns(con, "trk_event")

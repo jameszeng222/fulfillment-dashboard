@@ -20,15 +20,29 @@ DUCK_DB = fact_database()
 OPS_DB = operations_database()
 
 SESSION_COOKIE = "fd_session"
-SESSION_TTL_HOURS = 12
+DEFAULT_SESSION_SECONDS = 12 * 3600
+HUB_SESSION_SECONDS = 30 * 86400
 CLOUD_VIEWER_MARKER = "!cloud-viewer-invite"
 
+OPERATIONS = frozenset({"edit", "archive", "export"})
+BUSINESS_ADMIN = OPERATIONS | {"configure", "sync"}
 ROLES = {
-    "admin":     {"label": "系统管理员", "can_edit": True, "scope": "all"},
-    "logistics": {"label": "物流专员",   "can_edit": True, "scope": "logistics"},
-    "cs":        {"label": "客服专员",   "can_edit": True, "scope": "cs"},
-    "viewer":    {"label": "只读",       "can_edit": False, "scope": "all"},
+    "admin": {"label": "本站管理员", "capabilities": BUSINESS_ADMIN | {"manage_permissions"}},
+    "logistics": {"label": "物流部", "capabilities": BUSINESS_ADMIN},
+    "cs": {"label": "客服、运营", "capabilities": OPERATIONS},
+    "viewer": {"label": "只读", "capabilities": frozenset()},
 }
+
+
+def can(user, capability):
+    if capability == "export" and (user.get("preview") or user.get("openTest")):
+        return False
+    return capability in ROLES.get(user["role"], {}).get("capabilities", ())
+
+
+def role_details(role):
+    return {"can_edit": can({"role": role}, "edit"),
+            "role_label": ROLES.get(role, {}).get("label", role)}
 
 
 # ---------------------------------------------------------------- 连接
@@ -125,13 +139,6 @@ def platform_names():
     return _read_platform_names(path, path.stat().st_mtime_ns) if path.exists() else {}
 
 
-def require_admin(request):
-    user = require_user(request)
-    if user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="只有管理员可以配置规则")
-    return user
-
-
 @contextmanager
 def ops():
     """操作层连接。WAL 模式，短事务。"""
@@ -158,12 +165,19 @@ def new_sid() -> str:
     return secrets.token_urlsafe(32)
 
 
+def managed_hub_site():
+    return setting("FULFILLMENT_HUB_SITE").lower() == "true"
+
+
 def session_seconds():
+    hub = managed_hub_site()
+    default = HUB_SESSION_SECONDS if hub else DEFAULT_SESSION_SECONDS
+    maximum = HUB_SESSION_SECONDS if hub else 86400
     try:
-        seconds = int(setting("SESSION_TTL_SEC") or SESSION_TTL_HOURS * 3600)
-        return seconds if 60 <= seconds <= 86400 else SESSION_TTL_HOURS * 3600
+        seconds = int(setting("SESSION_TTL_SEC") or default)
     except ValueError:
-        return SESSION_TTL_HOURS * 3600
+        return default
+    return seconds if 60 <= seconds <= maximum else default
 
 
 def secure_cookie(request):
@@ -216,29 +230,33 @@ def drop_session(sid: str):
 def current_user(request: Request) -> dict | None:
     if open_test_enabled():
         return {"username": "open-test", "display_name": "开放测试",
-                "role": "admin", "team": None, "can_edit": True,
-                "role_label": "管理员", "openTest": True}
+                "role": "admin", "team": None, **role_details("admin"), "openTest": True}
     sid = request.cookies.get(SESSION_COOKIE)
     if not sid:
         return None
+    hub = managed_hub_site()
+    # Only the legacy cloud-invite path needs the account marker.
+    marker = "" if hub else ", u.password_hash"
     with ops() as con:
-        row = con.execute("""
-            SELECT s.username, s.expires_at, u.display_name, u.role, u.team, u.active, u.password_hash
+        row = con.execute(f"""
+            SELECT s.username, s.expires_at, u.display_name, u.role, u.team, u.active{marker}
             FROM sessions s JOIN users u ON u.username = s.username
             WHERE s.sid = ?
         """, (sid,)).fetchone()
-    if not row:
-        return None
-    if (datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc)
-            or not row["active"] or not allowed_session_account(row)):
-        return None
+        if not row or not row["active"] or datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+            return None
+        if hub:
+            from .ops_auth import bound_to_hub
+            if not allowed_online_account(row["username"]) or not bound_to_hub(con, row["username"]):
+                return None
+        elif not allowed_session_account(row):
+            return None
     return {
         "username": row["username"],
         "display_name": row["display_name"] or row["username"],
         "role": row["role"],
         "team": row["team"],
-        "can_edit": ROLES.get(row["role"], {}).get("can_edit", False),
-        "role_label": ROLES.get(row["role"], {}).get("label", row["role"]),
+        **role_details(row["role"]),
     }
 
 
@@ -267,11 +285,15 @@ def require_user(request: Request) -> dict:
     return u
 
 
-def require_editor(request: Request) -> dict:
-    u = require_user(request)
-    if not u["can_edit"]:
+def require_capability(request: Request, capability: str) -> dict:
+    user = require_user(request)
+    if not can(user, capability):
         raise HTTPException(status_code=403, detail="当前角色没有操作权限")
-    return u
+    return user
+
+
+def require_editor(request: Request) -> dict:
+    return require_capability(request, "edit")
 
 
 def audit(actor: str, action: str, target: str = "", detail=None, *, connection=None):

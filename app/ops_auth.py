@@ -40,7 +40,7 @@ def local_login_enabled():
 
 
 def next_path(value):
-    return value if value in ("/", "/assistant.html") else "/"
+    return value if value in ("/", "/assistant.html", "/my-access", "/permissions") else "/"
 
 
 def redirect(path):
@@ -70,8 +70,13 @@ def init_tables(db):
 @router.get("/ops/auth/login")
 def begin(request: Request):
     target = next_path(request.query_params.get("next"))
-    if core.open_test_enabled():
+    if core.open_test_enabled() or (core.managed_hub_site() and core.current_user(request)):
         return redirect(target)
+    return start_login(request, target)
+
+
+def start_login(request: Request, target: str):
+    target = next_path(target)
     if not enabled():
         return failed("unavailable", target)
     state = secrets.token_urlsafe(32)
@@ -88,7 +93,9 @@ def begin(request: Request):
     parameters = dict(parse_qsl(auth.query))
     parameters.update(response_type="code", client_id=setting("OPS_CLIENT_ID"),
                       redirect_uri=setting("OPS_REDIRECT_URI"), scope="openid profile", state=state)
-    response = redirect(urlunsplit(auth._replace(query=urlencode(parameters))))
+    location = urlunsplit(auth._replace(query=urlencode(parameters)))
+    # An explicit empty fragment keeps the browser from carrying a site's hash to the hub.
+    response = redirect(location + "#" if core.managed_hub_site() else location)
     response.set_cookie(BROWSER_COOKIE, browser, httponly=True, secure=True,
                         samesite="lax", path="/", max_age=STATE_TTL)
     return response
@@ -122,6 +129,12 @@ def exchange(code):
 
 def provider_key():
     return https_url("OPS_USERINFO_URL") + "|" + setting("OPS_CLIENT_ID")
+
+
+def bound_to_hub(db, username):
+    return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ops_oauth_identity'").fetchone()
+                and db.execute("SELECT 1 FROM ops_oauth_identity WHERE provider=? AND username=?",
+                               (provider_key(), username)).fetchone())
 
 
 def signup_role():
@@ -181,7 +194,10 @@ def callback(request: Request):
     username = resolve_user(profile)
     if not username or not core.allowed_online_account(username):
         return failed("access", target)
-    max_age = min(ttl, core.session_seconds())
+    # The hub access token is only used to verify identity during this login.
+    # The managed site's independently revocable session follows its local lifetime.
+    local_ttl = core.session_seconds()
+    max_age = local_ttl if core.managed_hub_site() else min(ttl, local_ttl)
     sid, _ = core.create_session(username, ip=request.client.host if request.client else "",
                                  ua=request.headers.get("user-agent", ""), max_age=max_age)
     core.drop_session(request.cookies.get(core.SESSION_COOKIE, ""))
@@ -198,13 +214,15 @@ def require_same_origin(request):
         raise HTTPException(403, "请求来源校验失败")
 
 
-def require_csrf(request):
+def require_csrf(request, *, strict=False):
     require_same_origin(request)
-    if core.open_test_enabled():
+    if not strict and core.open_test_enabled():
         return
     sid = request.cookies.get(core.SESSION_COOKIE)
     browser_request = request.headers.get("origin") or request.headers.get("sec-fetch-site")
-    if sid and (setting("OPS_CLIENT_ID") or browser_request):
+    if strict and not sid:
+        raise HTTPException(403, "安全校验失败，请刷新页面后重试")
+    if sid and (strict or setting("OPS_CLIENT_ID") or browser_request):
         supplied = request.headers.get("x-csrf-token", "")
         if not supplied.isascii() or not secrets.compare_digest(supplied, core.csrf_token(sid)):
             raise HTTPException(403, "安全校验失败，请刷新页面后重试")

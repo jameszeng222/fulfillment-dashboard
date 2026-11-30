@@ -98,7 +98,6 @@ def configure() -> None:
     os.environ.setdefault("OPS_ALLOW_VIEWER_SIGNUP", "true")
     os.environ.setdefault("OPS_SIGNUP_ROLE", "viewer")
     os.environ.setdefault("OPS_ASSISTANT_ROLES", "admin,logistics,cs,viewer")
-    os.environ.setdefault("SESSION_TTL_SEC", "43200")
 
 
 def init_database() -> None:
