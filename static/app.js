@@ -4888,4 +4888,5 @@ run(async function boot() {
   if (v === 'detailed') openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   else showView(routeView(v));
   window.addEventListener('resize', resizeVisibleCharts);
+  document.addEventListener('densitychange', resizeVisibleCharts);
 });

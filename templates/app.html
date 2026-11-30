@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
-<script src="/static/theme.js?v=2"></script>
-<link rel="stylesheet" href="/static/app.css?v=channel-search">
+<script src="/static/theme.js?v=3"></script>
+<link rel="stylesheet" href="/static/app.css?v=interface-density">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -66,10 +66,17 @@
             <option value="iris">鸢尾浅蓝</option>
             <option value="fog">灰调浅蓝</option>
             <option value="gray">灰色</option>
+            <option value="purple">紫色</option>
+            <option value="pink">粉红</option>
           </select>
           <svg class="ui-icon theme-chevron" aria-hidden="true"><use href="#i-down"/></svg>
         </span>
       </label>
+      <select id="interfaceDensity" aria-label="界面大小" title="界面大小">
+        <option value="100" aria-label="100% 宽松（默认）">100%</option>
+        <option value="90" aria-label="90% 适中">90%</option>
+        <option value="82" aria-label="82% 紧凑">82%</option>
+      </select>
       <div class="who" id="who">—</div>
       <a class="btn ghost sm intent-action" id="cloudSharing" href="/sharing" hidden>邀请同事</a>
       <a class="btn ghost sm intent-action" id="opsAssistant" href="/assistant.html" hidden>智能助手</a>
@@ -773,6 +780,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=channel-search" defer></script>
+<script src="/static/app.js?v=interface-density" defer></script>
 </body>
 </html>
