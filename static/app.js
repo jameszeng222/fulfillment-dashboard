@@ -3157,6 +3157,9 @@ function renderChannelRates(d, rows) {
 /* ================= 拆单分析 ================= */
 let skuFilters, skuReport, skuSearchTimer, skuJump, skuCompareScope, skuCompareResult, skuComparePanelVisible;
 let skuComparePicked = null, skuComparePeriod = 'week';
+let skuCompareLegendIndex = 0;
+const skuCompareHidden = new Set();
+const skuComparePlots = [['skuDomesticQty','domestic',false],['skuDomesticShare','share',true]];
 const MAX_SKU_COMPARISON = 5;
 const skuProductName = item => item?.name?.trim() || '未命名商品';
 const skuView = {mode:'sku', page:1, sort:'shipped', ascending:false, rank:'domestic'};
@@ -3229,10 +3232,7 @@ function setupSkuControls() {
     $('#skuComparePeriod').querySelectorAll('button').forEach(item => setSwitchChoice(item,item === button));
     run(loadSkuComparison);
   };
-  $('#skuCompareReset').onclick = () => {
-    skuComparePicked = null;
-    run(loadSkuComparison);
-  };
+  $('#skuCompareReset').onclick = () => selectSkuComparison(null);
   setupSkuComparePicker();
   new IntersectionObserver(([entry]) => {
     skuComparePanelVisible = entry.isIntersecting;
@@ -3347,9 +3347,8 @@ function setupSkuComparePicker() {
     query.focus();
   };
   apply.onclick = () => {
-    skuComparePicked = [...draft.values()];
     dialog.close();
-    run(loadSkuComparison);
+    selectSkuComparison([...draft.values()]);
   };
   dialog.addEventListener('close', () => {
     clearTimeout(timer);
@@ -3466,6 +3465,7 @@ function renderSku(report, mode, filters) {
   if (skuCompareScope?.key !== scopeKey) {
     skuComparePicked = null;
     skuCompareResult = null;
+    resetSkuCompareLegend();
     $('#skuCompareCharts').hidden = $('#skuCompareWrap').hidden = true;
     $('#skuCompareNote').textContent = '正在准备当前筛选的 SKU 对比…';
   }
@@ -3511,16 +3511,27 @@ function openSkuRow(row) {
     return line;
   }));
   $('#skuCompareAdd').onclick = () => {
-    const current = skuComparePicked || skuReport.compareSkus;
-    skuComparePicked = [{sku:row.sku,name:row.name}, ...current.filter(item => item.sku !== row.sku)].slice(0,MAX_SKU_COMPARISON);
     $('#skuDetail').close();
-    $('#skuComparePanel').scrollIntoView({block:'start'});
-    run(loadSkuComparison);
+    const panel = $('#skuComparePanel');
+    panel.style.scrollMarginTop = ($('.masthead').offsetHeight + 16) + 'px';
+    panel.scrollIntoView({block:'start'});
+    selectSkuComparison([{sku:row.sku,name:row.name}]);
   };
   $('#skuDetail').showModal();
 }
 
-async function loadSkuComparison() {
+function resetSkuCompareLegend() {
+  skuCompareHidden.clear();
+  skuCompareLegendIndex = 0;
+}
+
+function selectSkuComparison(items) {
+  skuComparePicked = items;
+  resetSkuCompareLegend();
+  run(() => loadSkuComparison(true));
+}
+
+async function loadSkuComparison(redraw = false) {
   if (VIEW !== 'sku' || !skuCompareScope) return;
   const {filters, report, key} = skuCompareScope;
   const items = skuComparePicked || report.compareSkus || [];
@@ -3537,7 +3548,10 @@ async function loadSkuComparison() {
   const period = skuComparePeriod;
   const path = reportPath('/api/sku-analysis/trends?' + qs({...scope,sku:items.map(item => item.sku), through:report.end,period}));
   const previous = skuCompareResult;
-  if (previous?.path === path && previous?.key === key && reportFresh(reportRecord(path))) return;
+  if (previous?.path === path && previous?.key === key && reportFresh(reportRecord(path))) {
+    if (redraw) void drawSkuComparison(previous);
+    return;
+  }
   note.textContent = '正在读取 SKU 环比…';
   try {
     await presentReport('skuCompare',path,data => {
@@ -3587,6 +3601,23 @@ function renderSkuComparison(result) {
   void drawSkuComparison(result);
 }
 
+function skuCompareChart(id) {
+  if (charts[id]) return charts[id];
+  const chart = initChart(id);
+  const [peerId] = skuComparePlots.find(([plotId]) => plotId !== id);
+  chart.on('legendselectchanged', ({name,selected}) => {
+    const visible = selected[name];
+    if (visible) skuCompareHidden.delete(name);
+    else skuCompareHidden.add(name);
+    charts[peerId]?.dispatchAction({type:visible ? 'legendSelect' : 'legendUnSelect',name}, {silent:true});
+  });
+  chart.on('legendscroll', ({scrollDataIndex}) => {
+    skuCompareLegendIndex = scrollDataIndex;
+    charts[peerId]?.dispatchAction({type:'legendScroll',scrollDataIndex}, {silent:true});
+  });
+  return chart;
+}
+
 async function drawSkuComparison(result) {
   try { await loadChartLibrary(); } catch { return; }
   if (VIEW !== 'sku' || result !== skuCompareResult || $('#skuCompareCharts').hidden) return;
@@ -3594,17 +3625,17 @@ async function drawSkuComparison(result) {
   const names = new Map(items.map(item => [item.sku,skuProductName(item)]));
   const colors = [chartTheme.accent,'#577a9a','#9b744d','#7e6687','#66736c'];
   const x = data.periods.map(date => (period === 'month' ? date.slice(0,7) : date.slice(5)) + (data.complete.includes(date) ? '' : '*'));
-  for (const [id,key,isShare] of [['skuDomesticQty','domestic',false],['skuDomesticShare','share',true]]) {
+  const selected = Object.fromEntries(data.series.map(({sku}) => [sku,!skuCompareHidden.has(sku)]));
+  for (const [id,key,isShare] of skuComparePlots) {
     const values = data.series.map(row => row.values.map(point => point[key]));
     const scale = isShare ? 100 : Math.max(1,...values.flat().filter(value => value != null));
-    const chart = initChart(id);
-    const previousLegend = chart.getOption()?.legend?.[0]?.selected;
-    const selected = Object.fromEntries(data.series.map(({sku}) => [sku,previousLegend?.[sku] !== false]));
+    const chart = skuCompareChart(id);
     chart.resize();
     chart.setOption({
       animation:chartMotion, animationDuration:220,
       grid:{left:12,right:20,top:48,bottom:20,containLabel:true},
-      color:colors, legend:{top:4,type:'scroll',selected,formatter:sku => names.get(sku),textStyle:{color:chartTheme.muted}},
+      color:colors, legend:{top:4,type:'scroll',selected,scrollDataIndex:skuCompareLegendIndex,
+        formatter:sku => names.get(sku),textStyle:{color:chartTheme.muted}},
       tooltip:{...chartTip,trigger:'axis',formatter:points => [
         esc(points[0]?.axisValueLabel || ''),
         ...points.map(point => point.marker + esc(names.get(point.seriesName)) + '　' +
