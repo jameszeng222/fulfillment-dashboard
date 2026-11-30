@@ -252,7 +252,7 @@ function applyMeta(data) {
   setTopMeta(META.range.end);
   const alerts = Object.values(alertFiltersByMode);
   const regions = Object.values(regionFiltersByMarket);
-  for (const filters of [DF, TF, CF, ...alerts, ...regions]) {
+  for (const filters of [DF, TF, CF, skuFilters, ...alerts, ...regions]) {
     if (!filters) continue;
     for (const [key, options] of Object.entries(META.filterOptions)) {
       if (!filters[key]?.setOptions || ['month','week'].includes(key)) continue;
@@ -265,6 +265,7 @@ function applyMeta(data) {
     if (filters.date_basis) updateDateOptions(filters, filters.date_basis.value);
   }
   slaGroupFilter?.setOptions(META.filterOptions.channel_group || [], META.range.orders);
+  if (VIEW === 'dash' && renderedDash) renderPlatformDistribution(renderedDash, overviewTimingFilters);
   return data;
 }
 
@@ -1339,8 +1340,7 @@ function renderDash(d, f) {
     ME.preview ? null : value => openTracking({ ...f, lastmile: value }));
   drawRank('cTrackingStatus', d.byTrackingStatus, 10, k.orders,
     ME.preview ? null : value => filterByTrackStatus(value, f));
-  drawRank('cPlatform', (d.byPlatform || []).map(row => ({...row, k: row.k ? platformName(row.k) : '未填写平台', filter: row.k || false})),
-    Infinity, k.orders, ME.preview ? null : value => openTracking({...f, pf: value}));
+  renderPlatformDistribution(d, f);
   drawRank('cWarehouse', d.byWarehouse, 10, k.orders,
     ME.preview ? null : value => openTracking({ ...f, wh: value }));
   drawRank('cCountry', d.byCountry, 15, k.orders);
@@ -1349,6 +1349,12 @@ function renderDash(d, f) {
   drawRank('cChannelGroup', (d.byChannelGroup || []).map(row => ({...row, filter: row.group || false})),
     Number.POSITIVE_INFINITY, k.orders, ME.preview ? null : group => openTracking({...f, channel_group: group}));
   drawDispatchStatus(d.byStatus);
+}
+
+function renderPlatformDistribution(report, filters) {
+  const rows = (report.byPlatform || []).map(row => ({...row,
+    k: row.k ? platformName(row.k) : '未填写平台', filter: row.k || false}));
+  drawRank('cPlatform', rows, Infinity, report.kpi.orders, ME.preview ? null : value => openTracking({...filters, pf: value}));
 }
 
 function drawCountryTiming(rows, filters) {
@@ -3738,7 +3744,10 @@ async function drawAttainmentCurve(report) {
     yAxis:{type:'value',min:0,max:100,splitNumber:5,axisLabel:{formatter:'{value}%',color:chartTheme.muted},
       splitLine:{lineStyle:{color:chartTheme.grid}}},
     series:series.map(([name,values,color,position]) => ({name,type:'line',symbol:'circle',symbolSize:7,
-      data:DELIVERY_WINDOWS.map(day => values.rates[day]), itemStyle:{color},
+      data:DELIVERY_WINDOWS.map(day => {
+        const value = values.rates[day];
+        return name === '国内直邮' && value >= 10 ? {value,label:{position:'bottom'}} : value;
+      }), itemStyle:{color},
       label:{show:true,position,color,fontSize:11,formatter:params => measure(params.value,'%')},
       labelLayout:{hideOverlap:true}})),
   }, {notMerge:true});
