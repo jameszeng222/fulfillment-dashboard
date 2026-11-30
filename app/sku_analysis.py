@@ -106,7 +106,8 @@ def selection(data, category, mode, query, sort, ascending, page, size):
         eligible = (row for row in (skus if mode == "sku" else categories)
                     if row[metric] is not None and (metric != "splitRate" or row["orders"] >= 100))
         ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:5]
-    top_domestic = sorted((row for row in skus if row["domestic"] > 0), key=lambda row: -row["domestic"])[:5]
+    top_domestic = sorted((row for row in skus if row["domestic"] > 0),
+                          key=lambda row: (-row["domestic"], row["sku"]))[:3]
     return {"start": data["start"], "end": data["end"], "stockAvailable": False,
             "summary": (categories[0] if categories else None) if category else data["summary"],
             "categories": [row["category"] for row in data["categories"]],

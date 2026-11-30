@@ -1451,6 +1451,16 @@ button, input, select { accent-color: var(--brand); }
 .sku-compare-table { min-width: 920px; }
 .sku-compare-table tbody th { background: transparent; position: static; }
 .sku-compare-table :is(th,td):not(:first-child) { text-align: right; }
+.sku-compare-picker { width: min(704px, calc(100vw - 32px)); }
+.sku-picker-content { display: grid; gap: 12px; padding: 0 24px; }
+.sku-picker-content .search-field { flex: 1; min-width: 0; }
+.sku-picker-content .sku-picker-results { max-height: min(320px, 40vh); overflow: auto; }
+.sku-picker-table :is(th,td):not(:first-child) { text-align: right; white-space: nowrap; }
+.sku-picker-option { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sku-picker-option input { flex: none; }
+.sku-picker-option small { overflow-wrap: anywhere; }
+.sku-picker-content .pager { margin: 0; }
+.sku-compare-picker footer .tip { margin-right: auto; }
 #openSkuSplits span { color: var(--brand); margin-left: 4px; }
 .sku-table { min-width: 860px; }
 .sku-table :is(th,td):not(:first-child) { text-align: right; }
