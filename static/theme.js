@@ -15,7 +15,7 @@
   const savedTheme = stored(themeKey);
   const savedDensity = stored(densityKey);
   root.dataset.accent = themes.has(requested) ? requested : themes.has(savedTheme) ? savedTheme : 'moss';
-  root.dataset.density = densities.has(savedDensity) ? savedDensity : '100';
+  root.dataset.density = densities.has(savedDensity) ? savedDensity : '90';
 
   document.addEventListener('DOMContentLoaded', () => {
     const density = document.getElementById('interfaceDensity');
