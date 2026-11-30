@@ -101,13 +101,20 @@ function toast(msg, undo) {
   }, undo ? 10000 : 2200);
 }
 
+let signingIn = false;
+function resumeSignIn() {
+  if (signingIn) return;
+  signingIn = true;
+  location.replace('/login');
+}
+
 async function api(path, opts = {}) {
   const headers = new Headers(opts.headers);
   if (ME?.csrf && !['GET', 'HEAD'].includes((opts.method || 'GET').toUpperCase())) {
     headers.set('X-CSRF-Token', ME.csrf);
   }
   const r = await fetch(path, { credentials: 'same-origin', ...opts, headers });
-  if (r.status === 401) { location.href = '/login'; throw new Error('未登录'); }
+  if (r.status === 401) { resumeSignIn(); throw new Error('未登录'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(Array.isArray(d.detail) ? d.detail.map(item => item.msg).join('；') :
     d.detail || d.message || ('HTTP ' + r.status));
@@ -397,7 +404,7 @@ async function downloadReport(button, kind, params = '') {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: {'X-CSRF-Token': ME.csrf}, signal: AbortSignal.timeout(30_000),
     });
-    if (response.status === 401) { location.href = '/login'; return; }
+    if (response.status === 401) { resumeSignIn(); return; }
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
       throw new Error(typeof error.detail === 'string' ? error.detail : '导出失败，请检查筛选条件后重试');
@@ -3928,7 +3935,7 @@ run(async function boot() {
       if (!filter.contains(event.target)) filter.open = false;
     }
   });
-  $('#logout').onclick = () => run(async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; });
+  $('#logout').onclick = () => run(async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login?signed_out=1'); });
   if (v === 'detailed') openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   else showView(routeView(v));
   window.addEventListener('resize', resizeVisibleCharts);

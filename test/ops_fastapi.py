@@ -184,6 +184,64 @@ class OpsTests(unittest.TestCase):
         self.assertEqual(self.browser.request("/api/logout", "POST", headers=csrf)[0], 200)
         self.assertEqual(self.browser.request("/api/me")[0], 401)
 
+    def test_managed_hub_pages_skip_the_local_login_screen_and_return_to_destination(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true"}):
+            for path, target in (("/", "/"), ("/my-access", "/my-access"),
+                                 ("/permissions", "/permissions"), ("/assistant.html", "/assistant.html"),
+                                 ("/login?next=%2Fpermissions", "/permissions"),
+                                 ("/login?next=https%3A%2F%2Foutside.example", "/")):
+                with self.subTest(path=path):
+                    self.browser = Browser()
+                    status, headers, _ = self.browser.request(path)
+                    location = headers[b"location"].decode()
+                    auth = urlsplit(location)
+                    self.assertEqual((status, auth.netloc, auth.path), (303, "hub.example", "/authorize"))
+                    self.assertTrue(location.endswith("#"))
+                    self.assertEqual(headers[b"cache-control"], b"no-store")
+                    self.assertIn(b"Secure", headers[b"set-cookie"])
+                    query = parse_qs(auth.query)
+                    self.assertEqual(query["redirect_uri"], [ENV["OPS_REDIRECT_URI"]])
+                    callback = "/ops/auth/callback?" + urlencode({"state": query["state"][0], "code": "mock-code"})
+                    status, headers, _ = self.browser.request(callback)
+                    self.assertEqual((status, headers[b"location"].decode()), (303, target))
+                    self.assertEqual(self.browser.request(target)[0], 200)
+                    status, headers, _ = self.browser.request("/ops/auth/login?next=%2Fmy-access")
+                    self.assertEqual((status, headers[b"location"]), (303, b"/my-access"))
+                    self.assertNotIn(b"set-cookie", headers)
+
+    def test_managed_hub_failures_and_explicit_logout_stay_on_site(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true"}):
+            status, headers, _ = self.browser.request("/ops/auth/callback?state=bad&code=bad")
+            status, headers, body = self.browser.request(headers[b"location"].decode())
+            self.assertEqual(status, 200)
+            self.assertNotIn(b"location", headers)
+            self.assertIn(ops_auth.ERRORS["state"], body.decode())
+            self.assertIn("使用智能中枢登录", body.decode())
+            self.assertEqual(self.token_calls, 0)
+            self.browser.request(self.begin())
+            profile = json.loads(self.browser.request("/api/me")[2])
+            self.assertEqual(self.browser.request("/api/logout", "POST", headers={
+                "origin": SITE, "x-csrf-token": profile["csrf"],
+            })[0], 200)
+            status, headers, body = self.browser.request("/login?signed_out=1")
+            self.assertEqual(status, 200)
+            self.assertNotIn(b"location", headers)
+            self.assertIn("已退出本站", body.decode())
+            self.assertEqual(self.browser.request("/api/me")[0], 401)
+            with patch.dict("os.environ", {"OPS_AUTHORIZE_URL": ""}):
+                status, headers, _ = self.browser.request("/")
+                self.assertEqual(status, 303)
+                status, headers, body = self.browser.request(headers[b"location"].decode())
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"location", headers)
+                self.assertIn(ops_auth.ERRORS["unavailable"], body.decode())
+
+    def test_non_hub_keeps_the_local_login_page(self):
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "false"}):
+            status, headers, _ = self.browser.request("/")
+            self.assertEqual((status, headers[b"location"]), (302, b"/login"))
+            self.assertEqual(self.browser.request("/login")[0], 200)
+
     def test_managed_hub_session_outlives_access_token_but_has_a_fixed_end(self):
         with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "SESSION_TTL_SEC": ""}):
             status, headers, _ = self.browser.request(self.begin("/my-access"))

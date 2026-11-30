@@ -106,7 +106,7 @@ pre{background:#f7f9fc;border:1px solid var(--line);border-radius:8px;padding:10
     if (o.method && o.method !== 'GET' && ME) o.headers['X-CSRF-Token'] = ME.csrf;
     const r = await fetch(path, o);
     if (r.status === 401){
-      location.href = (fulfillment ? '/login?next=' : '/?next=') + encodeURIComponent(location.pathname);
+      location.replace((fulfillment ? '/login?next=' : '/?next=') + encodeURIComponent(location.pathname));
       throw new Error('unauth');
     }
     const t = await r.text();
@@ -145,7 +145,7 @@ pre{background:#f7f9fc;border:1px solid var(--line);border-radius:8px;padding:10
   $('assistLogout').onclick = async () => {
     try {
       await api('/api/logout', {method: 'POST'});
-      location.href = '/login';
+      location.replace('/login?signed_out=1');
     } catch (e) {
       $('who').textContent = e.message;
     }

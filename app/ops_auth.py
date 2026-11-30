@@ -70,8 +70,13 @@ def init_tables(db):
 @router.get("/ops/auth/login")
 def begin(request: Request):
     target = next_path(request.query_params.get("next"))
-    if core.open_test_enabled():
+    if core.open_test_enabled() or (core.managed_hub_site() and core.current_user(request)):
         return redirect(target)
+    return start_login(request, target)
+
+
+def start_login(request: Request, target: str):
+    target = next_path(target)
     if not enabled():
         return failed("unavailable", target)
     state = secrets.token_urlsafe(32)
@@ -88,7 +93,9 @@ def begin(request: Request):
     parameters = dict(parse_qsl(auth.query))
     parameters.update(response_type="code", client_id=setting("OPS_CLIENT_ID"),
                       redirect_uri=setting("OPS_REDIRECT_URI"), scope="openid profile", state=state)
-    response = redirect(urlunsplit(auth._replace(query=urlencode(parameters))))
+    location = urlunsplit(auth._replace(query=urlencode(parameters)))
+    # An explicit empty fragment keeps the browser from carrying a site's hash to the hub.
+    response = redirect(location + "#" if core.managed_hub_site() else location)
     response.set_cookie(BROWSER_COOKIE, browser, httponly=True, secure=True,
                         samesite="lax", path="/", max_age=STATE_TTL)
     return response

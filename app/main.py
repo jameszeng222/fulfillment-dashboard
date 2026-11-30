@@ -65,20 +65,34 @@ def _page(name: str) -> FileResponse:
                         headers={"Cache-Control": "no-cache"})
 
 
+def sign_in(request: Request, target: str):
+    if core.managed_hub_site():
+        return ops_auth.start_login(request, target)
+    if target == "/":
+        return RedirectResponse("/login", status_code=302)
+    return ops_auth.redirect("/login?" + urlencode({"next": target}))
+
+
 @app.get("/login")
 def login_page(request: Request):
     target = ops_auth.next_path(request.query_params.get("next"))
     if core.open_test_enabled():
         return ops_auth.redirect(target)
     error = ops_auth.ERRORS.get(request.query_params.get("error"), "")
+    hub = core.managed_hub_site()
+    signed_out = hub and request.query_params.get("signed_out") == "1"
     if not error and core.current_user(request):
         return ops_auth.redirect(target)
     button = ""
     if ops_auth.enabled():
+        if hub and not error and not signed_out:
+            return ops_auth.start_login(request, target)
         link = "/ops/auth/login?" + urlencode({"next": target})
         button = f'<a class="btn" style="display:block;text-align:center" href="{escape(link, quote=True)}">使用智能中枢登录</a>'
-    elif not ops_auth.local_login_enabled() and not cloud_login.enabled():
+    elif hub or (not ops_auth.local_login_enabled() and not cloud_login.enabled()):
         error = error or ops_auth.ERRORS["unavailable"]
+    if signed_out and not error:
+        error = "已退出本站。"
     if core.public_preview_enabled():
         access = '<p><a href="/">进入只读预览</a></p>'
     else:
@@ -95,7 +109,7 @@ def login_page(request: Request):
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     if not core.public_preview_enabled() and not core.current_user(request):
-        return RedirectResponse("/login", status_code=302)
+        return sign_in(request, "/")
     return _page("app.html")
 
 
@@ -116,7 +130,7 @@ def permission_page(request: Request):
         permissions.require_page_access(request, admin=request.url.path == "/permissions")
     except HTTPException as error:
         if error.status_code == 401:
-            return ops_auth.redirect("/login?" + urlencode({"next": request.url.path}))
+            return sign_in(request, request.url.path)
         raise
     return FileResponse(TPL / "permissions.html", media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
@@ -126,7 +140,7 @@ def permission_page(request: Request):
 def assistant_page(request: Request):
     user = core.current_user(request)
     if not user:
-        return ops_auth.redirect("/login?next=%2Fassistant.html")
+        return sign_in(request, "/assistant.html")
     if not ops_assistant.can_use(user):
         raise HTTPException(403, "当前角色没有使用智能助手的权限")
     html = (ROOT / "public" / "assistant.html").read_text(encoding="utf-8")

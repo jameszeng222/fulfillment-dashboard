@@ -5,6 +5,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from app import core, ops_auth
 from init_ops import SCHEMA
@@ -56,7 +57,8 @@ class PermissionsTests(unittest.TestCase):
     def test_anonymous_and_viewer_cannot_manage(self):
         guest = Browser()
         status, headers, _ = guest.request("/permissions")
-        self.assertEqual((status, headers[b"location"]), (303, b"/login?next=%2Fpermissions"))
+        location = urlsplit(headers[b"location"].decode())
+        self.assertEqual((status, location.netloc, location.path), (303, "hub.example", "/authorize"))
         self.assertEqual(guest.request(BASE + "/me")[0], 401)
         self.assertEqual(guest.request(SEARCH, "POST", {"query": "同名"})[0], 401)
         self.assertEqual(self.change(guest, self.role_url), 401)
