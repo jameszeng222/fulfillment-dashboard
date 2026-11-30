@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=six-day-address">
+<link rel="stylesheet" href="/static/app.css?v=channel-layout">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -292,37 +292,6 @@
         <div id="channelLoading" class="card" role="status">正在读取渠道时效…</div>
         <div id="channelResults" class="channel-results" hidden>
         <div class="kpis" id="channelKpi"></div>
-        <section class="card plot-card channel-members" id="channelMembers" aria-labelledby="channelMembersTitle" hidden>
-          <div class="ct"><div>
-            <h2 id="channelMembersTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg></span><span id="channelMembersName">C 端渠道对比</span></h2>
-            <p class="sr-only" id="channelMembersScope"></p>
-          </div>
-            <div class="toolbar">
-              <div class="channel-member-picker" id="channelMemberPicker">
-                <button class="btn ghost" id="channelMemberTrigger" type="button" aria-expanded="false"
-                  aria-controls="channelMemberMenu" aria-label="自定义渠道分组" disabled>
-                  <span id="channelMemberSelection">选择分组</span><svg class="ui-icon" aria-hidden="true"><use href="#i-down"/></svg>
-                </button>
-                <div class="member-menu" id="channelMemberMenu" hidden>
-                  <div class="member-menu-panel" id="channelMemberGroups" role="group" aria-label="自定义分组"></div>
-                  <div class="member-menu-panel" id="channelMemberBranches" role="group" aria-label="所属当前渠道" hidden></div>
-                </div>
-              </div>
-              <div class="tabs period-tabs segmented-switch" id="channelMemberDimension" role="radiogroup" aria-label="子渠道拆分维度">
-                <button type="button" data-member-dimension="current" role="radio" aria-checked="false" tabindex="-1">当前物流渠道</button>
-                <button type="button" data-member-dimension="lastmile" role="radio" aria-checked="true" tabindex="0">C 端渠道</button>
-              </div>
-            </div>
-          </div>
-          <p class="tip" id="channelMemberStatus" role="status"></p>
-          <div class="channel-member-content" id="channelMemberContent" hidden>
-            <div class="tblwrap channel-member-table"><table class="tbl" aria-labelledby="channelMembersTitle">
-              <thead><tr><th id="channelMemberLabel">C 端渠道</th><th>单量</th><th>单量占比</th><th>有效样本</th>
-                <th>平均时效</th><th>P90</th><th>5 天内妥投</th><th>6 天内妥投</th><th>7 天内妥投</th></tr></thead>
-              <tbody id="channelMemberBody"></tbody>
-            </table></div>
-          </div>
-        </section>
         <section class="card channel-comparison" aria-labelledby="channelComparisonTitle">
           <div class="ct table-head"><div>
             <h2 id="channelComparisonTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg></span><span id="channelComparisonName">C 端渠道时效对比</span></h2>
@@ -332,6 +301,7 @@
               <button type="button" data-day-mode="calendar" role="radio" aria-checked="true" tabindex="0">自然日</button>
               <button type="button" data-day-mode="workday" role="radio" aria-checked="false" tabindex="-1">工作日</button>
             </div>
+            <button type="button" class="btn ghost" id="channelCompareSla" aria-pressed="false" aria-controls="channelComparisonRows" hidden>SLA 与在途</button>
           </div></div>
           <div class="channel-period" id="channelComparisonPeriod" aria-label="统计时间范围"></div>
           <div class="compare-grid compare-head" id="channelCompareHead" aria-hidden="true">
@@ -366,7 +336,38 @@
             <p class="tip channel-trend-note" id="channelTrendNote"></p>
           </div>
         </section>
-        <div class="card table-card">
+        <section class="card plot-card channel-members" id="channelMembers" aria-labelledby="channelMembersTitle" hidden>
+          <div class="ct"><div>
+            <h2 id="channelMembersTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg></span><span id="channelMembersName">C 端渠道对比</span></h2>
+            <p class="sr-only" id="channelMembersScope"></p>
+          </div>
+            <div class="toolbar">
+              <div class="channel-member-picker" id="channelMemberPicker">
+                <button class="btn ghost" id="channelMemberTrigger" type="button" aria-expanded="false"
+                  aria-controls="channelMemberMenu" aria-label="自定义渠道分组" disabled>
+                  <span id="channelMemberSelection">选择分组</span><svg class="ui-icon" aria-hidden="true"><use href="#i-down"/></svg>
+                </button>
+                <div class="member-menu" id="channelMemberMenu" hidden>
+                  <div class="member-menu-panel" id="channelMemberGroups" role="group" aria-label="自定义分组"></div>
+                  <div class="member-menu-panel" id="channelMemberBranches" role="group" aria-label="所属当前渠道" hidden></div>
+                </div>
+              </div>
+              <div class="tabs period-tabs segmented-switch" id="channelMemberDimension" role="radiogroup" aria-label="子渠道拆分维度">
+                <button type="button" data-member-dimension="current" role="radio" aria-checked="false" tabindex="-1">当前物流渠道</button>
+                <button type="button" data-member-dimension="lastmile" role="radio" aria-checked="true" tabindex="0">C 端渠道</button>
+              </div>
+            </div>
+          </div>
+          <p class="tip" id="channelMemberStatus" role="status"></p>
+          <div class="channel-member-content" id="channelMemberContent" hidden>
+            <div class="tblwrap channel-member-table"><table class="tbl" aria-labelledby="channelMembersTitle">
+              <thead><tr><th id="channelMemberLabel">C 端渠道</th><th>单量</th><th>单量占比</th><th>有效样本</th>
+                <th>平均时效</th><th>P90</th><th>5 天内妥投</th><th>6 天内妥投</th><th>7 天内妥投</th></tr></thead>
+              <tbody id="channelMemberBody"></tbody>
+            </table></div>
+          </div>
+        </section>
+        <div class="card table-card" id="channelPerformance" hidden>
           <div class="ct table-head"><div><h2 id="channelPerformanceTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span><span id="channelPerformanceName">C 端渠道表现对比</span></h2><p class="sr-only" id="channelDetailedRateScope">自然日妥投率按全部有效单 · SLA 按当前渠道配置及有效签收样本 · 超时占比按可计时在途单</p></div></div>
           <div class="channel-period" id="channelTablePeriod" aria-label="表格时间范围"></div>
           <div class="tblwrap" style="max-height:none">
@@ -540,7 +541,7 @@
         </div>
         <div class="workspace-stack" id="rules-definitions" hidden>
           <section class="card table-card definitions-card">
-            <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg></span>时间字段与取值</h2><p class="tip">按履约单统计，时效统一使用北京时间计算。</p></div>
+            <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg></span>时间字段与取值</h2><p class="tip">按履约单统计，妥投时效采用分仓时间口径。</p></div>
             <div class="tblwrap"><table class="tbl">
               <thead><tr><th scope="col">字段</th><th scope="col">来源</th><th scope="col">取值及显示</th></tr></thead>
               <tbody>
@@ -780,6 +781,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=six-day-address" defer></script>
+<script src="/static/app.js?v=channel-layout" defer></script>
 </body>
 </html>

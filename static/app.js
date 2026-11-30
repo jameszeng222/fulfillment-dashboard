@@ -899,7 +899,10 @@ function makeTimeRange(onChange) {
       },
     };
   }
-  root.append(el('span', 'filter-timezone', icon('clock') + '<span>北京时间</span>'), error);
+  const timezone = el('span', 'filter-timezone', icon('clock'));
+  timezone.title = '北京时间（UTC+8）';
+  timezone.setAttribute('aria-hidden', 'true'); // The time range and inputs already name the timezone.
+  root.append(timezone, error);
   return {root, fields, validate() {
     const {start, end} = fields;
     const invalidInput = inputs.some(input => !input.validity.valid);
@@ -974,6 +977,7 @@ function makeFilters(host, defs, onChange) {
       if (d.defaultValue != null) {
         s.value = d.defaultValue;
         defaults.set(d.key, d.defaultValue);
+        s.selectedOptions[0]?.setAttribute('data-filter-default', '');
       }
       const control = el('span','filter-select tone-' + filterVisual(d.key)[1]);
       control.dataset.filterKey = d.key;
@@ -2264,6 +2268,7 @@ const CHANNEL_DAY_LABELS = {calendar:'自然日', workday:'工作日'};
 const channelDeliveryRates = row => channelDayMode === 'workday' ? row.workdayDeliveryRates : row.deliveryRates;
 const channelDeliveryRate = (row, days) => channelDeliveryRates(row)?.[days];
 let channelComparisonExpanded = false;
+let channelComparisonSla = false;
 const CHANNEL_DIMENSIONS = {lastmile:'C 端渠道',group:'自定义渠道'};
 const CHANNEL_BASE_CRITERIA = {filters:{date_basis:DEFAULT_DATE_BASIS}, basis:'shipped', dimension:'lastmile'};
 let renderedChannels = null;
@@ -2636,32 +2641,52 @@ function channelLink(row) {
 function channelMeasure(label, value, unit, tone, meter = false) {
   const bar = meter && value != null ?
     `<span class="compare-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span>` : '';
+  const display = unit ? measure(value, unit) : value == null ? '—' : fmt(value);
   return `<div class="compare-metric compare-${tone}">
-    <span class="compare-metric-label">${label}</span><b>${measure(value, unit)}</b>
+    <span class="compare-metric-label">${label}</span><b>${display}</b>
     ${bar}
   </div>`;
 }
 
 function renderChannelComparison(data, rows) {
   const isGroup = data.dimension === 'group';
+  const showSla = isGroup && channelComparisonSla;
+  const toggle = $('#channelCompareSla');
+  toggle.hidden = !isGroup;
+  toggle.setAttribute('aria-pressed', String(showSla));
+  $('#channelDayMode').hidden = showSla;
+  const head = $('#channelCompareHead');
+  head.classList.toggle('compare-sla', showSla);
+  const labels = showSla ? ['单量', '有妥投时间', 'SLA 达成率', '在途', '超时在途'] :
+    ['有效样本 / 单量', '平均用时', 'P90 用时', ...DELIVERY_WINDOWS.map(days => `${days} 天内妥投`)];
+  head.replaceChildren($('#channelCompareLabel'), ...labels.map(label => el('div', '', label)));
   const visible = isGroup && channelComparisonExpanded ? rows : rows.slice(0, 8);
   const expand = isGroup && rows.length > 8;
   $('#channelCompareExpand').hidden = !expand;
   $('#channelCompareToggle').textContent = channelComparisonExpanded ? '收起其余分组' : `展开其余 ${rows.length - 8} 个分组`;
   $('#channelCompareToggle').setAttribute('aria-expanded', String(isGroup && channelComparisonExpanded));
-  $('#channelCompareHead').hidden = !visible.length;
+  head.hidden = !visible.length;
   $('#channelChartEmpty').hidden = Boolean(visible.length);
   const label = TIMING_BASIS[data.basis].label;
+  const scope = showSla ? 'SLA 按有效签收样本 · 超时占比按可计时在途单' : `${CHANNEL_DAY_LABELS[channelDayMode]}妥投率按全部有效单`;
   $('#channelChartScope').textContent = visible.length ?
-    `${label} · ${visible.length === rows.length ? '共' : '单量前'} ${visible.length} 个${isGroup ? '分组' : '渠道'} · ${CHANNEL_DAY_LABELS[channelDayMode]}妥投率按全部有效单` : label;
-  $('#channelComparisonRows').innerHTML = visible.map(row => `<li class="compare-grid compare-row">
+    `${label} · ${visible.length === rows.length ? '共' : '单量前'} ${visible.length} 个${isGroup ? '分组' : '渠道'} · ${scope}` : label;
+  $('#channelComparisonRows').innerHTML = visible.map(row => `<li class="compare-grid compare-row${showSla ? ' compare-sla' : ''}">
     <div class="compare-name">${channelLink(row)}</div>
+    ${showSla ? `
+      ${channelMeasure('单量', row.orders, '', 'detail')}
+      ${channelMeasure('有妥投时间', row.signed, '', 'detail')}
+      <div class="compare-metric" title="SLA 有效签收样本 ${fmt(row.sla_samples)} 单"><span class="compare-metric-label">SLA 达成率</span><b>${measure(row.slaRate, '%')}</b></div>
+      ${channelMeasure('在途', row.inTransit, '', 'detail')}
+      <div class="compare-metric"><span class="compare-metric-label">超时在途</span><b class="${row.overRate > 20 ? 'neg' : ''}">${fmt(row.overdue)}${row.overRate != null ? ` (${fmt1(row.overRate)}%)` : ''}</b></div>
+    ` : `
     <div class="compare-samples"><span class="compare-metric-label">有效样本 / 单量</span>
       <b>${fmt(row.samples)}</b><small>/ ${fmt(row.orders)}</small>
     </div>
     ${channelMeasure('平均用时', row.avgDays, ' 天', 'average')}
     ${channelMeasure('P90 用时', row.p90Days, ' 天', 'p90')}
     ${DELIVERY_WINDOWS.map(days => channelMeasure(`${days} 天内妥投`, channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
+    `}
   </li>`).join('');
 }
 
@@ -2714,8 +2739,7 @@ function renderChannels(d, filters) {
   const dimensionLabel = CHANNEL_DIMENSIONS[dimension];
   $('#channelComparisonName').textContent = dimensionLabel + '时效对比';
   $('#channelCompareLabel').textContent = dimensionLabel;
-  $('#channelPerformanceName').textContent = dimensionLabel + '表现对比';
-  $('#channelTableLabel').textContent = dimension === 'group' ? '自定义渠道分组' : 'C 端显示物流渠道';
+  $('#channelPerformance').hidden = dimension === 'group';
   $('#channelCountryName').textContent = dimensionLabel + ' × 国家';
   $('#channelCountryLabel').textContent = dimensionLabel;
   renderedChannelFilters = d.snapshotFiltersSkipped ? {} : {...filters, date_basis: d.dateBasis || filters.date_basis};
@@ -3145,7 +3169,7 @@ function renderChannelRates(d, rows) {
   $('#channelDetailedRateScope').textContent =
     `${dayLabel}妥投率按全部有效单 · SLA 按当前渠道配置及有效签收样本 · 超时占比按可计时在途单`;
   $('#channelCountryRateScope').textContent = `单量 ≥ 200 的组合 · ${dayLabel}妥投率`;
-  $('#channelBody').innerHTML = rows.length ? rows.map(r => {
+  if (d.dimension !== 'group') $('#channelBody').innerHTML = rows.length ? rows.map(r => {
     return `<tr>
       <td>${channelLink(r)}</td>
       <td>${fmt(r.orders)}</td><td>${fmt(r.signed)}</td><td>${fmt(r.samples)}</td>
@@ -4762,6 +4786,11 @@ run(async function boot() {
     if (renderedChannels?.dimension !== 'group') return;
     channelComparisonExpanded = !channelComparisonExpanded;
     renderChannelComparison(renderedChannels,channelRows);
+  };
+  $('#channelCompareSla').onclick = () => {
+    if (renderedChannels?.dimension !== 'group') return;
+    channelComparisonSla = !channelComparisonSla;
+    renderChannelComparison(renderedChannels, channelRows);
   };
   $('#channelDayMode').onclick = event => {
     const button = event.target.closest('button[data-day-mode]');

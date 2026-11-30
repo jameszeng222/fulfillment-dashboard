@@ -423,6 +423,8 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
   display: grid; grid-template-columns: minmax(112px,1.25fr) minmax(84px,.95fr) repeat(2,minmax(83px,1fr)) repeat(5,minmax(60px,.8fr));
   align-items: center; gap: 8px 14px; padding: 9px 14px;
 }
+.compare-grid.compare-sla { grid-template-columns: minmax(140px,1.4fr) repeat(4,minmax(96px,1fr)) minmax(128px,1fr); }
+#channelCompareSla[aria-pressed="true"] { background: var(--selection); color: var(--brand); }
 .compare-head { background: #f2f6fc; color: var(--ink2); font-size: 11.5px; font-weight: 650; }
 .compare-head small { font-size: 10.5px; font-weight: 500; }
 .compare-list { list-style: none; }
@@ -448,6 +450,8 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
 @media (max-width: 860px) {
   .compare-head { display: none; }
   .compare-grid { grid-template-columns: repeat(10,minmax(0,1fr)); padding: 10px 13px; gap: 9px 8px; }
+  .compare-grid.compare-sla { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .compare-grid.compare-sla .compare-name { grid-column: auto; }
   .compare-name, .compare-samples, .compare-average, .compare-p90 { grid-column: span 5; }
   .compare-rate, .compare-rate-primary { grid-column: span 2; }
   .compare-samples { text-align: right; }
@@ -929,15 +933,6 @@ button.rank-row:hover { background: var(--surface-muted); }
 }
 .report-controls .filters { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .multi-trigger { background: var(--card); }
-.multi-filter.has-selection .multi-trigger,
-.filters .filter-select:where(:not([data-filter-key="date_basis"]):has(option:checked:not([value=""])),
-  [data-filter-key="date_basis"]:has(option:checked:not([value="shipped"]))) {
-  background: var(--card); color: var(--brand); border-color: #bfccbf;
-}
-.multi-filter.has-selection .multi-trigger :is(.filter-name,.filter-value,.preset-current) { color: var(--brand); }
-.filters .filter-select:where(:not([data-filter-key="date_basis"]):has(option:checked:not([value=""])),
-  [data-filter-key="date_basis"]:has(option:checked:not([value="shipped"]))) .filter-icon,
-.multi-filter.has-selection .filter-icon { color: var(--brand); }
 /* 聚焦时加粗控件原有边缘，保留布局和键盘可见性。 */
 :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea):focus,
 .filters .filter-select:focus-within, .multi-filter .multi-trigger:focus-visible {
@@ -1238,10 +1233,21 @@ button, input, select { accent-color: var(--brand); }
 .filters .filter-select:focus-within, .multi-filter .multi-trigger:focus-visible {
   border-color: var(--brand);
 }
-.multi-filter.has-selection .multi-trigger, .filters .filter-select:where(:has(option:checked:not([value=""]))) {
-  border-color: var(--line);
-}
 .multi-filter[open] .multi-trigger, .multi-trigger:hover, .filter-select:hover { border-color: #cfcfcf; }
+.multi-filter.has-selection .multi-trigger,
+.filters .filter-select:has(option:checked:not([value=""],[data-filter-default])),
+.filters .date-filter.has-date :is(.calendar-trigger,input[type="time"]),
+.track-exception-filters select:has(option:checked:not(:first-child)) {
+  background: var(--selection);
+  border-color: color-mix(in srgb, var(--brand) 26%, var(--line));
+  color: var(--brand);
+}
+.multi-filter.has-selection .multi-trigger :is(.filter-name,.filter-value,.preset-current,.filter-icon,.ui-icon),
+.filters .filter-select:has(option:checked:not([value=""],[data-filter-default])) :is(.filter-icon,select),
+.filters .date-filter.has-date .calendar-trigger .ui-icon { color: var(--brand); }
+.multi-filter.has-selection .multi-trigger:focus-visible,
+.filters .filter-select:focus-within,
+.filters .date-filter.has-date :is(.calendar-trigger,input[type="time"]):focus-visible { border-color: var(--brand); }
 .multi-popover { margin-top: 0; top: calc(100% + 8px); border-radius: 12px; box-shadow: 0 4px 12px #18181814; }
 .multi-row, .multi-row small, .preset-option small { font-size: 14px; }
 .multi-row, .preset-option { padding: 8px; border-radius: 8px; }
