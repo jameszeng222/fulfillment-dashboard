@@ -4763,6 +4763,66 @@ function closeDrawer() {
   if (drawerTrigger?.isConnected) drawerTrigger.focus({preventScroll: true});
 }
 
+function setupAccountMenu(root) {
+  const trigger = $('#accountTrigger'), panel = $('#accountPanel');
+  const items = () => [...panel.querySelectorAll('[role="menuitem"]:not([hidden])')];
+  let typed = '', lastKey = 0;
+  const place = () => {
+    if (panel.hidden) return;
+    const box = trigger.getBoundingClientRect();
+    panel.dataset.above = String(box.bottom + panel.offsetHeight + 8 > window.innerHeight && box.top > panel.offsetHeight + 8);
+  };
+  const close = (restore = false) => {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restore) trigger.focus();
+  };
+  function open(last = false) {
+    const available = items();
+    if (!available.length) return;
+    typed = '';
+    panel.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    place();
+    available[last ? available.length - 1 : 0].focus();
+  }
+  trigger.addEventListener('click', () => panel.hidden ? open() : close(true));
+  trigger.addEventListener('keydown', event => {
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    open(event.key === 'ArrowUp');
+  });
+  panel.addEventListener('keydown', event => {
+    const available = items(), index = available.indexOf(document.activeElement);
+    if (event.key === 'Tab') { close(true); return; }
+    if (event.key === 'Escape') { event.preventDefault(); close(true); return; }
+    let next;
+    if (event.key === 'ArrowDown') next = (index + 1) % available.length;
+    else if (event.key === 'ArrowUp') next = (index + available.length - 1) % available.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = available.length - 1;
+    else if (event.key === ' ' && document.activeElement.matches('a')) {
+      event.preventDefault(); document.activeElement.click(); return;
+    } else if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const now = Date.now();
+      typed = (now - lastKey < 500 ? typed : '') + event.key.toLocaleLowerCase();
+      lastKey = now;
+      const order = [...available.slice(index + 1), ...available.slice(0, index + 1)];
+      const candidate = order.find(item => item.textContent.trim().toLocaleLowerCase().startsWith(typed));
+      next = available.indexOf(candidate);
+    } else return;
+    event.preventDefault();
+    if (next >= 0) available[next]?.focus();
+  });
+  panel.addEventListener('click', event => {
+    if (event.target.closest('[role="menuitem"]')) close(true);
+  });
+  document.addEventListener('pointerdown', event => { if (!root.contains(event.target)) close(); });
+  document.addEventListener('focusin', event => { if (!root.contains(event.target)) close(); });
+  window.addEventListener('resize', place);
+}
+
 /* ================= 启动 ================= */
 const themedCharts = {
   dash: loadOverviewCharts,
@@ -4822,14 +4882,8 @@ run(async function boot() {
   $('#cloudSharing').hidden = !ME.cloudSharing;
   $('#logout').hidden = !canSignOut;
   accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
-  document.addEventListener('click', event => {
-    if (accountMenu.open && !accountMenu.contains(event.target)) accountMenu.open = false;
-  });
-  accountMenu.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !accountMenu.open) return;
-    accountMenu.open = false;
-    accountMenu.querySelector('summary').focus();
-  });
+  $('#accountDivider').hidden = !(canSignOut && (ME.siteAccess || ME.cloudSharing));
+  setupAccountMenu(accountMenu);
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
   if (ME.preview) {
     for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '#openPending',
