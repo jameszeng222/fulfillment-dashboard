@@ -1,6 +1,6 @@
 """Reusable per-fulfillment analytics facts, rebuilt atomically with tracking data."""
 from . import core
-from .carrier_delivery import reporting_facts
+from .carrier_delivery import DELIVERY_CLOCK, reporting_facts, with_delivery_clock
 from .channel_timing import ONLINE_START, online_scan_join, transport_archive_version
 from .order_time import delivery_facts
 from .regional_pickup import build_pickups
@@ -17,7 +17,9 @@ def available(con):
 
 def facts(con):
     if available(con):
-        return TABLE
+        if DELIVERY_CLOCK.strip('"') in core.columns(con, TABLE):
+            return TABLE
+        return with_delivery_clock(con, TABLE)
     return reporting_facts(con, delivery_facts(con, core.active_facts(core.order_facts(con))))
 
 

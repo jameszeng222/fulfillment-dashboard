@@ -103,6 +103,23 @@ class RoleCapabilityTests(unittest.TestCase):
         for query in ("", "?month=[]", "?month=2026-01,2026-02", "?start=2026-01-01&end=2026-02-01", "?size=201&month=2026-11"):
             self.assertEqual(self.request("cs", "/api/exports/alerts" + query, "POST")[0], 422, query)
 
+    def test_main_bulk_download_interfaces_are_not_exposed(self):
+        for role in ("viewer", "admin"):
+            for path in ("/api/alerts?export=all&size=1", "/api/alerts?export=tracks&size=1",
+                         "/api/track?export=tracks&size=1", "/api/channel-track-exceptions?export=all&size=1"):
+                self.assertEqual(self.request(role, path.replace("/api/", "/api/exports/"))[0], 405
+                                 if path.startswith(("/api/alerts?", "/api/track?")) else 404)
+        with patch("app.api._with_transport_times"):
+            status, headers, body = self.request("viewer", "/api/alerts?export=all&size=1")
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"content-disposition", headers)
+        self.assertLessEqual(len(json.loads(body)["rows"]), 1)
+
+    def test_new_reports_require_a_session(self):
+        for path in ("/api/sku-analysis", "/api/overview/timing?basis=paid", "/api/channel-trends?key=sample",
+                     "/api/channel-members?key=sample", "/api/regional-analysis?detail=attainment"):
+            self.assertEqual(Browser().request(path)[0], 401, path)
+
     def test_alert_exports_are_paged_audited_and_share_a_site_cap(self):
         path = "/api/exports/alerts?month=2026-11&size=1&sort=order"
         with patch.object(exports, "MAX_DETAIL_SCOPE", 1):
@@ -136,7 +153,8 @@ class RoleCapabilityTests(unittest.TestCase):
                 FROM facts''')
         def reporting(_, facts, **kwargs):
             return f'''(SELECT *,NULL::TIMESTAMP AS "17TRACK妥投UTC",NULL::TIMESTAMP AS "统计妥投北京时间",
-                              NULL::VARCHAR AS "妥投统计来源",NULL::VARCHAR AS "WMS时间口径" FROM {facts})'''
+                              NULL::TIMESTAMP AS "妥投时效终点", NULL::VARCHAR AS "妥投统计来源",
+                              NULL::VARCHAR AS "WMS时间口径" FROM {facts})'''
         with patch.multiple(core, order_facts=lambda _: "facts", active_facts=lambda _: "facts"), patch.multiple(
             pages_api, delivery_facts=lambda con, facts: facts, reporting_facts=reporting, fill_local_times=lambda *args: None
         ), patch.object(pages_api.track_lookup, "source", return_value="tracking"):
@@ -159,7 +177,7 @@ class RoleCapabilityTests(unittest.TestCase):
             "channel": "示例渠道", "orders": 120, "deliveryRates": {"2": 75}, "workdayDeliveryRates": {"2": 80},
         }, {"channel": "不足最小单量", "orders": 20}]}
         with patch.object(core, "snapshot_key", return_value="fixture"), patch.object(pages_api, "_channel_report", return_value=report):
-            status, _, body = self.request("cs", "/api/exports/channels?dimension=group&day_mode=workday", "POST")
+            status, _, body = self.request("cs", "/api/exports/channels?dimension=group&day_mode=workday&min_n=100", "POST")
             self.assertEqual(status, 200)
             rows = list(csv.DictReader(StringIO(body.decode("utf-8-sig"))))
             self.assertEqual(len(rows), 1)

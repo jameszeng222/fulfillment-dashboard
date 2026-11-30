@@ -38,10 +38,11 @@ import duckdb
 import pandas as pd
 
 from app import alert_history, core, rules
-from app.carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts
+from app.carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, confirmed_delivery_facts
 from app.channel_timing import ONLINE_START, online_scan_join, timing_start
 from app.order_time import delivery_facts
 from app.tracking_archive import sources as tracking_sources
+from app.tracking_issues import address_issue_sql
 from app.rules import PRIORITY as RULE_PRIORITY, RULES_BY_KEY
 
 ROOT = Path(__file__).resolve().parent
@@ -99,7 +100,7 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides):
     thresholds = {row["key"]: row["threshold"] for row in effective if "threshold" in row}
     severities = {row["key"]: row["level"] for row in effective}
     enabled = [row["key"] for row in effective if row["enabled"]]
-    facts = reporting_facts(con, delivery_facts(con, raw_facts))
+    facts = confirmed_delivery_facts(con, delivery_facts(con, raw_facts))
     tracking, _, _ = tracking_sources(con)
     slas = rules.current_channel_slas(con, raw_facts, sla_overrides)
     sla_sql, sla_values = rules.sla_table(slas)
@@ -120,6 +121,8 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides):
            o.仓库 AS 仓库代码, o.目的国, o.单号归一 AS 快递单号,
            o.支付时间, o.创建时间, o.签出时间, o.{DELIVERED_BJ} AS 签收时间, o.创建日期,
            t.状态 AS 轨迹状态, t.子状态 AS 轨迹子状态, t.最新事件时间, t.停滞天数,
+           o.{DELIVERED_BJ} IS NULL AND t.状态 IS DISTINCT FROM 'Delivered'
+               AND {address_issue_sql("t.子状态", "t.最新描述")} AS 地址异常,
            {scanned} AS 已有有效运输扫描,
            o.{DELIVERED_UTC} AS 承运商签收时间,
            coalesce(target.days, {rules.DEFAULT_SLA_DAYS}) AS 承诺天数,
@@ -164,16 +167,17 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides):
     -- R10 其他异常：异常类但没有明确归类（排除退运/拒收/延误/清关）
     SELECT 履约单号, 'carrier_exception', coalesce(轨迹子状态,''), 停滞天数
     FROM b
-    WHERE 轨迹状态 = 'Exception'
+    WHERE 轨迹状态 = 'Exception' AND NOT 地址异常
       AND coalesce(轨迹子状态,'') NOT IN ('Exception_Returning','Exception_Returned',
             'Exception_Rejected','Exception_Delayed')
 
     UNION ALL
     -- R08 派送异常：投递失败 / 待自提 / 派送前拒收
-    SELECT 履约单号, 'delivery_failure', coalesce(轨迹子状态,''), 停滞天数
+    SELECT 履约单号, 'delivery_failure',
+           CASE WHEN 地址异常 THEN '地址错误' ELSE coalesce(轨迹子状态,'') END, 停滞天数
     FROM b
     WHERE 轨迹状态 IN ('DeliveryFailure','AvailableForPickup')
-       OR 轨迹子状态 = 'Exception_Rejected'
+       OR 轨迹子状态 = 'Exception_Rejected' OR 地址异常
 
     UNION ALL
     -- R07 海关卡关：清关中/需补资料，且停滞 >3 工作日

@@ -29,7 +29,7 @@ def timing_start(basis, with_scans, online_start=ONLINE_START):
 
 
 def workday_minutes(start, end):
-    """Elapsed weekday minutes between two timestamps already in Beijing time."""
+    """Elapsed weekday minutes between timestamps expressed on their reporting clocks."""
     day_us = 86_400_000_000
 
     def within_week(timestamp):

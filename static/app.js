@@ -5,14 +5,14 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp
 const icon = name => `<svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
 const sectionIcon = (name, tone) => `<span class="section-icon tone-${tone}">${icon(name)}</span>`;
 const metricCard = (label, value, detail, name, tone) =>
-  `<div class="kpi metric-card tone-${tone}"><div class="kpi-label"><span class="lbl">${label}</span>${sectionIcon(name,tone)}</div><div class="val">${value}</div><div class="fl">${detail}</div></div>`;
+  `<div class="kpi metric-card tone-${tone}"><div class="kpi-label"><span class="lbl">${label}</span>${sectionIcon(name,tone)}</div><div class="val">${value}</div>${detail ? `<div class="fl">${detail}</div>` : ''}</div>`;
 const fmt = n => (n == null || isNaN(n)) ? '—' : Math.round(n).toLocaleString('zh-CN');
 const fmt1 = n => (n == null || isNaN(n)) ? '—' : (Math.round(n * 10) / 10).toFixed(1);
 const dt = s => s ? String(s).replace('T', ' ').slice(0, 16) : '—';
 const trackTime = (local, utc) => local ||
   (utc && utc !== 'NaT' ? `${String(utc).replace('T', ' ').slice(0, 19)} UTC` : '时间未提供');
 const measure = (value, unit = '') => value == null ? '—' : fmt1(value) + unit;
-const DELIVERY_WINDOWS = [2, 3, 5, 6, 7];
+const DELIVERY_WINDOWS = [2, 3, 4, 5, 6, 7];
 const deliveryRate = (row, days) => row.deliveryRates?.[days];
 const durationText = value => {
   if (value == null || !Number.isFinite(value) || value < 0) return '—';
@@ -57,28 +57,27 @@ const metaPath = '/api/meta';
 const reportTimers = new Map();
 let resizeFrame = 0;
 let toastTimer;
+const themeStyle = getComputedStyle(document.documentElement);
+const themeColor = token => themeStyle.getPropertyValue(token).trim();
 const chartTheme = {
-  ink: '#17283e', paper: '#fffefa', text: '#304257', muted: '#5d6975',
-  grid: '#e1e3dc',
-  series: ['#b8c6b7', '#7c9985', '#4f715a', '#17283e'],
+  ink: '#181818', paper: '#fff', text: '#181818', muted: '#6a6a6a',
+  grid: '#e4e4e4',
+  get accent() { return themeColor('--brand'); },
+  get volume() { return themeColor('--volume'); },
+  get volumeHover() { return themeColor('--volume-hover'); },
+  font: 'Geist, "Microsoft YaHei", "PingFang SC", sans-serif',
 };
 const chartMotion = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const chartTip = { backgroundColor: chartTheme.ink, borderWidth: 0, confine: true,
-  padding: [9, 12], textStyle: { color: chartTheme.paper, fontSize: 12 } };
+  padding: [8, 12], textStyle: { color: chartTheme.paper, fontFamily: chartTheme.font, fontSize: 14 } };
 const compactCount = value => value >= 10000 ? `${Number((value / 10000).toFixed(1))} 万` : fmt(value);
 
 function setTopMeta(createdThrough) {
   const parts = [createdThrough ? `建单截止 ${createdThrough}` : '履约数据'];
-  const imported = lastImportAt ? `最近导入 ${dt(lastImportAt)}` : '';
-  const snapshot = snapshotAt ? new Date(snapshotAt).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false}) : '';
-  const banner = $('#dashboardSource');
-  banner.hidden = !imported && !snapshot;
-  banner.classList.toggle('is-snapshot', Boolean(snapshot));
-  $('#dashboardSourceLabel').textContent = snapshot ? '云端快照' : 'ERP / WMS 履约数据';
-  $('#dashboardSourceTime').textContent = snapshot ? `${snapshot}（北京时间）` : imported;
-  if (VIEW !== 'dash') {
-    if (imported) parts.push(imported);
-    if (snapshot) parts.push(`云端快照 ${snapshot}`);
+  if (lastImportAt) parts.push(`最近导入 ${dt(lastImportAt)}`);
+  if (snapshotAt) {
+    const snapshot = new Date(snapshotAt).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false});
+    parts.push(`云端快照 ${snapshot}（北京时间）`);
   }
   $('#topMeta').textContent = parts.join(' · ');
 }
@@ -138,9 +137,7 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  const version = /^\/api\/channels(?:\?|$)/.test(path) ? 'channel-workday-rates:' :
-    /^\/api\/overview(?:\?|$)/.test(path) ? 'delivery-rates:' :
-      /^\/api\/regional-analysis(?:\?|$)/.test(path) ? 'regional-online-p95:' : '';
+  const version = /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -203,10 +200,10 @@ function fetchReport(path, options = {}, force = false) {
 }
 
 const cacheKeyView = {dash: 'dash', channels: 'channels', us: 'us', health: 'rules', rules: 'rules',
-  trackSync: 'rules', channelGroups: 'rules', trackExceptions: 'channels'};
+  trackSync: 'rules', channelGroups: 'rules', trackExceptions: 'track'};
 function reportStatus(key, text) {
   if (cacheKeyView[key] !== VIEW) return;
-  if (key === 'channels' && channelMode !== 'timing') return;
+  if (key === 'trackExceptions' && trackMode !== 'special-tracking') return;
   if (VIEW === 'rules') {
     const pane = {health:'data', trackSync:'sync', channelGroups:'channel-groups'}[key];
     if ((pane && $('#rules-' + pane).hidden) || (key === 'rules' && $('#rules-sla').hidden && $('#rules-business').hidden)) return;
@@ -263,7 +260,7 @@ function applyMeta(data) {
   setTopMeta(META.range.end);
   const alerts = Object.values(alertFiltersByMode);
   const regions = Object.values(regionFiltersByMarket);
-  for (const filters of [DF, TF, CF, ...alerts, ...regions]) {
+  for (const filters of [DF, TF, CF, skuFilters, ...alerts, ...regions]) {
     if (!filters) continue;
     for (const [key, options] of Object.entries(META.filterOptions)) {
       if (!filters[key]?.setOptions || ['month','week'].includes(key)) continue;
@@ -276,6 +273,7 @@ function applyMeta(data) {
     if (filters.date_basis) updateDateOptions(filters, filters.date_basis.value);
   }
   slaGroupFilter?.setOptions(META.filterOptions.channel_group || [], META.range.orders);
+  if (VIEW === 'dash' && renderedDash) renderPlatformDistribution(renderedDash, overviewTimingFilters);
   return data;
 }
 
@@ -358,10 +356,11 @@ async function refreshDataRevision() {
     revisionCheckedAt = performance.now();
     if (changed && !document.querySelector('dialog[open]')) {
       if (usesFilterMeta()) revalidateMeta().catch(() => {});
-      const refresh = {dash: loadDash, channels: channelMode === 'timing' ? loadChannels : loadTrackExceptions,
-        us: loadUs, rules: loadRules}[VIEW];
+      const refresh = {dash: loadDash, channels: loadChannels,
+        track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
+        us: loadUs, sku: loadSku, rules: loadRules}[VIEW];
       if (refresh) run(refresh);
-      if (VIEW === 'dash' || VIEW === 'track') run(loadActivity);
+      run(loadActivity);
       if (VIEW === 'us') loadVisibleRegionSegments();
     }
   } catch {
@@ -422,20 +421,19 @@ async function downloadReport(button, kind, params = '') {
   }
 }
 
-const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', rules: '数据与规则' };
+const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: 'SKU 分析', rules: '数据与规则' };
 let VIEW = 'dash';
 let trackMode = 'tracking';
-let channelMode = 'timing';
 
 function routeView(route) {
-  if (['alerts', 'archive', 'detailed'].includes(route)) return 'track';
-  if (route === 'channel-exceptions') return 'channels';
+  if (['alerts', 'archive', 'detailed', 'special-tracking', 'channel-exceptions'].includes(route)) return 'track';
   if (['regions', 'regions-other'].includes(route)) return 'us';
+  if (['channels-lastmile','channels-group'].includes(route)) return 'channels';
   return Object.hasOwn(VIEW_META, route) ? route : 'dash';
 }
 
 function usesFilterMeta() {
-  return ['dash','track','us'].includes(VIEW) || (VIEW === 'channels' && channelMode === 'timing') ||
+  return ['dash','track','us','channels','sku'].includes(VIEW) ||
     (VIEW === 'rules' && !$('#rules-sla').hidden);
 }
 
@@ -454,22 +452,26 @@ function displayView(v) {
 }
 
 function showView(v) {
-  if (ME.preview && ['rules', 'us'].includes(v)) v = 'dash';
+  if (ME.preview && ['rules', 'us', 'sku'].includes(v)) v = 'dash';
   displayView(v);
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
-    v === 'channels' && channelMode === 'exceptions' ? 'channel-exceptions' :
+      v === 'channels' ? 'channels-' + channelDimension :
       v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') : v;
   history.replaceState(null, '', '#' + route);
   window.scrollTo({ top: 0 });
+  refreshThemedCharts();
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
-  run({ dash: loadDash, track: trackMode === 'tracking' ? loadTrack : loadAlerts,
-    channels: channelMode === 'exceptions' ? loadTrackExceptions : loadChannels, us: loadUs, rules: loadRules }[v]);
-  if (!ME.preview && (v === 'dash' || v === 'track')) run(loadActivity);
+  const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
+  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, rules: loadRules}[v]);
+  if (!ME.preview) run(loadActivity);
 }
 
 function initChart(id) {
-  if (!charts[id]) charts[id] = echarts.init(document.getElementById(id), null, { renderer: 'canvas' });
+  if (!charts[id]) {
+    if (!Object.keys(charts).length) echarts.registerTheme('workspace', {textStyle:{fontFamily:chartTheme.font}});
+    charts[id] = echarts.init(document.getElementById(id), 'workspace', { renderer: 'canvas' });
+  }
   return charts[id];
 }
 
@@ -510,6 +512,31 @@ function positionFilterPopover(root, panel) {
   if (overflow > 0) panel.style.left = `-${overflow}px`;
 }
 
+const normalizeLookup = value => value.normalize('NFKC').trim().toLowerCase();
+const normalizeCountryName = value => normalizeLookup(value).normalize('NFD').replace(/[\p{M}\p{P}\p{Z}\s]/gu, '');
+let countryCodes;
+
+function countryCode(value, label = '') {
+  if (!countryCodes) {
+    countryCodes = new Map();
+    const names = ['en', 'zh-Hans'].map(locale => new Intl.DisplayNames(locale, {type:'region', fallback:'none'}));
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const a of letters) for (const b of letters) {
+      const code = a + b;
+      if (code === 'ZZ' || new Intl.Locale(`und-${code}`).region !== code) continue;
+      for (const name of names.map(locale => locale.of(code)).filter(Boolean)) {
+        countryCodes.set(normalizeCountryName(name), code);
+        countryCodes.set(code.toLowerCase(), code);
+      }
+    }
+    for (const [name, code] of [
+      ['Congo', 'CG'], ['Congo, The Democratic Republic Of The', 'CD'],
+      ['Czech Republic', 'CZ'], ['China,Hong Kong', 'HK'], ['UK', 'GB'],
+    ]) countryCodes.set(normalizeCountryName(name), code);
+  }
+  return countryCodes.get(normalizeCountryName(value)) || countryCodes.get(normalizeCountryName(label)) || '';
+}
+
 function multiFilter(def, onChange) {
   const root = el('details', 'multi-filter tone-' + filterVisual(def.key)[1]);
   root.dataset.filter = def.key;
@@ -521,8 +548,8 @@ function multiFilter(def, onChange) {
   const panel = el('div', 'multi-popover');
   const search = el('input');
   search.type = 'search';
-  search.placeholder = `搜索${def.label}…`;
-  search.setAttribute('aria-label', search.placeholder);
+  search.placeholder = def.key === 'cn' ? '搜索国家或代码，如 US' : `搜索${def.label}…`;
+  search.setAttribute('aria-label', `搜索${def.label}`);
   const all = el('input');
   all.type = 'checkbox';
   const allLabel = el('label', 'multi-row multi-all', '<span>全部</span>');
@@ -530,7 +557,9 @@ function multiFilter(def, onChange) {
   const total = el('small', '', fmt(def.total ?? META.range.orders));
   allLabel.append(total);
   const list = el('div', 'multi-options');
-  panel.append(search, allLabel, list);
+  const choices = el('div', 'multi-choices');
+  choices.append(allLabel, list);
+  panel.append(searchField(search), choices);
   root.append(trigger, panel);
   const selected = new Set();
   let optionsSource = def.options;
@@ -542,10 +571,12 @@ function multiFilter(def, onChange) {
   }
 
   function renderOptions() {
-    const query = search.value.trim().toLocaleLowerCase();
-    list.replaceChildren(...def.options.filter(option =>
-      `${option.t} ${option.v}`.toLocaleLowerCase().includes(query)
-    ).map(option => {
+    const query = normalizeLookup(search.value);
+    const byCountry = def.key === 'cn';
+    const queryCode = byCountry && /^[a-z]{2}$/.test(query) ? countryCode(query) : '';
+    const matches = def.options.map(option => ({option, code: byCountry ? countryCode(option.v, option.t) : ''}))
+      .filter(({option, code}) => queryCode ? code === queryCode : normalizeLookup(`${option.t} ${option.v}`).includes(query));
+    list.replaceChildren(...matches.map(({option, code}) => {
       const row = el('label', 'multi-row');
       const box = el('input');
       box.type = 'checkbox';
@@ -558,6 +589,7 @@ function multiFilter(def, onChange) {
       };
       const text = el('span');
       text.textContent = option.t;
+      if (code) text.append(el('span', 'country-option-code', code));
       row.append(box, text, el('small', '', fmt(option.n)));
       return row;
     }));
@@ -612,19 +644,231 @@ function multiFilter(def, onChange) {
   };
 }
 
+function searchField(input) {
+  const field = el('span', 'search-field', icon('search'));
+  field.append(input);
+  return field;
+}
+
+function setupChannelSearch(root, label, onChange) {
+  const trigger = el('button', 'btn ghost channel-search-trigger');
+  const caption = el('span');
+  const panel = el('div', 'channel-search-popover');
+  const input = el('input');
+  const list = el('div', 'channel-search-list');
+  let options = [], matches = [], value = '', active = -1;
+
+  root.classList.add('channel-search');
+  trigger.id = root.id + 'Trigger';
+  trigger.type = 'button';
+  trigger.append(caption, el('span', 'select-chevron'));
+  trigger.lastElementChild.setAttribute('aria-hidden', 'true');
+  panel.id = root.id + 'Popover';
+  panel.setAttribute('popover', 'auto');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', label);
+  trigger.setAttribute('popovertarget', panel.id);
+  trigger.setAttribute('aria-controls', panel.id);
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  trigger.setAttribute('aria-expanded', 'false');
+  input.type = 'search';
+  input.placeholder = '搜索渠道…';
+  input.setAttribute('aria-label', `搜索${label}`);
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  list.id = root.id + 'Options';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', label);
+  input.setAttribute('aria-controls', list.id);
+  const empty = el('p', 'empty', '没有匹配的渠道');
+  empty.setAttribute('role', 'status');
+  panel.append(searchField(input), list, empty);
+  root.append(trigger, panel);
+
+  function updateCaption() {
+    const selected = options.find(option => option.value === value);
+    caption.textContent = selected?.label || '选择渠道';
+    trigger.title = caption.textContent;
+    trigger.setAttribute('aria-label', `${label}：${caption.textContent}`);
+    trigger.disabled = !options.length;
+  }
+
+  function highlight(index, scroll = false) {
+    list.children[active]?.removeAttribute('data-active');
+    active = index;
+    const option = list.children[active];
+    if (option) {
+      option.setAttribute('data-active', '');
+      input.setAttribute('aria-activedescendant', option.id);
+      if (scroll) option.scrollIntoView({block:'nearest'});
+    } else input.removeAttribute('aria-activedescendant');
+  }
+
+  function renderOptions() {
+    const query = normalizeLookup(input.value);
+    matches = options.filter(option => normalizeLookup(option.label).includes(query));
+    list.replaceChildren(...matches.map((option, index) => {
+      const item = el('div', 'channel-search-option');
+      item.id = `${list.id}-${index}`;
+      item.dataset.index = index;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(value === option.value));
+      item.textContent = option.label;
+      return item;
+    }));
+    list.hidden = !matches.length;
+    empty.hidden = Boolean(matches.length);
+    highlight(matches.length ? Math.max(0, matches.findIndex(option => option.value === value)) : -1);
+    list.scrollTop = 0;
+    positionControlPopover(panel, trigger, 'end');
+  }
+
+  function commit(index) {
+    const option = matches[index];
+    if (!option) return;
+    panel.hidePopover();
+    trigger.focus({preventScroll:true});
+    if (option.value === value) return;
+    value = option.value;
+    updateCaption();
+    onChange(value);
+  }
+
+  panel.addEventListener('beforetoggle', event => {
+    const open = event.newState === 'open';
+    trigger.setAttribute('aria-expanded', String(open));
+    input.setAttribute('aria-expanded', String(open));
+    if (open) {
+      input.value = '';
+      renderOptions();
+    }
+  });
+  panel.addEventListener('toggle', () => {
+    if (!panel.matches(':popover-open')) return;
+    positionControlPopover(panel, trigger, 'end');
+    input.focus({preventScroll:true});
+    highlight(active, true);
+  });
+  panel.addEventListener('focusout', event => {
+    if (event.relatedTarget && !root.contains(event.relatedTarget)) panel.hidePopover();
+  });
+  input.oninput = renderOptions;
+  input.onkeydown = event => {
+    if (event.isComposing) return;
+    const {key} = event;
+    if (key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      panel.hidePopover();
+      trigger.focus({preventScroll:true});
+    } else if (['ArrowDown','ArrowUp'].includes(key) && matches.length) {
+      event.preventDefault();
+      const direction = key === 'ArrowDown' ? 1 : -1;
+      highlight((active + direction + matches.length) % matches.length, true);
+    } else if (key === 'Enter' && active >= 0) {
+      event.preventDefault();
+      commit(active);
+    }
+  };
+  list.onclick = event => {
+    const item = event.target.closest('[data-index]');
+    if (item) commit(Number(item.dataset.index));
+  };
+  for (const event of ['scroll', 'resize']) {
+    window.addEventListener(event, e => {
+      if (!(e.target instanceof Node) || !panel.contains(e.target)) {
+        positionControlPopover(panel, trigger, 'end');
+      }
+    }, true);
+  }
+  updateCaption();
+  return {
+    get value() { return value; },
+    setOptions(items, selected = value) {
+      options = items;
+      this.value = selected;
+      if (panel.matches(':popover-open')) {
+        if (!items.length) panel.hidePopover();
+        else renderOptions();
+      }
+    },
+    set value(selected) {
+      value = options.some(option => option.value === selected) ? selected : options[0]?.value ?? '';
+      updateCaption();
+    },
+  };
+}
+
+let channelTrendPicker, mapChannelPicker;
+const filterCalendar = createDateCalendar();
+
+function keepFocusInside(event, container) {
+  if (event.key !== 'Tab') return;
+  const focusable = [...container.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+    .filter(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length);
+  const first = focusable[0], last = focusable.at(-1);
+  if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
+
+function positionControlPopover(panel, trigger, align = 'start') {
+  if (!panel.matches(':popover-open')) return;
+  const anchor = trigger.getBoundingClientRect();
+  if (!anchor.width || anchor.bottom < 0 || anchor.top > innerHeight) {
+    panel.hidePopover();
+    return;
+  }
+  const {offsetWidth:width, offsetHeight:height} = panel;
+  const left = align === 'end' ? anchor.right - width : anchor.left;
+  const below = anchor.bottom + 8;
+  panel.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`;
+  panel.style.top = `${below + height <= innerHeight - 8 ? below : Math.max(8, anchor.top - height - 8)}px`;
+}
+
+function setSwitchChoice(button, selected) {
+  button.setAttribute('aria-checked', String(selected));
+  button.tabIndex = selected ? 0 : -1;
+}
+
+function setupSegmentedSwitches() {
+  document.querySelectorAll('.segmented-switch').forEach(group => {
+    group.addEventListener('keydown', event => {
+      const buttons = [...group.querySelectorAll('button[role="radio"]:not(:disabled):not([hidden])')];
+      const index = buttons.indexOf(event.target);
+      if (index < 0) return;
+      const movement = {ArrowLeft:-1, ArrowUp:-1, ArrowRight:1, ArrowDown:1}[event.key];
+      let next;
+      if (movement) next = buttons[(index + movement + buttons.length) % buttons.length];
+      else if (event.key === 'Home') next = buttons[0];
+      else if (event.key === 'End') next = buttons.at(-1);
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+      next.click();
+    });
+  });
+}
+
 function makeTimeRange(onChange) {
   const root = el('div', 'filter-time-range tone-blue');
   root.setAttribute('role', 'group');
   root.setAttribute('aria-label', '时间范围（北京时间）');
   const fields = {};
+  const days = {start:'', end:''};
   const inputs = [];
   const error = el('span', 'filter-time-error');
   error.setAttribute('role', 'status');
   error.hidden = true;
   for (const [key, label, defaultTime] of [['start', '开始', '00:00'], ['end', '结束', '23:59']]) {
-    const date = el('input');
-    date.type = 'date';
-    date.setAttribute('aria-label', `${label}日期（北京时间）`);
+    const date = el('button', 'calendar-trigger', `<span></span>${icon('calendar')}`);
+    date.type = 'button';
+    date.setAttribute('aria-haspopup', 'dialog');
+    date.setAttribute('aria-expanded', 'false');
+    date.setAttribute('aria-controls', 'filterCalendar');
+    date.setAttribute('popovertarget', 'filterCalendar');
     const time = el('input');
     time.type = 'time';
     time.step = '60';
@@ -632,33 +876,47 @@ function makeTimeRange(onChange) {
     time.setAttribute('aria-label', `${label}时分（北京时间）`);
     time.title = `未填写时默认 ${defaultTime}`;
     const updateTime = () => {
-      time.disabled = !date.value;
-      time.value = date.value ? time.value || defaultTime : '';
-      field.classList.toggle('has-date', Boolean(date.value));
+      const day = days[key];
+      time.disabled = !day;
+      time.value = day ? time.value || defaultTime : '';
+      field.classList.toggle('has-date', Boolean(day));
+      date.firstElementChild.textContent = day || '选择日期';
+      date.setAttribute('aria-label', `${label}日期（北京时间）${day ? '，' + day : ''}`);
     };
     const changed = () => { updateTime(); onChange(1); };
-    date.onchange = changed;
+    date.onclick = event => {
+      event.preventDefault();
+      filterCalendar.open({
+        trigger:date, value:days[key], other:days[key === 'start' ? 'end' : 'start'],
+        range:() => [days.start, days.end],
+        commit:day => { days[key] = day; changed(); },
+      });
+    };
     time.onchange = changed;
     const field = el('div', 'date-filter');
-    const dayLabel = el('label', 'date-filter-label');
+    const dayLabel = el('div', 'date-filter-label');
     dayLabel.append(el('span', '', label), date);
     field.append(dayLabel, time);
     root.appendChild(field);
-    inputs.push(date, time);
+    inputs.push(time);
+    updateTime();
     fields[key] = {
       get value() {
-        if (!date.value || !time.value || time.value === defaultTime) return date.value;
-        return `${date.value}T${time.value}`;
+        if (!days[key] || !time.value || time.value === defaultTime) return days[key];
+        return `${days[key]}T${time.value}`;
       },
       set value(value) {
         const parts = (value || '').split(/[T ]/);
-        date.value = parts[0];
+        days[key] = isCalendarDate(parts[0]) ? parts[0] : '';
         time.value = parts[1] || '';
         updateTime();
       },
     };
   }
-  root.append(el('span', 'filter-timezone', icon('clock') + '<span>北京时间</span>'), error);
+  const timezone = el('span', 'filter-timezone', icon('clock'));
+  timezone.title = '北京时间（UTC+8）';
+  timezone.setAttribute('aria-hidden', 'true'); // The time range and inputs already name the timezone.
+  root.append(timezone, error);
   return {root, fields, validate() {
     const {start, end} = fields;
     const invalidInput = inputs.some(input => !input.validity.valid);
@@ -684,7 +942,7 @@ function makeFilters(host, defs, onChange) {
   };
   defs.forEach(d => {
     if (d.type === 'text') {
-      const i = el('input'); i.placeholder = d.label; i.dataset.key = d.key; i.style.width = (d.w || 210) + 'px';
+      const i = el('input'); i.type = 'search'; i.placeholder = d.placeholder || d.label; i.dataset.key = d.key; i.style.width = (d.w || 210) + 'px';
       i.setAttribute('aria-label', d.label);
       let timer;
       cancelSearches.push(() => clearTimeout(timer));
@@ -700,19 +958,16 @@ function makeFilters(host, defs, onChange) {
           submit();
         }
       };
+      const field = searchField(i);
       if (d.submit) {
         const group = el('div', 'filter-search');
-        const button = el('button', 'btn ghost sm', '搜索');
+        const button = el('button', 'btn sm', '搜索');
         button.type = 'button';
         button.onclick = submit;
-        const searchField = el('span','filter-search-field tone-' + filterVisual(d.key)[1]);
-        searchField.append(filterGlyph(d.key),i);
-        group.append(searchField, button);
+        group.append(field, button);
         host.appendChild(group);
       } else {
-        const searchField = el('span','filter-search-field tone-' + filterVisual(d.key)[1]);
-        searchField.append(filterGlyph(d.key),i);
-        host.appendChild(searchField);
+        host.appendChild(field);
       }
       refs[d.key] = i;
     } else if (d.type === 'time-range') {
@@ -736,6 +991,7 @@ function makeFilters(host, defs, onChange) {
       if (d.defaultValue != null) {
         s.value = d.defaultValue;
         defaults.set(d.key, d.defaultValue);
+        s.selectedOptions[0]?.setAttribute('data-filter-default', '');
       }
       const control = el('span','filter-select tone-' + filterVisual(d.key)[1]);
       control.dataset.filterKey = d.key;
@@ -755,7 +1011,7 @@ function makeFilters(host, defs, onChange) {
   host.appendChild(btn);
   const sp = el('span', 'grow'); sp.style.flex = '1';
   host.appendChild(sp);
-  const info = el('span', '', ''); info.style.cssText = 'font-size:11.5px;color:#8b98ab';
+  const info = el('span', 'tip', '');
   host.appendChild(info);
   refs._info = info;
   Object.defineProperties(refs, {
@@ -799,6 +1055,7 @@ function pager(host, total, page, size, go, {sizes, changeSize} = {}) {
     select.onchange = () => changeSize(Number(select.value));
     perPage.append(select);
     host.append(perPage);
+    host.append(mk('首页', 1, page <= 1));
   }
   host.appendChild(mk('‹ 上一页', page - 1, page <= 1));
   host.appendChild(mk('下一页 ›', page + 1, page >= pages));
@@ -828,6 +1085,9 @@ function pager(host, total, page, size, go, {sizes, changeSize} = {}) {
 /* ================= 数据总览 ================= */
 let DF = null;
 let renderedDash = null;
+let overviewTimingBasis = 'shipped';
+let overviewTimingFilters;
+let overviewMonthly;
 let paintedOverview = null;
 const DEFAULT_DATE_BASIS = 'shipped';
 const dateBasisLabel = {paid: '支付时间', created: '创建时间', shipped: '出库时间'};
@@ -995,6 +1255,9 @@ async function loadDash() {
     const host = $('#dashFilters');
     DF = makeFilters(host, commonDateFilters(), () => scheduleReport('dash',loadDash));
     attachFilterPresets('overview', '数据总览', host, DF, {onApply:() => scheduleReport('dash',loadDash)});
+    const timing = $('#dashTimingBasis');
+    host.insertBefore(timing, host.querySelector('.grow'));
+    timing.hidden = false;
   }
   const f = readF(DF);
   updateDateOptions(DF, f.date_basis);
@@ -1011,31 +1274,65 @@ function loadOverview(f) {
 
 function syncOverviewFilterNote(d) {
   if (!DF) return;
-  DF._info.hidden = !d.snapshotFiltersSkipped;
-  DF._info.textContent = d.snapshotFiltersSkipped ? '实时筛选暂不可用，图表显示全量快照' : '';
+  DF._info.hidden = !d.snapshotFiltersSkipped && !d.snapshotTimingOutdated;
+  DF._info.textContent = d.snapshotTimingOutdated ? '当前为离线快照，新口径时效待同步' :
+    d.snapshotFiltersSkipped ? '实时筛选暂不可用，图表显示全量快照' : '';
+}
+
+async function loadOverviewTiming() {
+  if (!renderedDash || VIEW !== 'dash') return;
+  const report = renderedDash;
+  const basis = overviewTimingBasis;
+  const [average, rate] = [...$('#dashKpi').querySelectorAll('.val')].slice(-2);
+  const errorText = $('#dashTimingError');
+  const current = () => VIEW === 'dash' && renderedDash === report && overviewTimingBasis === basis;
+  const render = data => {
+    if (!current()) return;
+    average.innerHTML = data.transitDays == null ? '—' : `${fmt1(data.transitDays)} <small>天</small>`;
+    rate.textContent = measure(deliveryRate(report.kpi, 6), '%');
+    rate.title = '按签出日期起算';
+    overviewMonthly = data.monthly || report.monthly.map(row => ({...row, d: null}));
+    drawCountryTiming(data.countryTiming || report.countryTiming?.map(row =>
+      ({...row, days: null, p90: null, p95: null, samples: null})), overviewTimingFilters);
+    void loadOverviewCharts();
+  };
+  errorText.hidden = true;
+  pendingRequests.delete('overviewTiming');
+  if (basis === 'shipped') return render({...report.kpi, monthly: report.monthly, countryTiming: report.countryTiming});
+  try {
+    if (report.snapshotFiltersSkipped) throw new Error();
+    const path = reportPath('/api/overview/timing?' + qs({...overviewTimingFilters, basis}));
+    const saved = reportRecord(path);
+    render(saved?.data || {});
+    await presentReport('overviewTiming', path, render);
+  } catch {
+    if (!current()) return;
+    render({});
+    errorText.textContent = '当前筛选的时效暂时无法加载。';
+    errorText.hidden = false;
+  }
 }
 
 function renderDash(d, f) {
   if (VIEW !== 'dash') return;
   syncOverviewFilterNote(d);
   if (renderedDash === d) {
-    void loadOverviewCharts(d);
+    void loadOverviewTiming();
     return;
   }
   renderedDash = d;
+  overviewTimingFilters = f;
   const dateBasis = d.dateBasis || (d.snapshotAt ? 'created' : f.date_basis);
-  $('#monthlyScope').textContent = `按${dateBasisLabel[dateBasis].replace('时间', '')}月份统计 · 出库 → 妥投`;
   setTopMeta(d.asof);
 
   const k = d.kpi;
   const defs = [
-    ['履约单数', fmt(k.orders), '筛选范围', 'box', 'blue'],
-    ['总件数', fmt(k.items), `单均 ${k.orders ? fmt1(k.items / k.orders) : '—'} 件`, 'layers', 'blue'],
-    ['妥投覆盖率', measure(k.signRate, '%'), `含 WMS 补算 ${fmt(k.fallbackSigned)} 单`, 'check', 'green'],
-    ['仓内处理', k.inboundHours == null ? '—' : `${fmt1(k.inboundHours)} <small>小时</small>`, '履约单创建 → 出库', 'warehouse', 'violet'],
-    ['物流运输', k.transitDays == null ? '—' : `${fmt1(k.transitDays)} <small>天</small>`, `出库 → 妥投 · ${fmt(k.transitSamples)} 单`, 'truck', 'cyan'],
-    ['6 天内妥投率', measure(deliveryRate(k, 6), '%'),
-      k.deliveryRates ? `出库起算 · 2 天内 ${measure(deliveryRate(k, 2), '%')}` : '妥投率待同步', 'clock', 'green'],
+    ['履约单数', fmt(k.orders), '', 'box', 'blue'],
+    ['总件数', fmt(k.items), '', 'layers', 'blue'],
+    ['妥投覆盖率', measure(k.signRate, '%'), '', 'check', 'green'],
+    ['仓内处理', k.inboundHours == null ? '—' : `${fmt1(k.inboundHours)} <small>小时</small>`, '', 'warehouse', 'violet'],
+    ['平均时效', '—', '', 'truck', 'cyan'],
+    ['6 天内妥投率', '—', '', 'clock', 'green'],
   ];
   $('#dashKpi').innerHTML = defs.map(row => metricCard(...row)).join('');
 
@@ -1044,13 +1341,13 @@ function renderDash(d, f) {
   if (trend.globalBasis !== dateBasis) {
     trend.globalBasis = trend.basis = dateBasis;
     document.querySelectorAll('#dailyBasis button').forEach(button =>
-      button.setAttribute('aria-pressed', String(button.dataset.dateBasis === dateBasis)));
+      setSwitchChoice(button, button.dataset.dateBasis === dateBasis));
   }
   trend.created = d.daily;
   trend.shipped = d.dailyShipped;
   trend.paid = d.dailyPaid;
   trend.filters = f;
-  void loadOverviewCharts(d);
+  void loadOverviewTiming();
 
   drawRank('cCarrier', d.byCarrier, 10, k.orders,
     ME.preview ? null : value => openTracking({ ...f, cr: value }));
@@ -1058,6 +1355,7 @@ function renderDash(d, f) {
     ME.preview ? null : value => openTracking({ ...f, lastmile: value }));
   drawRank('cTrackingStatus', d.byTrackingStatus, 10, k.orders,
     ME.preview ? null : value => filterByTrackStatus(value, f));
+  renderPlatformDistribution(d, f);
   drawRank('cWarehouse', d.byWarehouse, 10, k.orders,
     ME.preview ? null : value => openTracking({ ...f, wh: value }));
   drawRank('cCountry', d.byCountry, 15, k.orders);
@@ -1068,44 +1366,103 @@ function renderDash(d, f) {
   drawDispatchStatus(d.byStatus);
 }
 
-async function loadOverviewCharts(d) {
-  if (paintedOverview === d) return;
+function renderPlatformDistribution(report, filters) {
+  const rows = (report.byPlatform || []).map(row => ({...row,
+    k: row.k ? platformName(row.k) : '未填写平台', filter: row.k || false}));
+  drawRank('cPlatform', rows, Infinity, report.kpi.orders, ME.preview ? null : value => openTracking({...filters, pf: value}));
+}
+
+function drawCountryTiming(rows, filters) {
+  const host = $('#countryTiming');
+  const sort = $('#countryTimingSort');
+  sort.hidden = !rows?.length;
+  if (!rows?.length) {
+    host.innerHTML = `<p class="rank-empty tip">${rows ? '当前筛选无目的国家数据' : '当前快照暂无各国时效数据'}</p>`;
+    return;
+  }
+  const metric = sort.value;
+  const data = metric === 'orders' ? rows :
+    [...rows].sort((left, right) => (right[metric] ?? -1) - (left[metric] ?? -1));
+  const max = Math.max(1, ...rows.map(row => row.days || 0));
+  const days = value => value == null ? '—' : `${value.toFixed(2)} 天`;
+  host.innerHTML = `<div class="tblwrap country-timing-table"><table class="tbl">
+    <thead><tr><th scope="col">目的国家</th><th scope="col">平均时效</th><th scope="col" title="约 90% 的有效样本在此时长内妥投">P90 时效</th><th scope="col" title="约 95% 的有效样本在此时长内妥投">P95 时效</th><th scope="col">有效时效样本</th><th scope="col">履约单量</th></tr></thead>
+    <tbody>${data.map((row, index) => {
+      const name = esc(row.name || row.code);
+      return `<tr><td>${ME.preview ? `<b>${name}</b>` :
+        `<button type="button" class="order-link" data-country-timing="${index}">${name}</button>`}</td>
+        <td><span class="timing-value"><span class="rank-track" aria-hidden="true">
+          <span style="width:${(row.days || 0) * 100 / max}%"></span></span>
+          <strong>${days(row.days)}</strong></span></td>
+        <td><strong>${days(row.p90)}</strong></td><td><strong>${days(row.p95)}</strong></td>
+        <td>${fmt(row.samples)}</td><td>${fmt(row.orders)}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+  host.onclick = event => {
+    const button = event.target.closest('[data-country-timing]');
+    if (button) openCountryRegion(data[Number(button.dataset.countryTiming)].code, filters);
+  };
+  sort.onchange = () => drawCountryTiming(rows, filters);
+}
+
+async function loadOverviewCharts() {
+  const monthly = overviewMonthly;
+  if (!monthly || paintedOverview === monthly) return;
   const status = $('#overviewChartStatus');
   try {
     await loadChartLibrary();
   } catch {
-    if (VIEW !== 'dash' || renderedDash !== d) return;
+    if (VIEW !== 'dash' || overviewMonthly !== monthly) return;
     const retry = el('button', 'btn ghost sm', '重试图表');
     retry.type = 'button';
-    retry.onclick = () => loadOverviewCharts(d);
+    retry.onclick = () => loadOverviewCharts();
     status.replaceChildren('趋势图暂时无法加载。 ', retry);
     status.hidden = false;
     return;
   }
-  if (VIEW !== 'dash' || renderedDash !== d || paintedOverview === d) return;
+  if (VIEW !== 'dash' || overviewMonthly !== monthly || paintedOverview === monthly) return;
   status.hidden = true;
-  initChart('cMonthly').setOption({
+  $('#cMonthly').style.minWidth = `${monthly.length * 65 + 100}px`;
+  const chart = initChart('cMonthly');
+  chart.resize();
+  const lineLabelDistance = 22;
+  chart.setOption({
     animation: chartMotion, animationDuration: 230, animationDurationUpdate: 140, animationEasing: 'quarticOut',
-    grid: { left: 6, right: 10, top: 32, bottom: 5, containLabel: true },
+    grid: { left: 6, right: 10, top: 52, bottom: 6, containLabel: true },
     tooltip: { ...chartTip, trigger: 'axis', valueFormatter: fmt },
     legend: { right: 4, top: 0, itemWidth: 14, itemHeight: 8, textStyle: { fontSize: 11, color: chartTheme.text } },
-    xAxis: { type: 'category', data: d.monthly.map(r => r.m), axisTick: { show: false },
+    xAxis: { type: 'category', data: monthly.map(r => r.m), axisTick: { show: false },
       axisLine: { lineStyle: { color: chartTheme.grid } }, axisLabel: { color: chartTheme.muted, hideOverlap: true } },
     yAxis: [{ type: 'value', splitLine: { lineStyle: { color: chartTheme.grid } },
       axisLabel: { color: chartTheme.muted, formatter: compactCount } },
     { type: 'value', min: 0, splitLine: { show: false },
       axisLabel: { color: chartTheme.muted, formatter: '{value} 天' } }],
     series: [
-      { name: '单量', type: 'bar', barMaxWidth: 34, data: d.monthly.map(r => r.n),
-        itemStyle: { color: chartTheme.series[0], borderRadius: [3, 3, 0, 0] },
+      { name: '单量', type: 'bar', barMaxWidth: 48, data: monthly.map(r => r.n),
+        itemStyle: { color: chartTheme.volume, borderRadius: [3, 3, 0, 0] },
+        label: { show: true, position: 'inside', color: chartTheme.ink, fontSize: 11, fontWeight: 600,
+          formatter: point => fmt(point.value) },
+        labelLayout: ({ dataIndex, rect, labelRect }) => {
+          const padding = labelRect.height / 2 + 5;
+          const days = monthly[dataIndex].d;
+          const lineY = days == null ? NaN : chart.convertToPixel({ yAxisIndex: 1 }, days);
+          let y = rect.height >= padding * 2 ? rect.y + Math.max(padding, rect.height * 0.42) : rect.y - padding;
+          if (Number.isFinite(lineY) && y > lineY - lineLabelDistance - padding - 12 && y < lineY + padding) {
+            y = lineY + padding <= rect.y + rect.height - padding
+              ? lineY + padding : lineY - lineLabelDistance - padding - 12;
+          }
+          return { x: rect.x + rect.width / 2, y, align: 'center', verticalAlign: 'middle', hideOverlap: true };
+        },
         tooltip: { valueFormatter: value => `${fmt(value)} 单` } },
-      { name: '平均物流天数', type: 'line', yAxisIndex: 1, symbolSize: 6, data: d.monthly.map(r => r.d),
+      { name: '平均时效', type: 'line', smooth: 0.35, yAxisIndex: 1, symbolSize: 6, data: monthly.map(r => r.d),
         itemStyle: { color: chartTheme.ink }, lineStyle: { width: 1.5 },
+        label: { show: true, position: 'top', distance: lineLabelDistance, fontSize: 11, color: chartTheme.ink,
+          formatter: point => measure(point.value, ' 天') },
+        labelLayout: { hideOverlap: true },
         tooltip: { valueFormatter: value => measure(value, ' 天') } },
     ],
   });
   drawDailyVolume();
-  paintedOverview = d;
+  paintedOverview = monthly;
 }
 
 function drawOverviewMixes(data) {
@@ -1127,14 +1484,13 @@ function drawOverviewMixes(data) {
       [
         ['同仓拆单', orders.same, 'teal'], ['异仓拆单', orders.cross, 'primary'],
         ...(orders.unknown ? [['仓库待确认', orders.unknown, 'unknown']] : []),
-      ], orders.split, { note: '构成占比以拆单订单为分母' +
-        (orders.missingFulfillments ? ` · ${fmt(orders.missingFulfillments)} 个履约单缺订单号` : '') });
+      ], orders.split);
   } else {
     $('#orderSplitMix').textContent = '等待快照同步';
   }
 }
 
-function drawMix(id, numerator, denominator, summary, rows, groupTotal, {donut = false, note = ''} = {}) {
+function drawMix(id, numerator, denominator, summary, rows, groupTotal, {donut = false} = {}) {
   const percentage = (n, total) => measure(total ? 100 * n / total : null, '%');
   const segments = rows.filter(([, n]) => n > 0);
   const rate = percentage(numerator, denominator);
@@ -1143,15 +1499,18 @@ function drawMix(id, numerator, denominator, summary, rows, groupTotal, {donut =
       <span class="mix-percentage">${percentage(n, groupTotal)}</span></li>`).join('')}</ul>`;
   if (donut) {
     let start = 0;
-    const stops = groupTotal ? segments.map(([, n, tone]) => {
-      const end = start + 100 * n / groupTotal;
-      const stop = `var(--mix-${tone}) ${start}% ${end}%`;
-      start = end;
-      return stop;
-    }) : [];
-    const fill = stops.length ? `conic-gradient(${stops.join(', ')})` : 'var(--line)';
+    const arcs = groupTotal ? segments.map(([, n, tone]) => {
+      const length = 100 * n / groupTotal;
+      const offset = -start;
+      start += length;
+      return `<circle class="mix-ring-${tone}" cx="50" cy="50" r="44" pathLength="100"
+        stroke-dasharray="${length} 100" stroke-dashoffset="${offset}"/>`;
+    }).join('') : '';
     $(`#${id}`).innerHTML = `<div class="mix-donut-layout">
-      <div class="mix-donut" style="--mix-fill:${fill}" role="img" aria-label="海外仓发货占比 ${rate}"><strong>${rate}</strong></div>
+      <div class="mix-donut" role="img" aria-label="海外仓发货占比 ${rate}">
+        <svg class="mix-ring" viewBox="0 0 100 100" fill="none" stroke-width="8" aria-hidden="true">
+          <g transform="rotate(-90 50 50)"><circle class="mix-ring-track" cx="50" cy="50" r="44"/>${arcs}</g>
+        </svg><strong>${rate}</strong></div>
       <div class="mix-details">${list}<p class="tip mix-note">${esc(summary)}</p></div>
     </div>`;
     return;
@@ -1161,8 +1520,7 @@ function drawMix(id, numerator, denominator, summary, rows, groupTotal, {donut =
   $(`#${id}`).innerHTML = `
     <div class="mix-summary"><strong>${rate}</strong><span class="tip">${esc(summary)}</span></div>
     <div class="mix-track" aria-hidden="true">${bar}</div>
-    ${list}
-    ${note ? `<p class="tip mix-note">${esc(note)}</p>` : ''}`;
+    ${list}`;
 }
 
 function drawDispatchStatus(rows) {
@@ -1188,8 +1546,6 @@ function drawDailyVolume() {
   const last = series.at(-1);
   const latest = last ? clock(last.day) : 0;
   const days = trend.span ? series.filter(row => clock(row.day) >= latest - (trend.span - 1) * dayMs) : series;
-  $('#dailyNote').hidden = ME.preview || !days.length;
-  $('#dailyNote').textContent = `点击按${label}查看当天的履约单`;
   $('#cDaily').hidden = !days.length;
   $('#dailyRange').textContent = days.length ?
     `${days[0].day} 至 ${days.at(-1).day} · 按${label}统计（北京时间）` :
@@ -1204,6 +1560,7 @@ function drawDailyVolume() {
   const mean = days.reduce((sum, row) => sum + row.n, 0) / days.length;
   $('#dailyFocus').innerHTML = `有单日均 <b>${fmt(mean)}</b> 单 · 峰值 <b>${fmt(peak.n)}</b> 单`;
   const values = days.map(row => [clock(row.day), row.n]);
+  const {accent, volume, volumeHover} = chartTheme;
   chart.setOption({
     useUTC: true, animation: chartMotion, animationDuration: 230, animationDurationUpdate: 140,
     animationEasing: 'quarticOut',
@@ -1223,8 +1580,8 @@ function drawDailyVolume() {
     series: [
       { type: 'bar', name: '日单量', data: values, barWidth: days.length > 90 ? 2 : '62%', barMaxWidth: 28,
         itemStyle: { borderRadius: [3, 3, 0, 0],
-          color: point => point.value[0] === clock(peak.day) ? chartTheme.series[2] : chartTheme.series[0] },
-        emphasis: { itemStyle: { color: chartTheme.series[1] } },
+          color: point => point.value[0] === clock(peak.day) ? accent : volume },
+        emphasis: { itemStyle: { color: volumeHover } },
         markPoint: {
           symbol: 'circle', symbolSize: 8, silent: true,
           itemStyle: { color: chartTheme.ink, borderColor: chartTheme.paper, borderWidth: 1.5 },
@@ -1284,9 +1641,11 @@ let trackExportQuery = '';
 let alertsExportQuery = '';
 let trackPage = 1;
 let trackPageSize = 40;
+const fulfillmentPageSizes = [20, 40, 100, 200];
 let renderedTrack = null;
 let alertRows = [];
 let alertPage = 1;
+const alertPageSize = {alerts: 40, archive: 40};
 const trackingGroups = () => [...new Map(META.trackStatuses.map(row => [row.status, row.label]))]
   .map(([v, t]) => ({ v, t }));
 const ruleOptions = () => META.ruleOptions || META.rules.map(row => ({ v: row.rule, t: row.rule_cn }));
@@ -1328,7 +1687,8 @@ function setTrackMode(mode) {
   trackMode = mode;
   if (mode !== 'tracking') AF = alertFiltersByMode[mode] || null;
   $('#trackingPane').hidden = mode !== 'tracking';
-  $('#alertsPane').hidden = mode === 'tracking';
+  $('#alertsPane').hidden = mode === 'tracking' || mode === 'special-tracking';
+  $('#specialTrackingPane').hidden = mode !== 'special-tracking';
   const archived = mode === 'archive';
   $('#alertFilters').hidden = archived;
   $('#archiveFilters').hidden = !archived;
@@ -1350,6 +1710,7 @@ function updateSubstates(filters) {
 }
 
 const trackingLookup = () => ({type: 'text', label: '履约单号 / 运单号 / 订单号 / 平台订单号',
+  placeholder: '履约单 / 运单 / 订单 / 平台单',
   key: 'q', w: 275, submit: true, auto: !ME.preview});
 
 function monitoringFilterDefs(alerts = false) {
@@ -1637,7 +1998,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
     return loadTrack(lastPage, false, d.size);
   }
   trackRows = d.rows;
-  trackExportQuery = d.rows.length ? trackRowsPath(f, d.page, d.size).split('?')[1] : '';
+  trackExportQuery = d.rows.length && !d.snapshotAt ? trackRowsPath(f, d.page, d.size).split('?')[1] : '';
   trackPage = d.page;
   trackPageSize = d.size;
   lastTrackingQuery = query || '';
@@ -1646,7 +2007,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
       clearedFilters ? '已切换至全部履约单搜索 · ' : ''}共 ${fmt(d.total)} 单`;
   if (!ME.preview) run(() => loadTrackSummary(f, !d.total ? d : null));
   pager($('#trackPager'), d.total, d.page, d.size, p => run(() => loadTrack(p)), {
-    sizes:[20, 40, 100, 200], changeSize:n => run(() => loadTrack(1, false, n)),
+    sizes:fulfillmentPageSizes, changeSize:n => run(() => loadTrack(1, false, n)),
   });
   if (renderedTrack === d) return;
   renderedTrack = d;
@@ -1742,7 +2103,7 @@ async function loadAlerts(page = 1) {
   await loadMeta();
   if (VIEW !== 'track' || trackMode !== mode) return;
   prepareAlerts();
-  const query = qs({ ...readF(AF), view: archived ? 'archive' : 'pending' }, page, 40);
+  const query = qs({ ...readF(AF), view: archived ? 'archive' : 'pending' }, page, alertPageSize[mode]);
   const d = await latest('alerts', '/api/alerts?' + query);
   if (!d || VIEW !== 'track' || trackMode !== mode) return;
   if (!d.rows.length && d.total && page > 1) return loadAlerts(Math.ceil(d.total / d.size));
@@ -1774,7 +2135,13 @@ async function loadAlerts(page = 1) {
       ${archived ? `<td>${esc(r.handled_by || '—')}<small class="cell-sub">${esc(syncTime(r.handle_at))}</small>
         ${allowedActions().some(([action]) => action === 'archive') ? `<button class="btn ghost sm" type="button" data-undo-archive="${index}">撤销归档</button>` : ''}</td>` : ''}
     </tr>`).join('') : blankRow(archived || ME.can_edit ? 9 : 8, archived ? '没有符合条件的归档记录' : '没有符合条件的待处理预警');
-  pager($('#alertPager'), d.total, d.page, d.size, p => run(() => loadAlerts(p)));
+  pager($('#alertPager'), d.total, d.page, d.size, p => run(() => loadAlerts(p)), {
+    sizes: fulfillmentPageSizes, changeSize: size => {
+      alertPageSize[mode] = size;
+      run(() => loadAlerts(1));
+    },
+  });
+  $('#alertBody').closest('.tblwrap').scrollTop = 0;
    $('#alertBody').querySelectorAll('[data-undo-archive]').forEach(button => {
      button.onclick = () => run(() => {
        button.disabled = true;
@@ -1801,7 +2168,8 @@ async function changeAlerts(action, items) {
   }
   invalidatePages();
   await Promise.all([loadActivity(), drawerOrder ? refreshOrder(drawerOrder) : null,
-    VIEW === 'track' ? trackMode === 'tracking' ? loadTrack(trackPage) : loadAlerts(alertPage) : null]);
+    VIEW === 'track' && trackMode !== 'special-tracking' ?
+      (trackMode === 'tracking' ? loadTrack(trackPage) : loadAlerts(alertPage)) : null]);
 }
 
 async function applyBatch() {
@@ -1827,16 +2195,26 @@ let CF = null;
 let channelRows = [];
 let channelBasis = 'shipped';
 let channelDimension = 'lastmile';
+let channelTabOverride = null;
 let channelDayMode = 'calendar';
 const CHANNEL_DAY_LABELS = {calendar:'自然日', workday:'工作日'};
 const channelDeliveryRates = row => channelDayMode === 'workday' ? row.workdayDeliveryRates : row.deliveryRates;
 const channelDeliveryRate = (row, days) => channelDeliveryRates(row)?.[days];
-let channelComparisonExpanded = false;
 const CHANNEL_DIMENSIONS = {lastmile:'C 端渠道',group:'自定义渠道'};
 const CHANNEL_BASE_CRITERIA = {filters:{date_basis:DEFAULT_DATE_BASIS}, basis:'shipped', dimension:'lastmile'};
 let renderedChannels = null;
 let renderedChannelFilters = {};
 let channelsExportQuery = '';
+let channelTrendPeriod = 'month';
+let channelTrendVisible = false;
+let channelTrendData = null;
+let channelTrendPath = '';
+let channelTrendRequest = 0;
+let channelMemberRequest = 0;
+let renderedChannelMembers = null;
+let channelMemberDimension = 'lastmile';
+const channelMemberSelection = {key:'', channel:''};
+let channelMemberPicker;
 /* ---------------- 组合筛选 ---------------- */
 const filterPresetWidgets = new WeakMap();
 
@@ -2083,13 +2461,22 @@ function channelQuery({filters, basis, dimension}) {
 }
 
 function syncChannelTimingControls() {
-  $('#channelBasisNote').textContent = TIMING_BASIS[channelBasis].note;
   $('#channelBasis').querySelectorAll('button').forEach(button =>
-    button.setAttribute('aria-pressed', String(button.dataset.basis === channelBasis)));
+    setSwitchChoice(button, button.dataset.basis === channelBasis));
   $('#channelDimension').querySelectorAll('button').forEach(button =>
     button.setAttribute('aria-pressed', String(button.dataset.dimension === channelDimension)));
   $('#channelDayMode').querySelectorAll('button').forEach(button =>
-    button.setAttribute('aria-pressed', String(button.dataset.dayMode === channelDayMode)));
+    setSwitchChoice(button, button.dataset.dayMode === channelDayMode));
+}
+
+function setChannelDimension(dimension) {
+  if (channelDimension !== dimension) {
+    channelMemberRequest++;
+    renderedChannelMembers = null;
+  }
+  channelDimension = dimension;
+  if (VIEW === 'channels') history.replaceState(null, '', '#channels-' + dimension);
+  syncChannelTimingControls();
 }
 
 async function loadChannelFilters() {
@@ -2107,12 +2494,13 @@ async function loadChannelFilters() {
   if (CF) return;
   CF = makeFilters(host, [
     ...commonDateFilters(),
-    { type: 'select', label: '最少单量（默认 100）', key: 'min_n', defaultLabel:'单量 ≥ 100（默认）',
-      options: [1, 10, 30, 100, 500].map(value => ({v:value, t:'单量 ≥ ' + value})) },
+    { type: 'select', label: '最少单量', key: 'min_n', defaultLabel:'最少单量：不限',
+      options: [10, 30, 100, 500].map(value => ({v:value, t:'单量 ≥ ' + value})) },
   ], () => {
     updateDateOptions(CF, CF.date_basis.value);
     scheduleReport('channels',loadChannels);
   });
+  $('#channelBasis').parentElement.append(CF._info);
   updateDateOptions(CF, CF.date_basis.value);
   attachFilterPresets('channels', '渠道时效', host, CF, {
     onApply:() => scheduleReport('channels',loadChannels),
@@ -2120,15 +2508,15 @@ async function loadChannelFilters() {
       ...(channelDayMode === 'workday' ? {dayMode:channelDayMode} : {})}),
     writeExtra:({basis, dimension, dayMode}, base) => {
       channelBasis = Object.hasOwn(TIMING_BASIS, basis) ? basis : base.basis;
-      channelDimension = Object.hasOwn(CHANNEL_DIMENSIONS, dimension) ? dimension : base.dimension;
       channelDayMode = dayMode === 'workday' ? 'workday' : 'calendar';
-      channelComparisonExpanded = false;
-      syncChannelTimingControls();
-      if (renderedChannels) renderChannelRates(renderedChannels, channelRows);
+      setChannelDimension(channelTabOverride || (Object.hasOwn(CHANNEL_DIMENSIONS, dimension) ? dimension : base.dimension));
+      if (renderedChannels?.dimension === channelDimension) renderChannelRates(renderedChannels, channelRows);
+      renderChannelMembers();
     },
     describeExtra:({basis, dimension, dayMode}) =>
       [CHANNEL_DIMENSIONS[dimension], TIMING_BASIS[basis]?.label, CHANNEL_DAY_LABELS[dayMode || 'calendar']].filter(Boolean),
   });
+  channelTabOverride = null;
   if (renderedChannels) showChannelDataDate(renderedChannels);
 }
 
@@ -2137,7 +2525,8 @@ function showChannelDataDate(data) {
   const date = data.snapshotFiltersSkipped ? '实时筛选暂不可用，表格显示全量快照' :
     `${data.snapshotAt ? '离线快照 · ' : ''}数据截止 ${data.asof}`;
   const missing = [...(data.rows || []), ...(data.byCountry || [])].some(row => !channelDeliveryRates(row));
-  CF._info.textContent = date + (missing ? ` · ${CHANNEL_DAY_LABELS[channelDayMode]}妥投率待同步` : '');
+  CF._info.textContent = date + (data.snapshotTimingOutdated ? ' · 新口径时效待同步' :
+    missing ? ` · ${CHANNEL_DAY_LABELS[channelDayMode]}妥投率待同步` : '');
 }
 
 function renderChannelPeriod(data, filters) {
@@ -2164,7 +2553,8 @@ function renderChannelPeriod(data, filters) {
     }
     if (data.snapshotAt) period.push('离线快照');
   }
-  for (const id of ['channelComparisonPeriod', 'channelTablePeriod', 'channelCountryPeriod']) {
+  period.push('妥投率按签出日');
+  for (const id of ['channelComparisonPeriod', 'channelCountryPeriod']) {
     const host = document.getElementById(id);
     host.classList.toggle('is-snapshot', Boolean(data.snapshotAt));
     host.replaceChildren(...period.map(value => {
@@ -2183,47 +2573,42 @@ function channelLink(row) {
 function channelMeasure(label, value, unit, tone, meter = false) {
   const bar = meter && value != null ?
     `<span class="compare-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span>` : '';
+  const display = unit ? measure(value, unit) : value == null ? '—' : fmt(value);
   return `<div class="compare-metric compare-${tone}">
-    <span class="compare-metric-label">${label}</span><b>${measure(value, unit)}</b>
+    <span class="compare-metric-label">${label}</span><b>${display}</b>
     ${bar}
   </div>`;
 }
 
 function renderChannelComparison(data, rows) {
-  const isGroup = data.dimension === 'group';
-  const visible = isGroup && channelComparisonExpanded ? rows : rows.slice(0, 8);
-  const expand = isGroup && rows.length > 8;
-  $('#channelCompareExpand').hidden = !expand;
-  $('#channelCompareToggle').textContent = channelComparisonExpanded ? '收起其余分组' : `展开其余 ${rows.length - 8} 个分组`;
-  $('#channelCompareToggle').setAttribute('aria-expanded', String(isGroup && channelComparisonExpanded));
-  $('#channelCompareHead').hidden = !visible.length;
-  $('#channelChartEmpty').hidden = Boolean(visible.length);
+  $('#channelCompareHead').hidden = !rows.length;
+  $('#channelChartEmpty').hidden = Boolean(rows.length);
   const label = TIMING_BASIS[data.basis].label;
-  $('#channelChartScope').textContent = visible.length ?
-    `${label} · ${visible.length === rows.length ? '共' : '单量前'} ${visible.length} 个${isGroup ? '分组' : '渠道'} · ${CHANNEL_DAY_LABELS[channelDayMode]}妥投率按全部有效单` : label;
-  $('#channelComparisonRows').innerHTML = visible.map(row => `<li class="compare-grid compare-row">
+  $('#channelChartScope').textContent = `${label} · 妥投率按签出日起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
+  $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">
     <div class="compare-name">${channelLink(row)}</div>
     <div class="compare-samples"><span class="compare-metric-label">有效样本 / 单量</span>
       <b>${fmt(row.samples)}</b><small>/ ${fmt(row.orders)}</small>
     </div>
     ${channelMeasure('平均用时', row.avgDays, ' 天', 'average')}
     ${channelMeasure('P90 用时', row.p90Days, ' 天', 'p90')}
-    ${DELIVERY_WINDOWS.map(days => channelMeasure(`${days} 天内妥投`, channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
+    ${DELIVERY_WINDOWS.map(days => channelMeasure(days + ' 天内妥投', channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
   </li>`).join('');
 }
 
 async function loadChannels() {
   if (!CF) {
-    if (!defaultFilterPreset('channels')) fetchReport(channelQuery(CHANNEL_BASE_CRITERIA)).catch(() => {});
+    if (!defaultFilterPreset('channels')) fetchReport(channelQuery({...CHANNEL_BASE_CRITERIA, dimension:channelDimension})).catch(() => {});
     await loadChannelFilters();
   }
-  if (!CF || VIEW !== 'channels' || channelMode !== 'timing' || !CF.validate()) return;
+  if (!CF || VIEW !== 'channels' || !CF.validate()) return;
   const criteria = {filters:readF(CF), basis:channelBasis, dimension:channelDimension};
   const {dimension, filters} = criteria;
   const path = channelQuery(criteria);
   const loading = $('#channelLoading');
   const results = $('#channelResults');
-  const currentResult = Boolean(renderedChannels);
+  const currentResult = renderedChannels?.dimension === dimension;
+  results.hidden = !currentResult;
   loading.hidden = currentResult;
   loading.textContent = '正在读取渠道时效…';
   results.setAttribute('aria-busy', 'true');
@@ -2232,7 +2617,7 @@ async function loadChannels() {
       d => { if (dimension === channelDimension && (d.dimension || 'lastmile') === dimension) renderChannels(d, filters, path); },
       {signal: AbortSignal.timeout(18_000)}, {oldVisible: currentResult});
   } catch (error) {
-    if (VIEW === 'channels') {
+    if (VIEW === 'channels' && dimension === channelDimension) {
       loading.hidden = false;
       loading.textContent = error.name === 'TimeoutError' ? '渠道时效读取超时。' : '渠道时效读取失败。' + error.message;
       if (currentResult) loading.append(` 下方为上次的「${TIMING_BASIS[renderedChannels.basis].label}」结果。`);
@@ -2246,22 +2631,23 @@ async function loadChannels() {
 }
 
 function renderChannels(d, filters, path) {
-  if (VIEW !== 'channels' || channelMode !== 'timing') return;
+  if (VIEW !== 'channels') return;
   const loading = $('#channelLoading'), results = $('#channelResults');
   loading.hidden = true;
   results.hidden = false;
   results.inert = false;
   results.setAttribute('aria-busy', 'false');
-  if (renderedChannels === d) return;
+  if (renderedChannels === d) {
+    if (d.dimension === 'group' && !renderedChannelMembers) refreshChannelMemberGroups(d);
+    return;
+  }
   renderedChannels = d;
   channelsExportQuery = d.rows?.length && !d.snapshotFiltersSkipped ? new URL(path, location.origin).search : '';
   const dimension = d.dimension || 'lastmile';
   const dimensionLabel = CHANNEL_DIMENSIONS[dimension];
   $('#channelComparisonName').textContent = dimensionLabel + '时效对比';
   $('#channelCompareLabel').textContent = dimensionLabel;
-  $('#channelPerformanceTitle').textContent = dimensionLabel + '表现对比';
-  $('#channelTableLabel').textContent = dimension === 'group' ? '自定义渠道分组' : 'C 端显示物流渠道';
-  $('#channelCountryTitle').textContent = dimensionLabel + ' × 国家';
+  $('#channelCountryName').textContent = dimensionLabel + ' × 国家';
   $('#channelCountryLabel').textContent = dimensionLabel;
   renderedChannelFilters = d.snapshotFiltersSkipped ? {} : {...filters, date_basis: d.dateBasis || filters.date_basis};
   renderChannelPeriod(d, renderedChannelFilters);
@@ -2269,39 +2655,423 @@ function renderChannels(d, filters, path) {
   const rows = d.rows || [];
   channelRows = rows;
   const totalOrders = rows.reduce((a, r) => a + r.orders, 0);
-  const signed = rows.reduce((a, r) => a + r.signed, 0);
   const samples = rows.reduce((a, r) => a + r.samples, 0);
-  const fallback = rows.reduce((a, r) => a + (r.fallbackSamples || 0), 0);
-  const overAll = rows.reduce((a, r) => a + (r.overdue || 0), 0);
-  const inAll = rows.reduce((a, r) => a + r.slaInTransit, 0);
   $('#channelKpi').innerHTML = [
-    [dimension === 'group' ? '对比分组数' : 'C 端渠道数', fmt(rows.length), `单量 ≥${filters.min_n || 100}`, dimension === 'group' ? 'layers' : 'route','violet'],
-    ['有效签收样本', fmt(samples), signed ? `含 WMS 补算 ${fmt(fallback)} 单` : '当前范围无可用的妥投时间','check','green'],
-    ['覆盖单量', fmt(totalOrders), '参与统计','box','blue'],
-    ['SLA 在途超时', fmt(overAll), inAll ? `占可计时在途 ${fmt1(100 * overAll / inAll)}%` : '当前范围无可计时的在途单','clock',overAll ? 'warn' : 'green'],
+    [dimension === 'group' ? '对比分组数' : 'C 端渠道数', fmt(rows.length), '', dimension === 'group' ? 'layers' : 'route', 'violet'],
+    ['有效签收样本', fmt(samples), '', 'check', 'green'],
+    ['覆盖单量', fmt(totalOrders), '', 'box', 'blue'],
   ].map(row => metricCard(...row)).join('');
 
   renderChannelRates(d, rows);
+  refreshChannelMemberGroups(d);
+  channelTrendPicker.setOptions(rows.map(row => ({label: row.channel, value: row.key})));
+  $('#channelTrendScope').textContent = `按${dateBasisLabel[d.dateBasis || DEFAULT_DATE_BASIS]}分组 · ${TIMING_BASIS[d.basis].label}`;
+  if (!rows.length) {
+    channelTrendRequest++;
+    channelTrendData = null;
+    $('#channelTrendStatus').textContent = '当前筛选没有可比较的渠道。';
+    $('#channelTrendData').hidden = true;
+  } else if (channelTrendVisible) {
+    run(loadChannelTrend);
+  }
+}
+
+function setupChannelMemberPicker() {
+  const host = $('#channelMemberPicker');
+  const trigger = $('#channelMemberTrigger');
+  const menu = $('#channelMemberMenu');
+  const groups = $('#channelMemberGroups');
+  const branches = $('#channelMemberBranches');
+  const pointer = matchMedia('(hover: hover) and (pointer: fine)');
+  const stacked = matchMedia('(max-width: 760px)');
+  let items = [], mapping = null, mappingRequest;
+  let active = null, pinned = false, lastPoint = null, departure = null;
+  let openTimer, closeTimer, branchTimer;
+
+  function label() {
+    const {key, channel} = channelMemberSelection;
+    $('#channelMemberSelection').textContent = [key, channel].filter(Boolean).join(' / ') || '选择分组';
+    trigger.setAttribute('aria-label', key ? `自定义渠道分组：${key}${channel ? ' / ' + channel : ''}` : '自定义渠道分组');
+    trigger.disabled = !items.length;
+  }
+
+  function align() {
+    const box = host.getBoundingClientRect();
+    const available = document.documentElement.clientWidth;
+    const width = stacked.matches ? Math.min(248, available - 32) : 504;
+    const reverse = !stacked.matches && box.left + width > available - 16;
+    const edge = reverse ? box.right - width : box.left;
+    const left = Math.max(16, Math.min(edge, available - width - 16));
+    menu.style.left = `${left - box.left}px`;
+    menu.dataset.side = reverse ? 'left' : 'right';
+    menu.classList.toggle('member-menu-up', window.innerHeight - box.bottom < 260 && box.top > window.innerHeight - box.bottom);
+  }
+
+  function renderBranches() {
+    if (!active || menu.hidden) return;
+    const members = mapping?.get(active) ||
+      (renderedChannelMembers?.group === active ? renderedChannelMembers.rows.map(row => row.channel) : []);
+    const names = ['', ...members];
+    const rows = names.map(channel => {
+      const checked = active === channelMemberSelection.key && channel === channelMemberSelection.channel;
+      const button = el('button', '', '');
+      button.type = 'button';
+      button.dataset.memberBranch = channel;
+      button.setAttribute('aria-pressed', String(checked));
+      button.append(document.createTextNode(channel || '全部当前渠道'));
+      if (checked) button.insertAdjacentHTML('beforeend', icon('check'));
+      return button;
+    });
+    if (mappingRequest && !members.length) rows.push(el('p', 'tip', '正在读取当前渠道…'));
+    const focused = branches.contains(document.activeElement) ? document.activeElement.dataset.memberBranch : undefined;
+    branches.replaceChildren(...rows);
+    if (focused !== undefined) rows.find(row => row.dataset.memberBranch === focused)?.focus({preventScroll:true});
+  }
+
+  function activate(button) {
+    clearTimeout(branchTimer);
+    active = button.dataset.memberGroup;
+    lastPoint = departure = null;
+    groups.querySelectorAll('button').forEach(item => item.setAttribute('aria-expanded', String(item === button)));
+    renderBranches();
+    branches.hidden = false;
+  }
+
+  function open() {
+    clearTimeout(openTimer);
+    clearTimeout(closeTimer);
+    if (!menu.hidden || !items.length) return;
+    const drill = channelMemberDimension === 'lastmile';
+    groups.replaceChildren(...items.map(({key}) => {
+      const button = el('button', '', '');
+      button.type = 'button';
+      button.dataset.memberGroup = key;
+      button.setAttribute('aria-pressed', String(key === channelMemberSelection.key));
+      if (drill) button.setAttribute('aria-expanded', 'false');
+      button.append(document.createTextNode(key));
+      if (drill) button.insertAdjacentHTML('beforeend', icon('right'));
+      return button;
+    }));
+    branches.hidden = true;
+    menu.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    align();
+    if (drill && !mappingRequest) {
+      mappingRequest = fetchReport(channelGroupPath).then(({data}) => {
+        mapping = new Map(data.groups.map(group => [group.name, group.channels]));
+      }).catch(() => {}).finally(() => {
+        mappingRequest = null;
+        renderBranches();
+      });
+    }
+  }
+
+  function close(focus = false) {
+    clearTimeout(openTimer);
+    clearTimeout(closeTimer);
+    clearTimeout(branchTimer);
+    if (menu.hidden) return;
+    menu.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    active = lastPoint = departure = null;
+    pinned = false;
+    if (focus) trigger.focus({preventScroll:true});
+  }
+
+  function select(key, channel = '') {
+    const changed = channelMemberSelection.key !== key;
+    Object.assign(channelMemberSelection, {key, channel});
+    close(true);
+    label();
+    if (changed) run(loadChannelMembers);
+    else renderChannelMembers();
+  }
+
+  function towardBranch(point) {
+    if (!departure || branches.hidden || stacked.matches) return false;
+    const box = branches.getBoundingClientRect();
+    const reverse = menu.dataset.side === 'left';
+    const edge = reverse ? box.right : box.left;
+    if (reverse ? point.x > departure.x : point.x < departure.x) return false;
+    const upper = {x:edge, y:box.top};
+    const lower = {x:edge, y:box.bottom};
+    const cross = (a, b, c) => (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x);
+    const sides = [cross(departure, upper, point), cross(upper, lower, point), cross(lower, departure, point)];
+    return sides.every(value => value >= 0) || sides.every(value => value <= 0);
+  }
+
+  trigger.addEventListener('pointerenter', () => {
+    if (pointer.matches && trigger.disabled === false && menu.hidden) openTimer = setTimeout(open, 160);
+  });
+  host.addEventListener('pointerenter', () => clearTimeout(closeTimer));
+  host.addEventListener('pointerleave', () => {
+    clearTimeout(openTimer);
+    clearTimeout(branchTimer);
+    if (!pinned) closeTimer = setTimeout(close, 260);
+  });
+  trigger.onclick = event => {
+    if (pinned) return close();
+    open();
+    pinned = true;
+    if (event.detail === 0) groups.querySelector('button')?.focus();
+  };
+  menu.addEventListener('pointermove', event => {
+    if (!pointer.matches || channelMemberDimension !== 'lastmile') return;
+    const button = event.target.closest('[data-member-group]');
+    const point = {x:event.clientX, y:event.clientY};
+    clearTimeout(branchTimer);
+    if (!button) return;
+    if (button.dataset.memberGroup === active) {
+      lastPoint = point;
+      departure = null;
+      return;
+    }
+    departure ||= lastPoint;
+    if (!towardBranch(point)) branchTimer = setTimeout(() => activate(button), 140);
+  });
+  branches.addEventListener('pointerenter', () => clearTimeout(branchTimer));
+  menu.onclick = event => {
+    const group = event.target.closest('[data-member-group]');
+    const branch = event.target.closest('[data-member-branch]');
+    if (branch) select(active, branch.dataset.memberBranch);
+    else if (group && channelMemberDimension === 'current') select(group.dataset.memberGroup);
+    else if (group) {
+      activate(group);
+      if (event.detail === 0) branches.querySelector('button')?.focus();
+    }
+  };
+  host.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !menu.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    } else if (event.key === 'ArrowDown' && event.target === trigger) {
+      event.preventDefault();
+      open();
+      pinned = true;
+      groups.querySelector('button')?.focus();
+    } else if (!menu.hidden && event.key === (menu.dataset.side === 'left' ? 'ArrowLeft' : 'ArrowRight') &&
+               groups.contains(event.target) && channelMemberDimension === 'lastmile') {
+      event.preventDefault();
+      activate(event.target);
+      branches.querySelector('button')?.focus();
+    } else if (!menu.hidden && event.key === (menu.dataset.side === 'left' ? 'ArrowRight' : 'ArrowLeft') &&
+               branches.contains(event.target)) {
+      event.preventDefault();
+      const previous = [...groups.querySelectorAll('button')].find(button => button.dataset.memberGroup === active);
+      previous?.setAttribute('aria-expanded', 'false');
+      previous?.focus();
+      branches.hidden = true;
+      active = lastPoint = departure = null;
+    }
+  });
+  host.addEventListener('focusout', event => {
+    if (event.relatedTarget && !host.contains(event.relatedTarget)) close();
+  });
+  document.addEventListener('pointerdown', event => { if (!host.contains(event.target)) close(); });
+  window.addEventListener('resize', () => { if (!menu.hidden) align(); });
+  return {
+    close,
+    label,
+    setGroups(next) {
+      const changed = next.length !== items.length || next.some((item, index) => item.key !== items[index]?.key);
+      if (changed) close();
+      items = next;
+      label();
+    }
+  };
+}
+
+function refreshChannelMemberGroups(report) {
+  $('#channelMembers').hidden = report.dimension !== 'group';
+  if (report.dimension !== 'group') return;
+  const groups = report.memberGroups || [];
+  if (!groups.some(item => item.key === channelMemberSelection.key)) {
+    Object.assign(channelMemberSelection, {key:groups[0]?.key || '', channel:''});
+  }
+  channelMemberPicker.setGroups(groups);
+  if (groups.length) run(loadChannelMembers);
+  else {
+    channelMemberRequest++;
+    renderedChannelMembers = null;
+    $('#channelMemberContent').hidden = true;
+    $('#channelMembersScope').textContent = '';
+    $('#channelMemberStatus').textContent = report.snapshotAt ?
+      '快照中暂无子渠道明细。' : '当前筛选范围内没有已配置的自定义渠道。';
+  }
+}
+
+async function loadChannelMembers() {
+  const {key} = channelMemberSelection;
+  if (VIEW !== 'channels' || channelDimension !== 'group' || renderedChannels?.dimension !== 'group' || !key) return;
+  const {min_n, ...filters} = renderedChannelFilters;
+  const path = reportPath('/api/channel-members?' + qs({...filters, key, basis:renderedChannels.basis}));
+  const request = ++channelMemberRequest;
+  const status = $('#channelMemberStatus');
+  renderedChannelMembers = reportRecord(path)?.data || null;
+  if (renderedChannelMembers) renderChannelMembers();
+  else {
+    $('#channelMemberContent').hidden = true;
+    $('#channelMembersScope').textContent = '';
+    status.textContent = '正在计算子渠道占比和时效…';
+  }
+  try {
+    const record = await fetchReport(path);
+    if (request !== channelMemberRequest || VIEW !== 'channels') return;
+    renderedChannelMembers = record.data;
+    renderChannelMembers();
+  } catch {
+    if (request !== channelMemberRequest || VIEW !== 'channels') return;
+    const retry = el('button', 'btn ghost sm', '重试');
+    retry.type = 'button';
+    retry.onclick = () => run(loadChannelMembers);
+    status.replaceChildren('暂时无法更新子渠道数据。 ', retry);
+  }
+}
+
+function renderChannelMembers() {
+  if (VIEW !== 'channels' || channelDimension !== 'group' || !renderedChannelMembers) return;
+  const report = renderedChannelMembers;
+  const {group} = report;
+  const lastmile = channelMemberDimension === 'lastmile';
+  const parent = report.rows.find(row => row.channel === channelMemberSelection.channel);
+  if (!parent) channelMemberSelection.channel = '';
+  channelMemberPicker.label();
+  const scope = lastmile && parent ? parent : report;
+  const orders = scope.orders;
+  const rows = lastmile ? scope.lastmileRows || [] : report.rows;
+  const label = lastmile ? 'C 端渠道' : '当前物流渠道';
+  const openMember = key => openTracking({...renderedChannelFilters, channel_group:group,
+    ...(lastmile ? {lastmile:key, ...(parent ? {channel:parent.channel} : {})} : {channel:key})});
+  $('#channelMemberStatus').textContent = lastmile && !scope.lastmileRows ? '暂时无法读取 C 端渠道明细。' : '';
+  $('#channelMemberContent').hidden = false;
+  $('#channelMembersScope').textContent = [group, scope.channel, `${fmt(orders)} 单`,
+    TIMING_BASIS[renderedChannels.basis].label, CHANNEL_DAY_LABELS[channelDayMode]].filter(Boolean).join(' · ');
+  $('#channelMembersName').textContent = label + '对比';
+  $('#channelMemberLabel').textContent = label;
+  const share = value => orders ? (value > 0 && value / orders < 0.001 ? '&lt;0.1%' : measure(100 * value / orders, '%')) : '—';
+  const days = value => value == null ? '—' : `${value.toFixed(2)} 天`;
+  $('#channelMemberBody').innerHTML = rows.map(row => `<tr>
+    <td>${ME.preview || !row.orders ? esc(row.channel) :
+      `<button type="button" class="order-link" data-member-channel="${esc(row.key || row.channel)}">${esc(row.channel)}</button>`}</td>
+    <td><b>${fmt(row.orders)}</b></td>
+    <td class="member-share-cell"><div class="member-share">
+      <span class="rank-track" aria-hidden="true"><span style="width:${orders ? 100 * row.orders / orders : 0}%"></span></span>
+      <span>${share(row.orders)}</span></div></td><td>${fmt(row.samples)}</td>
+    <td>${days(row.avgDays)}</td><td>${days(row.p90Days)}</td>
+    ${[5, 6, 7].map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}</tr>`).join('')
+    || '<tr><td colspan="9" class="tip">暂无可比较的渠道</td></tr>';
+  $('#channelMemberBody').onclick = event => {
+    const target = event.target.closest('[data-member-channel]');
+    if (target) openMember(target.dataset.memberChannel);
+  };
+}
+
+async function loadChannelTrend() {
+  const key = channelTrendPicker.value;
+  if (VIEW !== 'channels' || !channelTrendVisible || !renderedChannels || !key) return;
+  const {min_n, ...filters} = renderedChannelFilters;
+  const d = renderedChannels;
+  const path = reportPath('/api/channel-trends?' + qs({...filters, key, basis:d.basis, dimension:d.dimension}));
+  const request = ++channelTrendRequest;
+  const status = $('#channelTrendStatus');
+  const saved = reportRecord(path);
+  if (path !== channelTrendPath || !channelTrendData) {
+    channelTrendPath = path;
+    channelTrendData = saved?.data || null;
+    if (channelTrendData) renderChannelTrend();
+    else {
+      $('#channelTrendData').hidden = true;
+      status.textContent = '正在计算渠道各期时效…';
+    }
+  }
+  try {
+    const record = await fetchReport(path);
+    if (request !== channelTrendRequest || VIEW !== 'channels') return;
+    channelTrendData = record.data;
+    renderChannelTrend();
+  } catch {
+    if (request !== channelTrendRequest || VIEW !== 'channels') return;
+    const retry = el('button', 'btn ghost sm', '重试');
+    retry.type = 'button';
+    retry.onclick = () => run(loadChannelTrend);
+    status.replaceChildren(channelTrendData ? '更新失败，显示已有趋势。 ' : '暂时无法读取渠道趋势。 ', retry);
+  }
+}
+
+function renderChannelTrend() {
+  if (!channelTrendData || VIEW !== 'channels') return;
+  const data = channelTrendData[channelTrendPeriod] || [];
+  const host = $('#channelTrendData');
+  const status = $('#channelTrendStatus');
+  host.hidden = !data.length;
+  status.textContent = data.length ? '' : '当前渠道在筛选范围内没有数据。';
+  if (!data.length) return;
+  const month = channelTrendPeriod === 'month';
+  const against = month ? '较上月' : '较上周';
+  const rate = channelDayMode === 'workday' ? 'workdayRate6' : 'rate6';
+  const rateTitle = `6 天内妥投率（${CHANNEL_DAY_LABELS[channelDayMode]}）`;
+  const label = row => month ? row.start.slice(0,7) : row.start + ' 起';
+  const days = value => value == null ? '—' : `${value.toFixed(2)} 天`;
+  const delta = (next, previous, unit, decimals) => {
+    if (!Number.isFinite(next) || !Number.isFinite(previous)) return '';
+    const diff = Number((next - previous).toFixed(decimals));
+    return `<small class="cell-sub">${against} ${diff > 0 ? '+' : ''}${diff.toFixed(decimals)}${unit}</small>`;
+  };
+  $('#channelTrendBody').innerHTML = data.map((row, index) => {
+    const prior = data[index - 1];
+    const previous = !row.partial && !prior?.partial && prior?.end === row.start ? prior : null;
+    const volumeChange = previous?.orders ? delta(100 * row.orders / previous.orders, 100, '%', 1) : '';
+    return `<tr><td><b>${esc(label(row))}</b>${row.partial ? '<span class="badge gray">部分周期</span>' : ''}</td>
+      <td>${fmt(row.orders)}${volumeChange}</td><td>${fmt(row.samples)}</td>
+      <td>${days(row.avg)}${delta(row.avg, previous?.avg, ' 天', 2)}</td>
+      <td>${days(row.p90)}${delta(row.p90, previous?.p90, ' 天', 2)}</td>
+      <td>${measure(row[rate], '%')}${delta(row[rate], previous?.[rate], ' 个百分点', 1)}</td></tr>`;
+  }).reverse().join('');
+  $('#channelTrendNote').textContent = `${month ? '按自然月' : '周日为每周起点（北京时间）'} · 相邻完整周期显示环比 · ${rateTitle}按签出日起算`;
+  void drawChannelTrendCharts(data, month, rate, rateTitle);
+}
+
+async function drawChannelTrendCharts(data, month, rate, rateTitle) {
+  try { await loadChartLibrary(); } catch { return; }
+  if (VIEW !== 'channels' || data !== channelTrendData?.[channelTrendPeriod] ||
+      rate !== (channelDayMode === 'workday' ? 'workdayRate6' : 'rate6')) return;
+  const periods = [];
+  for (const row of data) {
+    if (periods.length && periods.at(-1).end !== row.start) periods.push({start:periods.at(-1).end, missing:true});
+    periods.push(row);
+  }
+  const xLabels = periods.map(row => (month ? row.start.slice(0,7) : row.start.slice(5)) + (row.partial ? '*' : ''));
+  const common = {
+    animation: chartMotion,
+    grid: {left:5, right:8, top:34, bottom:5, containLabel:true},
+    tooltip: {...chartTip, trigger:'axis'},
+    legend: {top:0, right:5, textStyle:{color:chartTheme.muted, fontSize:11}},
+    xAxis: {type:'category', data:xLabels, axisTick:{show:false}, axisLabel:{color:chartTheme.muted, hideOverlap:true}},
+  };
+  const axis = formatter => ({type:'value', min:0, axisLabel:{color:chartTheme.muted, formatter},
+    splitLine:{lineStyle:{color:chartTheme.grid}}});
+  const line = (name, field, color, unit, yAxisIndex = 0) => ({name,type:'line',smooth:0.25,showSymbol:periods.length <= 22,
+    yAxisIndex, data:periods.map(row => row[field] ?? null), itemStyle:{color},
+    tooltip:{valueFormatter:value => measure(value,unit)}});
+  initChart('channelTrendDuration').setOption({...common, yAxis:axis('{value} 天'), series:[
+    line('平均时效','avg',chartTheme.accent,' 天'),
+    line('P90','p90',chartTheme.ink,' 天'),
+  ]}, {notMerge:true});
+  initChart('channelTrendVolume').setOption({...common, yAxis:[axis(compactCount),
+    {...axis('{value}%'),max:100,splitLine:{show:false}}], series:[
+    {name:'履约单量',type:'bar',barMaxWidth:29,data:periods.map(row => row.orders ?? null),
+      itemStyle:{color:chartTheme.volume,borderRadius:[3,3,0,0]},tooltip:{valueFormatter:fmt}},
+    line(rateTitle,rate,chartTheme.accent,'%',1),
+  ]}, {notMerge:true});
+  resizeVisibleCharts();
 }
 
 function renderChannelRates(d, rows) {
   showChannelDataDate(d);
   renderChannelComparison(d, rows);
   const dayLabel = CHANNEL_DAY_LABELS[channelDayMode];
-  $('#channelDetailedRateScope').textContent =
-    `${dayLabel}妥投率按全部有效单 · SLA 按当前渠道配置及有效签收样本 · 超时占比按可计时在途单`;
-  $('#channelCountryRateScope').textContent = `单量 ≥ 200 的组合 · ${dayLabel}妥投率`;
-  $('#channelBody').innerHTML = rows.length ? rows.map(r => {
-    return `<tr>
-      <td>${channelLink(r)}</td>
-      <td>${fmt(r.orders)}</td><td>${fmt(r.signed)}</td><td>${fmt(r.samples)}</td>
-      <td>${measure(r.avgDays, ' 天')}</td><td>${measure(r.p90Days, ' 天')}</td>
-      ${DELIVERY_WINDOWS.map(days => `<td>${measure(channelDeliveryRate(r, days), '%')}</td>`).join('')}
-      <td title="SLA 有效签收样本 ${fmt(r.sla_samples)} 单"><b>${measure(r.slaRate, '%')}</b></td>
-      <td>${fmt(r.inTransit)}</td>
-      <td class="${r.overRate > 20 ? 'neg' : ''}">${fmt(r.overdue)}${r.overRate != null ? ` (${fmt1(r.overRate)}%)` : ''}</td>
-    </tr>`;
-  }).join('') : blankRow(14, '没有满足条件的渠道');
+  $('#channelCountryRateScope').textContent = '单量 ≥ 200 的组合 · ' + dayLabel + '妥投率';
 
   $('#chanCountryBody').innerHTML = (d.byCountry || []).map(r => `
     <tr><td><b>${esc(r.ch)}</b></td><td>${esc(r.ctry || '—')}</td><td>${fmt(r.n)}</td><td>${fmt(r.samples)}</td>
@@ -2310,7 +3080,186 @@ function renderChannelRates(d, rows) {
 
 }
 
-/* ================= 渠道轨迹异常 ================= */
+/* ================= SKU 分析 ================= */
+let skuFilters, skuReport, skuSearchTimer;
+const skuView = {mode:'sku', page:1, sort:'shipped', ascending:false, rank:'domestic'};
+const skuColumns = [
+  ['shipped','出库件数'], ['paidShipped','支付出库件数'], ['domestic','国内发货件数'],
+  ['domesticRate','国内发货占比'], ['orders','ERP 订单'], ['splitRate','拆单率'],
+];
+
+function selectSkuMode(mode) {
+  skuView.mode = mode;
+  skuView.page = 1;
+  if (skuView.sort === 'skus') skuView.sort = 'shipped';
+  $('#skuModes').querySelectorAll('button').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  });
+}
+
+function setupSkuControls() {
+  $('#skuModes').onclick = event => {
+    const button = event.target.closest('button[data-mode]');
+    if (!button || button.dataset.mode === skuView.mode) return;
+    selectSkuMode(button.dataset.mode);
+    $('#skuSearch').value = '';
+    run(loadSku);
+  };
+  $('#skuRankMode').onclick = event => {
+    const button = event.target.closest('button[data-metric]');
+    if (!button) return;
+    skuView.rank = button.dataset.metric;
+    $('#skuRankMode').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
+    if (skuReport) renderSkuRanks(skuReport);
+  };
+  $('#skuSearch').oninput = () => {
+    clearTimeout(skuSearchTimer);
+    skuView.page = 1;
+    skuSearchTimer = setTimeout(() => run(loadSku), 250);
+  };
+  $('#skuColumns').onclick = event => {
+    const button = event.target.closest('button[data-sort]');
+    if (!button) return;
+    skuView.ascending = skuView.sort === button.dataset.sort && !skuView.ascending;
+    skuView.sort = button.dataset.sort;
+    skuView.page = 1;
+    run(loadSku);
+  };
+  $('#skuBody').onclick = event => {
+    const button = event.target.closest('button[data-row]');
+    if (button) openSkuRow(skuReport.rows[Number(button.dataset.row)]);
+  };
+  $('#skuRanks').onclick = event => {
+    const button = event.target.closest('button[data-row]');
+    if (button) openSkuRow(skuReport.ranks[skuView.rank][Number(button.dataset.row)]);
+  };
+}
+
+async function loadSku() {
+  const status = $('#skuStatus');
+  try {
+    if (!skuFilters) {
+      await loadMeta();
+      if (VIEW !== 'sku') return;
+      if (!skuFilters) skuFilters = makeFilters($('#skuFilters'), [
+        {type:'select', key:'days', label:'统计周期', defaultValue:'30',
+          options:[{v:'30',t:'近 30 天'},{v:'90',t:'近 90 天'}]},
+        {type:'multi', key:'pf', label:'平台', options:META.filterOptions.pf || []},
+        {type:'multi', key:'wh', label:'仓库', options:META.filterOptions.wh || []},
+        {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
+      ], () => { skuView.page = 1; run(loadSku); });
+    }
+    if (VIEW !== 'sku') return;
+    const {mode, page, sort, ascending} = skuView;
+    const query = qs({...readF(skuFilters), mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page});
+    if (!skuReport) status.textContent = '正在读取 SKU 数据…';
+    return await presentReport('sku', '/api/sku-analysis?' + query, report => {
+      if (VIEW === 'sku' && mode === skuView.mode) renderSku(report, mode);
+    }, {}, {oldVisible:Boolean(skuReport)});
+  } catch {
+    if (VIEW !== 'sku') return;
+    const retry = el('button','btn ghost sm','重试');
+    retry.onclick = () => run(loadSku);
+    status.hidden = false;
+    status.replaceChildren('SKU 数据暂时无法载入。 ', retry);
+  }
+}
+
+function renderSku(report, mode) {
+  skuReport = report;
+  skuView.page = report.page;
+  const inCategory = mode === 'category';
+  const category = skuFilters.category.value;
+  skuFilters.category.replaceChildren(new Option('品类：全部', ''), ...report.categories.map(name => new Option(name,name)));
+  // Preserve the current selection, including a category with no orders under a changed filter.
+  if (category && !report.categories.includes(category)) skuFilters.category.append(new Option(category,category));
+  skuFilters.category.value = category;
+  skuFilters._info.textContent = report.start ? report.start + ' 至 ' + report.end : '';
+  $('#skuStatus').hidden = !category || Boolean(report.summary?.shipped);
+  $('#skuStatus').textContent = category && !report.summary?.shipped ? '当前筛选无该品类出库记录' : '';
+  $('#skuResults').hidden = false;
+  const stats = report.summary || {};
+  $('#skuKpis').innerHTML = [
+    ['出库件数', fmt(stats.shipped ?? 0), '', 'box', 'blue'],
+    ['支付出库件数', fmt(stats.paidShipped ?? 0), '', 'wallet', 'green'],
+    ['国内发货占比', measure(stats.domesticRate, '%'), '', 'warehouse', 'blue'],
+    ['拆单率', measure(stats.splitRate, '%'), '', 'layers', 'green'],
+    ['库存周转', '—', '缺少日库存快照', 'clock', 'blue'],
+  ].map(row => metricCard(...row)).join('');
+  $('#skuRankTitle').textContent = inCategory ? '重点品类' : '重点 SKU';
+  $('#skuTableTitle').textContent = inCategory ? '品类明细' : 'SKU 明细';
+  const columns = inCategory ? [['skus','SKU 数'], ...skuColumns] : skuColumns;
+  $('#skuColumns').innerHTML = '<tr><th scope="col">' + (inCategory ? '品类' : 'SKU / 商品') + '</th>' +
+    columns.map(([key,label]) => {
+      const selected = skuView.sort === key;
+      return `<th scope="col"${selected ? ' aria-sort="' + (skuView.ascending ? 'ascending' : 'descending') + '"' : ''}>
+        <button type="button" class="order-link" data-sort="${key}">${label}${selected ? (skuView.ascending ? ' ↑' : ' ↓') : ''}</button></th>`;
+    }).join('') + '<th scope="col">周转天数</th></tr>';
+  $('#skuBody').innerHTML = report.rows.map((row,index) => `<tr><td>
+    <button type="button" class="order-link" data-row="${index}">${esc(row.sku || row.category)}</button>
+    ${row.sku ? `<small class="cell-sub">${esc(row.name || row.category)}</small>` : ''}</td>
+    ${columns.map(([key]) => `<td>${key.endsWith('Rate') ? measure(row[key],'%') : fmt(row[key])}</td>`).join('')}
+    <td>—</td></tr>`).join('') || blankRow(columns.length + 2, '当前筛选无匹配记录');
+  pager($('#skuPager'), report.total, report.page, report.size, page => { skuView.page = page; run(loadSku); });
+  renderSkuRanks(report);
+  void drawSkuTrend(report);
+}
+
+function renderSkuRanks(report) {
+  const rows = report.ranks[skuView.rank] || [];
+  const maximum = skuView.rank === 'splitRate' ? 100 : rows[0]?.[skuView.rank] || 1;
+  $('#skuRanks').innerHTML = rows.length ? `<ol class="rank-list">${rows.map((row,index) => {
+    const value = row[skuView.rank];
+    const label = esc(row.sku || row.category);
+    return `<li><button type="button" class="sku-rank-row" data-row="${index}">
+      <span class="rank-name" title="${label}">${label}</span>
+      <span class="rank-track" aria-hidden="true"><span style="width:${value * 100 / maximum}%"></span></span>
+      <strong>${skuView.rank === 'splitRate' ? measure(value,'%') : fmt(value)}</strong>
+    </button></li>`;
+  }).join('')}</ol>` : '<p class="tip rank-empty">当前筛选无可排名数据</p>';
+}
+
+function openSkuRow(row) {
+  if (!row) return;
+  if (!row.sku) {
+    selectSkuMode('sku');
+    skuFilters.category.value = row.category;
+    $('#skuSearch').value = '';
+    run(loadSku);
+    return;
+  }
+  $('#skuDetailTitle').textContent = row.sku;
+  const metrics = [['商品', row.name || '—'],['品类',row.category],
+    ['国内 / 海外发货',fmt(row.domestic) + ' / ' + fmt(row.overseas) + ' 件'],
+    ['拆单订单 / 有效订单',fmt(row.splits) + ' / ' + fmt(row.orders) + ' 单'],
+    ['库存周转','缺少日库存快照']];
+  $('#skuDetailBody').replaceChildren(...metrics.map(([label,value]) => {
+    const line = el('p');
+    line.append(el('strong','',label), '　', value);
+    return line;
+  }));
+  $('#skuDetail').showModal();
+}
+
+async function drawSkuTrend(report) {
+  try { await loadChartLibrary(); } catch { return; }
+  if (VIEW !== 'sku' || skuReport !== report) return;
+  const chart = initChart('skuTrend');
+  chart.resize();
+  const fields = [['国内发货','domestic',chartTheme.accent], ['海外发货','overseas',chartTheme.volume]];
+  if (report.weekly.some(row => row.unknown)) fields.push(['未归类仓','unknown','#bbb']);
+  chart.setOption({
+    animation:chartMotion, grid:{left:8,right:12,top:34,bottom:8,containLabel:true},
+    legend:{top:0,textStyle:{color:chartTheme.muted}}, tooltip:{...chartTip,trigger:'axis',valueFormatter:value => fmt(value) + ' 件'},
+    xAxis:{type:'category',data:report.weekly.map(row => (row.week < report.start ? report.start : row.week).slice(5)),
+      axisLabel:{color:chartTheme.muted},axisTick:{show:false}},
+    yAxis:{type:'value',axisLabel:{formatter:compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
+    series:fields.map(([name,key,color]) => ({name,type:'bar',stack:'shipped',barMaxWidth:44,
+      itemStyle:{color},data:report.weekly.map(row => row[key])})),
+  }, {notMerge:true});
+}
+
+/* ================= 特殊轨迹监控 ================= */
 
 let trajectorySettings;
 let editingTrackRule = null;
@@ -2321,14 +3270,6 @@ const trajectoryPath = '/api/channel-track-rules';
 const trajectoryWeekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const readTrackWords = value => value.split(/\r?\n/).map(word => word.trim()).filter(Boolean);
 const eventWallClock = value => value ? value.replace('T', ' ').slice(0, 16) + ' ' + value.slice(-6) : '—';
-
-function setChannelMode(mode) {
-  channelMode = ME?.preview ? 'timing' : mode;
-  $('#channelTimingPane').hidden = channelMode !== 'timing';
-  $('#channelExceptionPane').hidden = channelMode !== 'exceptions';
-  $('#channelTabs').querySelectorAll('button').forEach(button =>
-    button.setAttribute('aria-pressed', String(button.dataset.pane === channelMode)));
-}
 
 function renderTrackRuleOptions() {
   const select = $('#trackExceptionRule');
@@ -2373,13 +3314,14 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
         state:$('#trackExceptionState'), q:$('#trackExceptionSearch')};
     }
     const filters = {...readF(exceptionFilters), q:exceptionFilters.q.value.trim()};
-    data = await latest('trackExceptions', '/api/channel-track-exceptions?' + qs(filters, page, size),
+    const path = '/api/channel-track-exceptions?' + qs(filters, page, size);
+    data = await latest('trackExceptions', path,
       {signal: AbortSignal.timeout(20_000)});
   } catch (error) {
-    if (VIEW === 'channels' && channelMode === 'exceptions') status.textContent = error.message;
+    if (VIEW === 'track' && trackMode === 'special-tracking') status.textContent = error.message;
     return;
   }
-  if (!data || VIEW !== 'channels' || channelMode !== 'exceptions') return;
+  if (!data || VIEW !== 'track' || trackMode !== 'special-tracking') return;
   const lastPage = Math.max(1, Math.ceil(data.total / data.size));
   if (data.page > lastPage) return loadTrackExceptions(lastPage, data.size);
   exceptionPageSize = data.size;
@@ -2387,7 +3329,7 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   status.textContent = `出库自 ${data.from} 起 · 截至 ${syncTime(data.asof)} · 共 ${fmt(data.total)} 条`;
   $('#trackExceptionBody').innerHTML = data.rows.map(row => `<tr>
     <td>${orderButton(row.order_no, row.waybill)}</td>
-    <td><b>${esc(row.name)}</b><small class="cell-sub"><span class="badge ${row.state === 'late' ? 'h' : 'm'}">
+    <td><b>${esc(row.name)}</b><small class="cell-sub"><span class="badge ${row.state === 'late' ? 'h' : 'purple'}">
       ${row.state === 'late' ? '节点超时' : '超时未见节点'}</span></small></td>
     <td>${esc([row.warehouse, row.site].filter(Boolean).join(' · ') || '—')}
       <small class="cell-sub">${esc(row.channel || row.lastmile || '—')}</small></td>
@@ -2492,12 +3434,6 @@ async function saveTrackRule(remove) {
 }
 
 function setupTrackExceptionControls() {
-  $('#channelTabs').onclick = event => {
-    const button = event.target.closest('[data-pane]');
-    if (!button) return;
-    setChannelMode(button.dataset.pane);
-    showView('channels');
-  };
   $('#addTrackRule').hidden = !can('configure');
   $('#addTrackRule').onclick = () => run(() => openTrackRule(null));
   $('#trackRuleCards').onclick = event => {
@@ -2537,6 +3473,7 @@ function setupTrackExceptionControls() {
 let UF = null;
 const regionFiltersByMarket = {};
 const regionTimingByMarket = {};
+let regionDrilldown = null;
 let usReport = null;
 const usMapLoads = new Map();
 let usMapPlaces = new Map();
@@ -2550,8 +3487,7 @@ const usTimingLabel = {paid: '支付到签收', created: '创建到签收', ship
   paid_create: '支付到创建', create_ship: '创建到出库', ship_pickup: '出库到上网', pickup_delivered: '上网到签收'};
 const earlySegments = ['paid_create', 'create_ship', 'ship_pickup'];
 const lateSegments = ['pickup_delivered', 'shipped', 'created', 'paid'];
-const usPalette = ['#e0ebe4', '#b3cbbd', '#80a995', '#4e7c68', '#264938'];
-const usBlank = '#eeede7';
+const usBlank = '#f3f3f3';
 const usRegionLabels = new Set(['CA', 'CO', 'IA', 'TX', 'GA', 'VA', 'NY', 'PR']);
 const usStateLabels = new Set(['WA', 'CA', 'CO', 'TX', 'IL', 'FL', 'NY']);
 const regionalDuration = (minutes, basis) => Number.isFinite(minutes) ?
@@ -2559,11 +3495,25 @@ const regionalDuration = (minutes, basis) => Number.isFinite(minutes) ?
 const usDay = value => Number.isFinite(value) ? regionalDuration(value * 1440, usReport.basis) : '—';
 const usPercent = value => value > 0 && value < 0.1 ? '&lt;0.1%' : measure(value, '%');
 const usShare = (part, total) => total > 0 ? 100 * part / total : null;
+const isUsCountry = code => ['us', 'usa', 'united states', 'united states of america'].includes(code.trim().toLowerCase());
+
+function openCountryRegion(country, filters) {
+  const market = isUsCountry(country) ? 'us' : 'other';
+  setRegionMarket(market);
+  usView.place = null;
+  usView.channel = '';
+  $('#usSearch').value = '';
+  $('#usResults').hidden = true;
+  $('#usStatus').hidden = false;
+  $('#usStatus').textContent = '正在读取区域履约数据…';
+  regionDrilldown = {market, filters: {...filters, cn: country}};
+  showView('us');
+}
 
 async function loadUs() {
   const market = usView.market;
   const scope = 'region-' + market;
-  if (!UF && !defaultFilterPreset(scope)) {
+  if (!UF && !regionDrilldown && !defaultFilterPreset(scope)) {
     fetchReport(reportPath('/api/regional-analysis?' + qs({date_basis:DEFAULT_DATE_BASIS, market,
       basis:usView.basis, dimension:usView.dimension}))).catch(() => {});
   }
@@ -2575,8 +3525,7 @@ async function loadUs() {
     const defs = commonDateFilters().filter(def => !isUS || def.key !== 'cn');
     UF = regionFiltersByMarket[market] = makeFilters(host, defs, () => scheduleReport('us',loadUs));
     if (!isUS) {
-      const others = (META.filterOptions.cn || []).filter(option =>
-        !['us', 'usa', 'united states', 'united states of america'].includes(option.v.trim().toLowerCase()));
+      const others = (META.filterOptions.cn || []).filter(option => !isUsCountry(option.v));
       UF.cn.setOptions(others, others.reduce((sum, option) => sum + option.n, 0), false);
     }
     updateDateOptions(UF, UF.date_basis.value);
@@ -2591,12 +3540,21 @@ async function loadUs() {
       describeExtra:({basis, dimension}) => [usTimingLabel[basis], {current:'当前渠道', ...CHANNEL_DIMENSIONS}[dimension]].filter(Boolean),
     });
   }
+  if (regionDrilldown?.market === market) {
+    applySavedFilters(UF, regionDrilldown.filters, {date_basis: DEFAULT_DATE_BASIS});
+    regionDrilldown = null;
+    usView.basis = $('#usBasis').value = 'shipped';
+    syncFilterPreset(UF);
+  }
   const filters = readF(UF);
   updateDateOptions(UF, filters.date_basis);
   const status = $('#usStatus');
   const path = '/api/regional-analysis?' + qs({...filters, market: usView.market, basis: usView.basis, dimension: usView.dimension});
   const saved = reportRecord(reportPath(path));
-  if (!saved) status.textContent = usReport ? '正在更新…' : '正在读取区域履约数据…';
+  if (!saved) {
+    status.hidden = false;
+    status.textContent = usReport ? '正在更新…' : '正在读取区域履约数据…';
+  }
   if (!saved && usReport && usReport.market !== usView.market) $('#usResults').hidden = true;
   try {
     return await presentReport('us', path, report => renderRegionalData(report, filters),
@@ -2606,6 +3564,7 @@ async function loadUs() {
     const retry = el('button', 'btn ghost sm', '重试');
     retry.type = 'button';
     retry.onclick = () => run(loadUs);
+    status.hidden = false;
     status.replaceChildren('区域履约数据暂时无法加载。 ', retry);
     return;
   }
@@ -2617,20 +3576,110 @@ function renderRegionalData(report, filters) {
   const prior = usReport;
   usReport = report;
   regionalFilters = filters;
-  $('#usStatus').textContent = `按${dateBasisLabel[report.dateBasis]}筛选（北京时间） · ${usTimingLabel[report.basis]}`;
+  $('#usAttainment').hidden = report.market !== 'us';
+  if (report.market === 'us' && attainmentVisible) run(loadAttainment);
+  $('#usStatus').hidden = true;
   $('#usResults').hidden = false;
   if (prior === report) {
     loadVisibleRegionSegments();
     if (!charts.usMap) void loadUsMap(report.market);
     return;
   }
-  const selector = $('#usMapChannel');
-  selector.replaceChildren(new Option('全部渠道', ''), ...report.channels.map(row => new Option(row.label, row.label)));
-  selector.value = usView.channel;
-  if (selector.selectedIndex < 0) selector.value = '';
-  usView.channel = selector.value;
+  mapChannelPicker.setOptions([{label: '全部渠道', value: ''},
+    ...report.channels.map(row => ({label: row.label, value: row.label}))], usView.channel);
+  usView.channel = mapChannelPicker.value;
   renderUsReport();
   void loadUsMap(report.market);
+}
+
+let attainmentVisible = false, attainmentDimension = 'channels', attainmentReport, attainmentPath;
+const shippingNames = {overseas:'海外仓', domestic:'国内直邮', unknown:'未归类仓'};
+
+function setupAttainmentControls() {
+  $('#attainmentDimension').onclick = event => {
+    const button = event.target.closest('button[data-heat]');
+    if (!button) return;
+    attainmentDimension = button.dataset.heat;
+    $('#attainmentDimension').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
+    if (attainmentReport) renderAttainmentHeat(attainmentReport);
+  };
+  new IntersectionObserver(([entry]) => {
+    attainmentVisible = entry.isIntersecting;
+    if (attainmentVisible) run(loadAttainment);
+  }, {rootMargin:'180px 0px'}).observe($('#usAttainment'));
+}
+
+async function loadAttainment() {
+  if (VIEW !== 'us' || usView.market !== 'us' || !usReport || usReport.market !== 'us') return;
+  const path = reportPath('/api/regional-analysis?' + qs({...regionalFilters, dimension:usReport.dimension,
+    market:'us', detail:'attainment'}));
+  const status = $('#attainmentStatus');
+  if (path !== attainmentPath && !reportRecord(path)) {
+    $('#usAttainmentChart').hidden = true;
+    $('#attainmentBody').innerHTML = '';
+    status.textContent = '正在统计当前筛选的妥投率…';
+  }
+  attainmentPath = path;
+  try {
+    return await presentReport('attainment', path, report => {
+      if (VIEW !== 'us' || usView.market !== 'us' || path !== attainmentPath) return;
+      attainmentReport = report;
+      $('#usAttainmentChart').hidden = !report.overall.orders;
+      status.textContent = '按签出日统计 · 自然日 · ' + fmt(report.overall.orders) + ' 单';
+      renderAttainmentHeat(report);
+      void drawAttainmentCurve(report);
+    });
+  } catch {
+    if (VIEW !== 'us' || usView.market !== 'us' || path !== attainmentPath) return;
+    const retry = el('button','btn ghost sm','重试');
+    retry.onclick = () => run(loadAttainment);
+    status.replaceChildren('妥投率暂时无法载入。 ', retry);
+  }
+}
+
+function renderAttainmentHeat(report) {
+  const byChannel = attainmentDimension === 'channels';
+  $('#attainmentHead').innerHTML = `<tr><th scope="col">${byChannel ? '渠道 / 发货类型' : '目的州'}</th><th scope="col">单量</th>
+    ${DELIVERY_WINDOWS.map(day => `<th scope="col">${day} 天</th>`).join('')}</tr>`;
+  const cell = rate => {
+    const tone = rate == null ? 'none' : rate < 50 ? 'low' : rate < 75 ? 'fair' : rate < 90 ? 'mid' : rate < 97 ? 'high' : 'top';
+    return `<td><span class="heat-value heat-${tone}">${measure(rate,'%')}</span></td>`;
+  };
+  const data = report[attainmentDimension];
+  $('#attainmentBody').innerHTML = data.length ? [{label:'整体汇总', ...report.overall}, ...data].map(row => `<tr>
+    <th scope="row">${esc(row.label)}${row.shipping ? `<span class="heat-shipping">${shippingNames[row.shipping]}</span>` : ''}</th>
+    <td>${fmt(row.orders)}</td>${DELIVERY_WINDOWS.map(day => cell(row.rates[day])).join('')}</tr>`).join('') :
+    blankRow(8, '当前筛选无有效履约单');
+}
+
+async function drawAttainmentCurve(report) {
+  try { await loadChartLibrary(); } catch { return; }
+  if (VIEW !== 'us' || usView.market !== 'us' || report !== attainmentReport || !report.overall.orders) return;
+  $('#usAttainmentChart').hidden = false;
+  const series = [
+    ['整体', report.overall, chartTheme.ink, 'bottom'],
+    ['海外仓', report.shipping.overseas, chartTheme.accent, 'top'],
+    ['国内直邮', report.shipping.domestic, '#ac682f', 'top'],
+    ['未归类仓', report.shipping.unknown, chartTheme.muted, 'top'],
+  ].filter(([,values]) => values?.orders);
+  const chart = initChart('usAttainmentChart');
+  chart.resize();
+  chart.setOption({
+    animation: chartMotion, animationDuration:220, animationDurationUpdate:140,
+    grid:{left:16,right:20,top:44,bottom:8,containLabel:true},
+    legend:{top:0,textStyle:{color:chartTheme.muted}},
+    tooltip:{...chartTip,trigger:'axis',valueFormatter:value => measure(value,'%')},
+    xAxis:{type:'category',boundaryGap:false,data:DELIVERY_WINDOWS.map(day => day + ' 天'),axisLabel:{color:chartTheme.muted}},
+    yAxis:{type:'value',min:0,max:100,splitNumber:5,axisLabel:{formatter:'{value}%',color:chartTheme.muted},
+      splitLine:{lineStyle:{color:chartTheme.grid}}},
+    series:series.map(([name,values,color,position]) => ({name,type:'line',symbol:'circle',symbolSize:7,
+      data:DELIVERY_WINDOWS.map(day => {
+        const value = values.rates[day];
+        return name === '国内直邮' && value >= 10 ? {value,label:{position:'bottom'}} : value;
+      }), itemStyle:{color},
+      label:{show:true,position,color,fontSize:11,formatter:params => measure(params.value,'%')},
+      labelLayout:{hideOverlap:true}})),
+  }, {notMerge:true});
 }
 
 function usPlaceLabel(key) {
@@ -2647,20 +3696,21 @@ function renderUsReport() {
   const isRegion = !other && usView.level === 'regions';
   const places = isRegion ? regions : states;
   const selected = usView.place === null ? national : places[usView.place];
-  const whole = other ? '其他国家合计' : '全美';
+  const country = other && regionalFilters.cn?.length === 1 ? regionalFilters.cn[0] : null;
+  const countryLabel = country && (usReport.geography[country]?.label || UF?.cn?.labelFor(country) || country);
+  const whole = other ? countryLabel || '其他国家合计' : '全美';
   const scope = usView.place === null ? whole : usPlaceLabel(usView.place);
   const mix = usView.place === null ? channels : selected?.channels || [];
   const selectedChannel = usView.channel;
   const tail = usView.metric === 'p95' ? 'p95' : 'p90';
   $('#usKpi').innerHTML = [
-    [other ? '其他国家履约单' : '美国履约单', fmt(national.orders), '单量含在途单','globe','blue'],
-    ['有效时效样本', fmt(national.samples), earlySegments.includes(usReport.basis) ?
-      `有效覆盖 ${usPercent(usShare(national.samples, national.orders))}` : `含 WMS 补算 ${fmt(national.fallback)} 单`,'check','green'],
-    ['平均时效', usDay(national.avg), usTimingLabel[usReport.basis],'clock','cyan'],
-    [usMetricLabel[tail], usDay(national[tail]), `约 ${tail.slice(1)}% 的有效样本在此时长内完成`,'history','violet'],
+    [other ? `${countryLabel || '其他国家'}履约单` : '美国履约单', fmt(national.orders), '', 'globe', 'blue'],
+    ['有效时效样本', fmt(national.samples), '', 'check', 'green'],
+    ['平均时效', usDay(national.avg), '', 'clock', 'cyan'],
+    [usMetricLabel[tail], usDay(national[tail]), '', 'history', 'violet'],
   ].map(row => metricCard(...row)).join('');
 
-  $('#usMixTitle').textContent = scope + '渠道构成';
+  $('#usMixName').textContent = scope + '渠道构成';
   $('#usMixScope').textContent = `${fmt(selected?.orders ?? 0)} 单 · ${usTimingLabel[usReport.basis]}`;
   $('#usClear').hidden = usView.place === null;
   $('#usClear').textContent = '返回' + whole;
@@ -2670,8 +3720,9 @@ function renderUsReport() {
   $('#usLevel').hidden = other;
   $('#usMixBody').innerHTML = mix.map(row => {
     const share = usShare(row.orders, selected.orders);
-    return `<tr><td><button class="order-link" type="button" data-us-channel="${esc(row.label)}"
-      aria-label="在地图查看 ${esc(row.label)}">${esc(row.label)}</button></td><td>${fmt(row.orders)}</td>
+    const name = esc(row.label);
+    return `<tr><td><button class="order-link" type="button" data-us-channel="${name}"
+      title="${name}" aria-label="在地图查看 ${name}">${name}</button></td><td>${fmt(row.orders)}</td>
       <td>${usPercent(share)}<div class="us-share-meter" aria-hidden="true"><i style="width:${share ?? 0}%"></i></div></td>
       <td>${usDay(row.avg)}</td><td>${usDay(row.p90)}</td><td>${usDay(row.p95)}</td><td>${fmt(row.samples)}</td></tr>`;
   }).join('') || blankRow(7, '当前范围无渠道数据');
@@ -2681,7 +3732,7 @@ function renderUsReport() {
   const geographyLabel = other ? '按国家' : isRegion ? '按业务区域' : '按州';
   $('#usMapHint').textContent = `${geographyLabel} · ${source} · ${usMetricLabel[usView.metric]} · ${
     usView.metric === 'orders' ? '按履约单计' : usTimingLabel[usReport.basis]}`;
-  $('#usDetailTitle').textContent = other ? '国家明细' : isRegion ? '业务区域明细' : '州级明细';
+  $('#usDetailName').textContent = other ? '国家明细' : isRegion ? '业务区域明细' : '州级明细';
   $('#usDetailScope').textContent = `${source} · 占比为${countNote} · 点击地域查看渠道构成`;
   $('#usPlaceColumn').textContent = other ? '目的国家' : isRegion ? '业务区域' : '目的州';
   $('#usSearch').placeholder = other ? '搜索国家名称' : '搜索州名、代码或区域';
@@ -2704,7 +3755,7 @@ function renderUsReport() {
   $('#usDetailsBody').innerHTML = details.map(row => `<tr class="${row.key === usView.place ? 'chosen' : ''}">
     <td><button type="button" class="order-link" data-us-place="${esc(row.key)}"
       aria-pressed="${row.key === usView.place}">${esc(row.label)}</button>${other || isRegion ? '' : `<small class="cell-sub">${esc(row.region)}</small>`}</td>
-    <td>${esc(row.channel)}${row.leadingShare != null ? `<small class="cell-sub">占当地 ${usPercent(row.leadingShare)}</small>` : ''}</td>
+    <td><span class="channel-name" title="${esc(row.channel)}">${esc(row.channel)}</span>${row.leadingShare != null ? `<small class="cell-sub">占当地 ${usPercent(row.leadingShare)}</small>` : ''}</td>
     <td>${fmt(row.orders)}</td><td>${usPercent(row.share)}</td>
     <td>${usDay(row.avg)}</td><td>${usDay(row.p90)}</td><td>${usDay(row.p95)}</td><td>${fmt(row.samples)}</td></tr>`).join('') ||
     blankRow(8, other ? '没有符合条件的国家' : '没有符合条件的州或区域');
@@ -2764,7 +3815,7 @@ function renderRegionSegments(report, path, selection) {
     renderedSegments = report;
     const byKey = new Map(report.segments.map(row => [row.key, row]));
     $('#regionalSegmentContent').innerHTML = [
-      ['接单与物流交接', earlySegments], ['运输与全链路', lateSegments],
+      ['库内时效', earlySegments], ['运输与全链路', lateSegments],
     ].map(([heading, keys]) => {
       const rows = keys.map(key => byKey.get(key));
       const max = Math.max(1, ...rows.flatMap(row => [row.avgMinutes || 0, row.p90Minutes || 0]));
@@ -2814,7 +3865,7 @@ function drawUsRegionBorders(chart) {
     const [x2, y2] = chart.convertToPixel({seriesIndex: 0}, b) || [];
     if (![x1, y1, x2, y2].every(Number.isFinite)) continue;
     children.push({type:'line', silent:true, shape:{x1, y1, x2, y2}, z:3,
-      style:{stroke:'#2c493b', lineWidth:1.8, lineCap:'round'}});
+      style:{stroke:chartTheme.accent, lineWidth:1.8, lineCap:'round'}});
   }
   if (children.length) chart.setOption({graphic: [{type:'group', silent:true, children}]});
 }
@@ -2836,6 +3887,7 @@ function drawUsMap() {
   };
   const unique = [...new Set([...usMapPlaces.values()].map(place => mapValue(place.row)).filter(Number.isFinite))]
     .sort((a, b) => a - b);
+  const usPalette = [1, 2, 3, 4, 5].map(band => themeColor(`--map-${band}`));
   const bands = Math.min(usPalette.length, unique.length);
   const cuts = Array.from({length: Math.max(0, bands - 1)}, (_, index) =>
     unique[Math.ceil((index + 1) * unique.length / bands) - 1]);
@@ -2860,18 +3912,18 @@ function drawUsMap() {
     }},
     visualMap: [{type: 'piecewise', show: false, pieces, outOfRange: {color: usBlank}}],
     series: [{type: 'map', map: regionMapName(usReport.market), roam: false, layoutCenter: ['50%', '50%'], layoutSize: '140%',
-      itemStyle: {areaColor: usBlank, borderColor: '#fffefa', borderWidth: byRegion ? 0.6 : 1},
-      emphasis: {label: {show: false}, itemStyle: {borderColor: '#182b52', borderWidth: 1.6}},
+      itemStyle: {areaColor: usBlank, borderColor: chartTheme.paper, borderWidth: byRegion ? 0.6 : 1},
+      emphasis: {label: {show: false}, itemStyle: {borderColor: chartTheme.ink, borderWidth: 1.6}},
       data: [...usMapPlaces].map(([name, place]) => {
         const value = mapValue(place.row);
         const selected = place.key === usView.place;
         const anchor = byRegion ? usRegionLabels.has(place.code) : !other && usStateLabels.has(place.code) || selected;
         const caption = byRegion ? place.region : other || !compact ? place.state : place.code;
         const label = anchor && Number.isFinite(value) ? {show:true,
-          formatter:`${caption}\n${format(value)}`, color:'#12283b', fontSize:compact ? 10 : 12,
-          fontWeight:700, lineHeight:compact ? 12 : 15, textBorderColor:'#fffefa', textBorderWidth:3} : undefined;
+          formatter:`${caption}\n${format(value)}`, color:chartTheme.ink, fontSize:compact ? 10 : 12,
+          fontWeight:700, lineHeight:compact ? 12 : 16, textBorderColor:chartTheme.paper, textBorderWidth:3} : undefined;
         return {name, value, label, emphasis:label ? {label} : undefined,
-          itemStyle:selected ? {borderColor:'#182b52', borderWidth:2} : undefined};
+          itemStyle:selected ? {borderColor:chartTheme.ink, borderWidth:2} : undefined};
       }),
     }],
   }, {notMerge: true});
@@ -2944,7 +3996,7 @@ function setupUsControls() {
       const button = event.target.closest('button[data-value]');
       if (!button || usView[field] === button.dataset.value) return;
       usView[field] = button.dataset.value;
-      container.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      container.querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
       if (field === 'level') usView.place = null;
       renderUsReport();
     };
@@ -2962,7 +4014,7 @@ function setupUsControls() {
     if (usView.metric === 'orders') {
       usView.metric = 'p90';
       $('#usMetric').querySelectorAll('button').forEach(button =>
-        button.setAttribute('aria-pressed', String(button.dataset.value === 'p90')));
+        setSwitchChoice(button, button.dataset.value === 'p90'));
     }
     run(loadUs);
   };
@@ -2978,14 +4030,11 @@ function setupUsControls() {
     syncFilterPreset(UF);
     run(loadUs);
   };
-  $('#usMapChannel').onchange = event => {
-    usView.channel = event.target.value;
-    renderUsReport();
-  };
   $('#usMixBody').onclick = event => {
     const button = event.target.closest('[data-us-channel]');
     if (!button) return;
-    usView.channel = $('#usMapChannel').value = button.dataset.usChannel;
+    mapChannelPicker.value = button.dataset.usChannel;
+    usView.channel = mapChannelPicker.value;
     renderUsReport();
   };
   $('#usDetailsBody').onclick = event => {
@@ -3001,6 +4050,7 @@ function setupUsControls() {
 
 function setRegionMarket(market) {
   if (market === usView.market) return;
+  regionDrilldown = null;
   regionTimingByMarket[usView.market] = {basis:usView.basis, dimension:usView.dimension};
   usView.market = market;
   UF = regionFiltersByMarket[market] || null;
@@ -3016,7 +4066,7 @@ function setRegionMarket(market) {
   $('#regionMarkets').querySelectorAll('button').forEach(button =>
     button.setAttribute('aria-pressed', String(button.dataset.value === market)));
   $('#usLevel').querySelectorAll('button').forEach(button =>
-    button.setAttribute('aria-pressed', String(button.dataset.value === 'states')));
+    setSwitchChoice(button, button.dataset.value === 'states'));
 }
 /* ================= 数据与规则 ================= */
 let activeConfiguration = null;
@@ -3403,9 +4453,14 @@ const carrierEventLabels = {
   customsOpen: ['清关中', 'customs', 'globe'],
   customsReleased: ['清关放行', 'customs', 'globe'],
   failure: ['派送失败', 'attention', 'alert'],
+  address: ['地址错误', 'attention', 'alert'],
 };
 
 function carrierEventLabel(stage, sub, description) {
+  if (/(?:^|_)(?:invalid|incorrect|insufficient|incomplete|wrong)address$/i.test(sub) ||
+      /\b(?:incorrect|insufficient|invalid|incomplete|wrong|missing|undeliverable)[ /-]+(?:(?:delivery|shipping|street|destination) )?address\b|\baddress (?:is |was )?(?:incorrect|insufficient|invalid|incomplete|wrong|not found|not recognized)\b|\bno such (?:street|number|address)\b|地址(?:错误|有误|不详|无效|不全|不完整|无法识别)/i.test(description)) {
+    return carrierEventLabels.address;
+  }
   if (sub === 'InTransit_CustomsRequiringInformation' ||
       /clearance delay|customs (?:delay|hold)|held by customs|held in customs|清关延误|海关扣留|清关需补充材料|等待清关资料/i.test(description)) {
     return carrierEventLabels.customsHold;
@@ -3467,8 +4522,9 @@ function watchOrderIntent(event) {
 }
 
 function orderFields(fields) {
-  return `<div class="kv">${fields.map(([label, value]) =>
-    `<div class="i">${esc(label)}<b>${esc(value) || '—'}</b></div>`).join('')}</div>`;
+  return `<div class="kv">${fields.map(([label, value, detail]) =>
+    `<div class="i">${esc(label)}<b>${esc(value) || '—'}</b>${detail ? `<span class="kv-detail">${esc(detail)}</span>` : ''}</div>`
+  ).join('')}</div>`;
 }
 
 function orderTrackStatus(order) {
@@ -3560,6 +4616,11 @@ async function loadOrderDetail(no, path, refresh = false) {
   setDrawerOrderLink(o.履约单号);
   $('#dSub').textContent = [o.平台名称 || platformName(o.平台), o.仓库, o.当前渠道 || o.物流商, o.目的国中文 || o.目的国].filter(Boolean).join(' · ');
 
+  const verification = d.verification;
+  let lastSuccess;
+  if (verification && verification.lastVerified !== verification.lastAttempt) {
+    lastSuccess = verification.lastVerified ? `最近成功核对 ${dt(verification.lastVerified)}` : '暂无成功核对';
+  }
   const kv = [
     ...(!ME.preview ? [['订单号', o.订单号], ['平台订单号', o.平台订单号]] : []),
     ['运单号', o.快递单号],
@@ -3578,10 +4639,9 @@ async function loadOrderDetail(no, path, refresh = false) {
     ['C 端承运商', o.C端承运商],
     ['17TRACK 主状态', orderTrackStatus(o)],
     ['17TRACK 子状态', o.轨迹子状态],
-    ...(d.verification ? [
-      ['最近核对（北京时间）', dt(d.verification.lastAttempt)],
-      ['最近成功核对（北京时间）', dt(d.verification.lastVerified)],
-      ['核对结果', verificationStatus[d.verification.outcome] || d.verification.outcome],
+    ...(verification ? [
+      ['最近核对（北京时间）', dt(verification.lastAttempt), lastSuccess],
+      ['核对结果', verificationStatus[verification.outcome] || verification.outcome],
     ] : [['最近查询', dt(o.查询时间)]]),
   ];
 
@@ -3604,7 +4664,7 @@ async function loadOrderDetail(no, path, refresh = false) {
         <small>${a.is_main == null ? '' : a.is_main ? '主预警' : '次预警'}${a.days == null ? '' : ` · ${measure(a.days, ' 天')}`}</small>
         ${pending ? '' : stateBadge(a.state)}
       </div>
-      ${a.evidence ? `<p>${esc(a.evidence)}</p>` : ''}
+      ${a.evidence && !(a.rule === 'signout_timeout' && a.evidence === 'FS') ? `<p>${esc(a.evidence)}</p>` : ''}
       ${a.handled_by ? `<p>处理人 ${esc(a.handled_by)} · ${esc(syncTime(a.handle_at))}</p>` : ''}
       ${!pending && a.first_seen_at ? `<p>首次留痕 · ${esc(dt(a.first_seen_at))}</p>` : ''}
       ${a.cleared_at ? `<p>不再命中 · ${esc(syncTime(a.cleared_at))}</p>` : ''}
@@ -3638,8 +4698,8 @@ async function loadOrderDetail(no, path, refresh = false) {
     `<tr><td class="mono">${esc(s.sku)}</td><td>${esc(s.商品名称) || '—'}</td><td>${fmt(s.数量)}</td><td>${esc(s.类目) || '—'}</td></tr>`).join('');
 
   const notes = (d.notes || []).map(n =>
-    `<div class="note"><div style="font-size:11px;color:#8b98ab">${dt(n.ts)} · ${esc(n.actor)}</div>${esc(n.body)}</div>`).join('')
-    || '<div style="color:#8b98ab;font-size:12px">暂无备注</div>';
+    `<div class="note"><div class="tip">${dt(n.ts)} · ${esc(n.actor)}</div>${esc(n.body)}</div>`).join('')
+    || '<div class="tip">暂无备注</div>';
 
   $('#dBody').innerHTML = `
     ${orderFields(kv)}
@@ -3649,8 +4709,8 @@ async function loadOrderDetail(no, path, refresh = false) {
       <span>物流时间线</span>
       ${o.单号归一 ? `<a href="https://t.17track.net/zh-cn#nums=${encodeURIComponent(o.单号归一)}" target="_blank" rel="noopener noreferrer">在 17TRACK 查看 ↗</a>` : ''}
     </div>
-    ${fulfillmentTimeline ? `<section class="timeline-panel fulfillment-timeline" aria-label="履约节点">
-      <h4>${icon('warehouse')}履约节点 · 北京时间</h4><ol>${fulfillmentTimeline}</ol>
+    ${fulfillmentTimeline ? `<section class="timeline-panel fulfillment-timeline" aria-labelledby="fulfillmentTimelineTitle">
+      <h4 id="fulfillmentTimelineTitle">${icon('warehouse')}履约节点（北京时间）</h4><ol>${fulfillmentTimeline}</ol>
     </section>` : ''}
     <section class="timeline-panel carrier-timeline" aria-label="承运商轨迹">
       <h4>${icon('truck')}${timelineLabel}</h4>
@@ -3704,19 +4764,48 @@ function closeDrawer() {
 }
 
 /* ================= 启动 ================= */
+const themedCharts = {
+  dash: loadOverviewCharts,
+  channels: renderChannelTrend,
+  us: () => {
+    drawUsMap();
+    if (attainmentReport) void drawAttainmentCurve(attainmentReport);
+  },
+  sku: () => { if (skuReport) void drawSkuTrend(skuReport); },
+};
+const staleThemeCharts = new Set();
+function refreshThemedCharts() {
+  if (staleThemeCharts.delete(VIEW)) void themedCharts[VIEW]();
+}
+document.addEventListener('accentchange', () => {
+  paintedOverview = null;
+  for (const view of Object.keys(themedCharts)) staleThemeCharts.add(view);
+  refreshThemedCharts();
+});
+
 run(async function boot() {
+  setupSegmentedSwitches();
+  $('#breadcrumbHome').onclick = event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    showView('dash');
+  };
   const v = location.hash.slice(1);
-  if (v === 'alerts' || v === 'archive') setTrackMode(v);
-  if (v === 'channel-exceptions') setChannelMode('exceptions');
+  if (['alerts','archive','special-tracking','channel-exceptions'].includes(v))
+    setTrackMode(v === 'channel-exceptions' ? 'special-tracking' : v);
   if (v === 'regions-other') setRegionMarket('other');
   displayView(routeView(v));
+  if (['channels-lastmile','channels-group'].includes(v)) {
+    channelTabOverride = v.slice('channels-'.length);
+    setChannelDimension(channelTabOverride);
+  }
   ME = await api('/api/me');
   if (ME.dataRevision) {
     dataRevision = ME.dataRevision;
     revisionCheckedAt = performance.now();
   }
-  setTrackMode(v === 'alerts' || v === 'archive' ? v : 'tracking');
-  if (v === 'channel-exceptions') setChannelMode('exceptions');
+  setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
+    (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
   $('#opsAssistant').hidden = !ME.opsAssistant;
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
@@ -3735,8 +4824,8 @@ run(async function boot() {
   $('#logout').hidden = ME.preview || ME.openTest;
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
   if (ME.preview) {
-    for (const selector of ['[data-v="rules"]', '[data-v="us"]', '#channelTabs', '#openPending',
-      '#trackTabs', '#showDetailed', '#exportTrack', '#trackAlertHeading']) {
+    for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '#openPending',
+      '#trackTabs', '#exportTrack', '#trackAlertHeading']) {
       $(selector).hidden = true;
     }
     $('#trackIntro').textContent = '输入完整单号查看物流状态和时间线';
@@ -3746,17 +4835,54 @@ run(async function boot() {
   $('#batchAction').hidden = !ME.can_edit;
   $('#applyBatch').hidden = !ME.can_edit;
   document.querySelectorAll('#nav button').forEach(b => b.onclick = () => showView(b.dataset.v));
+  channelTrendPicker = setupChannelSearch($('#channelTrendKey'), '趋势渠道', () => run(loadChannelTrend));
+  mapChannelPicker = setupChannelSearch($('#usMapChannel'), '地图渠道', channel => {
+    usView.channel = channel;
+    renderUsReport();
+  });
   setupUsControls();
+  setupSkuControls();
+  setupAttainmentControls();
   new IntersectionObserver(([entry]) => {
     regionSegmentsVisible = entry.isIntersecting;
     if (regionSegmentsVisible) loadVisibleRegionSegments();
   }, {rootMargin:'120px 0px'}).observe($('#regionSegmentsPanel'));
   setupTrackExceptionControls();
+  new IntersectionObserver(([entry]) => {
+    channelTrendVisible = entry.isIntersecting;
+    if (channelTrendVisible) run(loadChannelTrend);
+  }, {rootMargin:'100px 0px'}).observe($('#channelTrend'));
+  $('#dashTimingBasis').onclick = event => {
+    const selected = event.target.closest('[data-basis]');
+    if (!selected || selected.dataset.basis === overviewTimingBasis) return;
+    overviewTimingBasis = selected.dataset.basis;
+    $('#dashTimingBasis').querySelectorAll('button').forEach(button => setSwitchChoice(button, button === selected));
+    void loadOverviewTiming();
+  };
+  channelMemberPicker = setupChannelMemberPicker();
+  $('#channelMemberDimension').onclick = event => {
+    const button = event.target.closest('[data-member-dimension]');
+    if (!button || channelMemberDimension === button.dataset.memberDimension) return;
+    channelMemberDimension = button.dataset.memberDimension;
+    $('#channelMemberDimension').querySelectorAll('button').forEach(item =>
+      setSwitchChoice(item, item === button));
+    channelMemberPicker.close();
+    if (channelMemberDimension === 'current') channelMemberSelection.channel = '';
+    renderChannelMembers();
+  };
+  $('#channelTrendPeriod').onclick = event => {
+    const selected = event.target.closest('[data-period]');
+    if (!selected || selected.dataset.period === channelTrendPeriod) return;
+    channelTrendPeriod = selected.dataset.period;
+    $('#channelTrendPeriod').querySelectorAll('button').forEach(button =>
+      setSwitchChoice(button, button === selected));
+    renderChannelTrend();
+  };
   const periods = [...document.querySelectorAll('#dailyPeriod button')];
   periods.forEach(button => button.onclick = () => {
     if (trend.span === Number(button.dataset.days)) return;
     trend.span = Number(button.dataset.days);
-    periods.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    periods.forEach(item => setSwitchChoice(item, item === button));
     drawDailyVolume();
   });
   const dailyBases = [...document.querySelectorAll('#dailyBasis button')];
@@ -3764,7 +4890,7 @@ run(async function boot() {
     const basis = button.dataset.dateBasis;
     if (trend.basis === basis) return;
     trend.basis = basis;
-    dailyBases.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    dailyBases.forEach(item => setSwitchChoice(item, item === button));
     drawDailyVolume();
   });
   document.querySelectorAll('#trackTabs [data-mode]').forEach(btn => btn.onclick = () => {
@@ -3805,7 +4931,6 @@ run(async function boot() {
     list.addEventListener('pointerover', watchOrderIntent);
     list.addEventListener('focusin', watchOrderIntent);
   }
-  $('#showDetailed').onclick = () => openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   $('#openTrackAnalysis').hidden = ME.preview;
   $('#openTrackAnalysis').onclick = () => run(async () => {
     await loadTrackFilters();
@@ -3836,17 +4961,11 @@ run(async function boot() {
   };
   $('#channelDimension').onclick = event => {
     const button = event.target.closest('button[data-dimension]');
-    if (!CF || !button || channelDimension === button.dataset.dimension) return;
-    channelDimension = button.dataset.dimension;
-    channelComparisonExpanded = false;
-    syncChannelTimingControls();
-    syncFilterPreset(CF);
-    scheduleReport('channels', loadChannels);
-  };
-  $('#channelCompareToggle').onclick = () => {
-    if (renderedChannels?.dimension !== 'group') return;
-    channelComparisonExpanded = !channelComparisonExpanded;
-    renderChannelComparison(renderedChannels,channelRows);
+    if (!button || channelDimension === button.dataset.dimension) return;
+    if (!CF) channelTabOverride = button.dataset.dimension;
+    setChannelDimension(button.dataset.dimension);
+    if (CF) syncFilterPreset(CF);
+    showView('channels');
   };
   $('#channelDayMode').onclick = event => {
     const button = event.target.closest('button[data-day-mode]');
@@ -3855,6 +4974,8 @@ run(async function boot() {
     syncChannelTimingControls();
     syncFilterPreset(CF);
     if (renderedChannels) renderChannelRates(renderedChannels, channelRows);
+    renderChannelTrend();
+    renderChannelMembers();
   };
   $('#channelBasis').onclick = event => {
     const button = event.target.closest('button[data-basis]');
@@ -3922,6 +5043,7 @@ run(async function boot() {
   };
   $('#dClose').onclick = closeDrawer;
   $('#mask').onclick = closeDrawer;
+  $('#drawer').addEventListener('keydown', event => keepFocusInside(event, $('#drawer')));
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if ($('#drawer').classList.contains('on')) closeDrawer();
@@ -3939,4 +5061,5 @@ run(async function boot() {
   if (v === 'detailed') openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   else showView(routeView(v));
   window.addEventListener('resize', resizeVisibleCharts);
+  document.addEventListener('densitychange', resizeVisibleCharts);
 });
