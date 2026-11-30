@@ -137,7 +137,8 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  const version = /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+  const version = /^\/api\/channels(?:\?|$)/.test(path) ? 'channels-revision-v1:' :
+    /^\/api\/(?:overview(?:\/timing)?|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -218,12 +219,14 @@ function cacheClock(at) {
     hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false});
 }
 
-async function presentReport(key, path, render, options = {}, {force = false, oldVisible = false} = {}) {
+async function presentReport(key, path, render, options = {}, {force = false, oldVisible = false, requireCurrentRevision = false} = {}) {
   path = reportPath(path);
-  const id = Symbol(), generation = readGeneration;
+  const id = Symbol(), generation = readGeneration, revision = dataRevision;
   pendingRequests.set(key, id);
-  const current = () => pendingRequests.get(key) === id && generation === readGeneration;
-  const cached = reportRecord(path);
+  const current = () => pendingRequests.get(key) === id && generation === readGeneration &&
+    (!requireCurrentRevision || revision === dataRevision);
+  const saved = reportRecord(path);
+  const cached = !requireCurrentRevision || (revision && saved?.revision === revision) ? saved : null;
   if (cached) {
     render(cached.data);
     reportStatus(key, reportFresh(cached) && !force ? `更新于 ${cacheClock(cached.at)}` : `更新于 ${cacheClock(cached.at)} · 正在同步`);
@@ -354,7 +357,7 @@ async function refreshDataRevision() {
     }
     dataRevision = revision;
     revisionCheckedAt = performance.now();
-    if (changed && !document.querySelector('dialog[open]')) {
+    if (changed && (VIEW === 'channels' || !document.querySelector('dialog[open]'))) {
       if (usesFilterMeta()) revalidateMeta().catch(() => {});
       const refresh = {dash: loadDash, channels: loadChannels,
         track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
@@ -2203,6 +2206,7 @@ const channelDeliveryRate = (row, days) => channelDeliveryRates(row)?.[days];
 const CHANNEL_DIMENSIONS = {lastmile:'C 端渠道',group:'自定义渠道'};
 const CHANNEL_BASE_CRITERIA = {filters:{date_basis:DEFAULT_DATE_BASIS}, basis:'shipped', dimension:'lastmile'};
 let renderedChannels = null;
+let renderedChannelsRevision = '';
 let renderedChannelFilters = {};
 let channelsExportQuery = '';
 let channelTrendPeriod = 'month';
@@ -2598,7 +2602,7 @@ function renderChannelComparison(data, rows) {
 
 async function loadChannels() {
   if (!CF) {
-    if (!defaultFilterPreset('channels')) fetchReport(channelQuery({...CHANNEL_BASE_CRITERIA, dimension:channelDimension})).catch(() => {});
+    if (!defaultFilterPreset('channels')) fetchReport(channelQuery({...CHANNEL_BASE_CRITERIA, dimension:channelDimension}), {cache: 'no-store'}).catch(() => {});
     await loadChannelFilters();
   }
   if (!CF || VIEW !== 'channels' || !CF.validate()) return;
@@ -2607,15 +2611,16 @@ async function loadChannels() {
   const path = channelQuery(criteria);
   const loading = $('#channelLoading');
   const results = $('#channelResults');
-  const currentResult = renderedChannels?.dimension === dimension;
+  const currentResult = renderedChannels?.dimension === dimension && Boolean(dataRevision) && renderedChannelsRevision === dataRevision;
   results.hidden = !currentResult;
+  if (!currentResult) channelsExportQuery = '';
   loading.hidden = currentResult;
   loading.textContent = '正在读取渠道时效…';
   results.setAttribute('aria-busy', 'true');
   try {
     await presentReport('channels', path,
       d => { if (dimension === channelDimension && (d.dimension || 'lastmile') === dimension) renderChannels(d, filters, path); },
-      {signal: AbortSignal.timeout(18_000)}, {oldVisible: currentResult});
+      {cache: 'no-store', signal: AbortSignal.timeout(18_000)}, {oldVisible: currentResult, requireCurrentRevision: true});
   } catch (error) {
     if (VIEW === 'channels' && dimension === channelDimension) {
       loading.hidden = false;
@@ -2637,12 +2642,13 @@ function renderChannels(d, filters, path) {
   results.hidden = false;
   results.inert = false;
   results.setAttribute('aria-busy', 'false');
+  renderedChannelsRevision = dataRevision;
+  channelsExportQuery = d.rows?.length && !d.snapshotFiltersSkipped ? new URL(path, location.origin).search : '';
   if (renderedChannels === d) {
     if (d.dimension === 'group' && !renderedChannelMembers) refreshChannelMemberGroups(d);
     return;
   }
   renderedChannels = d;
-  channelsExportQuery = d.rows?.length && !d.snapshotFiltersSkipped ? new URL(path, location.origin).search : '';
   const dimension = d.dimension || 'lastmile';
   const dimensionLabel = CHANNEL_DIMENSIONS[dimension];
   $('#channelComparisonName').textContent = dimensionLabel + '时效对比';
