@@ -13,6 +13,7 @@ const trackTime = (local, utc) => local ||
   (utc && utc !== 'NaT' ? `${String(utc).replace('T', ' ').slice(0, 19)} UTC` : '时间未提供');
 const measure = (value, unit = '') => value == null ? '—' : fmt1(value) + unit;
 const DELIVERY_WINDOWS = [2, 3, 4, 5, 6, 7];
+const ATTAINMENT_CURVE_WINDOWS = [...DELIVERY_WINDOWS, 8, 9, 10];
 const deliveryRate = (row, days) => row.deliveryRates?.[days];
 const durationText = value => {
   if (value == null || !Number.isFinite(value) || value < 0) return '—';
@@ -131,6 +132,7 @@ function reportPath(path) {
 function reportStorageKey(path) {
   if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v2:' + (ME?.username || 'preview') + ':' + path;
   const version = path === metaPath ? 'quick-dates:' :
+    path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
@@ -4045,9 +4047,18 @@ function renderRegionalData(report, filters) {
 }
 
 let attainmentVisible = false, attainmentDimension = 'channels', attainmentReport, attainmentPath;
+let attainmentDayMode = 'calendar';
 const shippingNames = {overseas:'海外仓', domestic:'国内直邮', unknown:'未归类仓'};
 
 function setupAttainmentControls() {
+  const dayMode = $('#attainmentDayMode');
+  dayMode.onclick = event => {
+    const button = event.target.closest('button[data-day-mode]');
+    if (!button || button.dataset.dayMode === attainmentDayMode) return;
+    attainmentDayMode = button.dataset.dayMode;
+    dayMode.querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
+    if (attainmentReport) renderAttainmentCurve(attainmentReport);
+  };
   $('#attainmentDimension').onclick = event => {
     const button = event.target.closest('button[data-heat]');
     if (!button) return;
@@ -4067,6 +4078,7 @@ async function loadAttainment() {
     market:'us', detail:'attainment'}));
   const status = $('#attainmentStatus');
   if (path !== attainmentPath && !reportRecord(path)) {
+    attainmentReport = null;
     $('#usAttainmentChart').hidden = true;
     $('#attainmentBody').innerHTML = '';
     status.textContent = '正在统计当前筛选的妥投率…';
@@ -4076,10 +4088,8 @@ async function loadAttainment() {
     return await presentReport('attainment', path, report => {
       if (VIEW !== 'us' || usView.market !== 'us' || path !== attainmentPath) return;
       attainmentReport = report;
-      $('#usAttainmentChart').hidden = !report.overall.orders;
-      status.textContent = '按签出日统计 · 自然日 · ' + fmt(report.overall.orders) + ' 单';
       renderAttainmentHeat(report);
-      void drawAttainmentCurve(report);
+      renderAttainmentCurve(report);
     });
   } catch {
     if (VIEW !== 'us' || usView.market !== 'us' || path !== attainmentPath) return;
@@ -4087,6 +4097,15 @@ async function loadAttainment() {
     retry.onclick = () => run(loadAttainment);
     status.replaceChildren('妥投率暂时无法载入。 ', retry);
   }
+}
+
+function renderAttainmentCurve(report) {
+  const mode = CHANNEL_DAY_LABELS[attainmentDayMode];
+  $('#attainmentStatus').textContent = '按签出日统计 · ' + mode + ' · ' + fmt(report.overall.orders) + ' 单';
+  const chart = $('#usAttainmentChart');
+  chart.hidden = !report.overall.orders;
+  chart.setAttribute('aria-label', '美国整体、海外仓和国内直邮的 2 至 10 天累计妥投率（' + mode + '）');
+  void drawAttainmentCurve(report);
 }
 
 function renderAttainmentHeat(report) {
@@ -4108,6 +4127,7 @@ async function drawAttainmentCurve(report) {
   try { await loadChartLibrary(); } catch { return; }
   if (VIEW !== 'us' || usView.market !== 'us' || report !== attainmentReport || !report.overall.orders) return;
   $('#usAttainmentChart').hidden = false;
+  const rateKey = attainmentDayMode === 'workday' ? 'workdayRates' : 'rates';
   const series = [
     ['整体', report.overall, chartTheme.ink, 'bottom'],
     ['海外仓', report.shipping.overseas, chartTheme.accent, 'top'],
@@ -4115,18 +4135,19 @@ async function drawAttainmentCurve(report) {
     ['未归类仓', report.shipping.unknown, chartTheme.muted, 'top'],
   ].filter(([,values]) => values?.orders);
   const chart = initChart('usAttainmentChart');
+  const selected = chart.getOption()?.legend?.[0]?.selected;
   chart.resize();
   chart.setOption({
     animation: chartMotion, animationDuration:220, animationDurationUpdate:140,
     grid:{left:16,right:20,top:44,bottom:8,containLabel:true},
-    legend:{top:0,textStyle:{color:chartTheme.muted}},
+    legend:{top:0,selected,textStyle:{color:chartTheme.muted}},
     tooltip:{...chartTip,trigger:'axis',valueFormatter:value => measure(value,'%')},
-    xAxis:{type:'category',boundaryGap:false,data:DELIVERY_WINDOWS.map(day => day + ' 天'),axisLabel:{color:chartTheme.muted}},
+    xAxis:{type:'category',boundaryGap:true,data:ATTAINMENT_CURVE_WINDOWS.map(day => day + ' 天'),axisLabel:{color:chartTheme.muted}},
     yAxis:{type:'value',min:0,max:100,splitNumber:5,axisLabel:{formatter:'{value}%',color:chartTheme.muted},
       splitLine:{lineStyle:{color:chartTheme.grid}}},
-    series:series.map(([name,values,color,position]) => ({name,type:'line',smooth:0.25,smoothMonotone:'x',symbol:'circle',symbolSize:7,
-      data:DELIVERY_WINDOWS.map(day => {
-        const value = values.rates[day];
+    series:series.map(([name,values,color,position]) => ({name,type:'line',smooth:false,symbol:'circle',symbolSize:7,
+      data:ATTAINMENT_CURVE_WINDOWS.map(day => {
+        const value = values[rateKey]?.[day] ?? null;
         return name === '国内直邮' && value >= 10 ? {value,label:{position:'bottom'}} : value;
       }), itemStyle:{color},
       label:{show:true,position,color,fontSize:11,formatter:params => measure(params.value,'%')},

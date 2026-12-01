@@ -451,12 +451,17 @@
           <div class="workspace-stack" id="usAttainment" hidden>
             <section class="card plot-card" aria-labelledby="attainmentTitle">
               <div class="ct"><div><h2 id="attainmentTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>美国整体时效达成曲线</h2>
-                <p class="tip" id="attainmentStatus" role="status">正在读取妥投率…</p></div></div>
-              <div class="chart attainment-chart" id="usAttainmentChart" role="img" aria-label="美国整体、海外仓和国内直邮的 2 至 7 天累计妥投率"></div>
+                <p class="tip" id="attainmentStatus" role="status">正在读取妥投率…</p></div>
+                <div class="tabs period-tabs segmented-switch" id="attainmentDayMode" role="radiogroup" aria-label="时效达成曲线日历口径">
+                  <button type="button" data-day-mode="calendar" role="radio" aria-checked="true" tabindex="0">自然日</button>
+                  <button type="button" data-day-mode="workday" role="radio" aria-checked="false" tabindex="-1">工作日</button>
+                </div>
+              </div>
+              <div class="chart attainment-chart" id="usAttainmentChart" role="img" aria-label="美国整体、海外仓和国内直邮的 2 至 10 天累计妥投率"></div>
             </section>
             <section class="card table-card" aria-labelledby="attainmentHeatTitle">
               <div class="ct table-head">
-                <h2 id="attainmentHeatTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>美国妥投率热力图</h2>
+                <h2 id="attainmentHeatTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>美国妥投率热力图（自然日）</h2>
                 <div class="toolbar">
                   <div class="tabs period-tabs segmented-switch" id="attainmentDimension" role="radiogroup" aria-label="热力图维度">
                     <button type="button" data-heat="channels" role="radio" aria-checked="true" tabindex="0">按渠道</button>
@@ -886,6 +891,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=quick-date-ranges" defer></script>
+<script src="/static/app.js?v=attainment-10-days" defer></script>
 </body>
 </html>
