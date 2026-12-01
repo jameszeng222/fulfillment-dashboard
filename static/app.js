@@ -130,7 +130,8 @@ function reportPath(path) {
 
 function reportStorageKey(path) {
   if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v2:' + (ME?.username || 'preview') + ':' + path;
-  const version = /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+  const version = path === metaPath ? 'quick-dates:' :
+    /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -922,8 +923,17 @@ function makeFilters(host, defs, onChange) {
   const refs = {};
   const defaults = new Map();
   const cancelSearches = [];
-  let timeRange;
+  let timeRange, datePreset;
+  const syncDatePreset = () => {
+    if (!datePreset) return;
+    const explicit = Boolean(refs.start.value || refs.end.value || refs.month.value.length || refs.week.value.length);
+    const custom = datePreset.querySelector('option[value="custom"]');
+    custom.hidden = !explicit;
+    if (explicit) datePreset.value = 'custom';
+    else if (datePreset.value === 'custom') datePreset.value = defaults.get(datePreset.dataset.key);
+  };
   const change = (...args) => {
+    syncDatePreset();
     if (!timeRange || timeRange.validate()) {
       onChange(...args);
       syncFilterPreset(refs);
@@ -976,7 +986,14 @@ function makeFilters(host, defs, onChange) {
           const t = (o && typeof o === 'object') ? (o.t != null ? o.t : o.v) : o;
           return `<option value="${esc(v)}">${esc(t)}</option>`;
         }).join('');
-      s.onchange = () => { d.onChange?.(); change(1); };
+      s.onchange = () => {
+        if (s === datePreset && s.value !== 'custom') {
+          refs.start.value = refs.end.value = '';
+          refs.month.value = refs.week.value = [];
+        }
+        change(1);
+      };
+      if (d.type === 'date-preset') datePreset = s;
       if (d.defaultValue != null) {
         s.value = d.defaultValue;
         defaults.set(d.key, d.defaultValue);
@@ -1006,7 +1023,9 @@ function makeFilters(host, defs, onChange) {
   Object.defineProperties(refs, {
     validate: {value: () => !timeRange || timeRange.validate()},
     cancelSearch: {value: () => cancelSearches.forEach(cancel => cancel())},
+    syncDatePreset: {value: syncDatePreset},
   });
+  syncDatePreset();
   return refs;
 }
 
@@ -1014,9 +1033,20 @@ function readF(refs) {
   const o = {};
   for (const [key, control] of Object.entries(refs)) {
     const value = control?.value;
-    if (key !== '_info' && (Array.isArray(value) ? value.length > 0 : value)) o[key] = value;
+    if (key === '_info' || (key === 'range_days' && value === 'custom')) continue;
+    if (Array.isArray(value) ? value.length > 0 : value) o[key] = value;
   }
   return o;
+}
+
+function readTimedFilters(refs) {
+  const {range_days, ...filters} = readF(refs);
+  if (!range_days) return filters;
+  const latest = META.dateOptions?.[filters.date_basis]?.latest || META.range.end;
+  if (!isCalendarDate(latest)) return filters;
+  const start = new Date(latest + 'T00:00:00Z');
+  start.setUTCDate(start.getUTCDate() - Number(range_days) + 1);
+  return {...filters, start:start.toISOString().slice(0,10), end:latest};
 }
 
 function qs(o, page, size) {
@@ -1211,8 +1241,15 @@ function updateDateOptions(filters, basis) {
   }
 }
 
-function commonDateFilters() {
+function quickDateFilter(key = 'range_days', defaultValue = '') {
+  return {type:'date-preset', key, label:'统计周期', defaultValue,
+    options:[...['7','14','30','60','90'].map(value => ({v:value,t:'近 ' + value + ' 天'})),
+      {v:key === 'days' ? '0' : '',t:'全部日期'},{v:'custom',t:'自定义日期'}]};
+}
+
+function commonDateFilters(datePreset = quickDateFilter()) {
   return [
+    datePreset,
     dateBasisFilter(),
     { type: 'time-range' },
     ...Object.entries(commonFilterLabels).map(([key, label]) =>
@@ -1246,7 +1283,7 @@ async function loadDash() {
     host.insertBefore(timing, host.querySelector('.grow'));
     timing.hidden = false;
   }
-  const f = readF(DF);
+  const f = readTimedFilters(DF);
   updateDateOptions(DF, f.date_basis);
   if (initial) {
     if (renderedDash) syncOverviewFilterNote(renderedDash);
@@ -1758,6 +1795,7 @@ function openTracking(values = {}) {
   Object.entries(TF).forEach(([key, control]) => {
     if (key !== '_info' && key !== 'date_basis') control.value = values[key] || '';
   });
+  TF.syncDatePreset();
   if (!ME.preview) updateSubstates(TF);
   syncFilterPreset(TF);
   setTrackMode('tracking');
@@ -1887,7 +1925,7 @@ async function analyzeTrack({interpret = false} = {}) {
 }
 
 function openTrackAnalysis() {
-  const {sort, ...selection} = readF(TF || {});
+  const {sort, ...selection} = readTimedFilters(TF || {});
   trackAnalysisScope = Object.fromEntries(new URLSearchParams(qs(selection)));
   const scopeItems = [
     ...(selection.pf || []).map(platformName),
@@ -1935,7 +1973,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
     await loadTrackFilters();
     if (!TF || VIEW !== 'track' || trackMode !== 'tracking') return;
   } else if (!TF) run(loadTrackFilters);
-  const filters = readF(TF || {});
+  const filters = readTimedFilters(TF || {});
   let f = {sort: filters.resolved_only ? '解决时间' : '签出时间', ...filters};
   const query = f.q?.trim();
   const {q, sort, ...scope} = f;
@@ -1963,6 +2001,8 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
       if (!broad || VIEW !== 'track' || trackMode !== 'tracking') return;
       if (broad.total) {
         for (const key of Object.keys(scope)) TF[key].value = key === 'date_basis' ? DEFAULT_DATE_BASIS : '';
+        TF.range_days.value = '';
+        TF.syncDatePreset();
         updateDateOptions(TF, DEFAULT_DATE_BASIS);
         updateSubstates(TF);
         syncFilterPreset(TF);
@@ -2089,7 +2129,7 @@ async function loadAlerts(page = 1) {
   await loadMeta();
   if (VIEW !== 'track' || trackMode !== mode) return;
   prepareAlerts();
-  const params = qs({ ...readF(AF), view: archived ? 'archive' : 'pending' }, page, alertPageSize[mode]);
+  const params = qs({ ...readTimedFilters(AF), view: archived ? 'archive' : 'pending' }, page, alertPageSize[mode]);
   const d = await latest('alerts', '/api/alerts?' + params);
   if (!d || VIEW !== 'track' || trackMode !== mode) return;
   if (!d.rows.length && d.total && page > 1) return loadAlerts(Math.ceil(d.total / d.size));
@@ -2227,7 +2267,7 @@ async function exportAlertDetails(scope) {
   await loadMeta();
   if (VIEW !== 'track' || trackMode !== mode || !['alerts', 'archive'].includes(mode)) return;
   prepareAlerts();
-  return fetchExport('/api/alerts?' + qs({...readF(AF), view: mode === 'archive' ? 'archive' : 'pending'}), scope);
+  return fetchExport('/api/alerts?' + qs({...readTimedFilters(AF), view: mode === 'archive' ? 'archive' : 'pending'}), scope);
 }
 
 function alertTarget({order_no, rule, first_seen_at, history_id, handle_at}) {
@@ -2337,6 +2377,7 @@ function applySavedFilters(refs, values, base) {
       if (control instanceof HTMLSelectElement && control.selectedIndex < 0) control.value = base[key] || '';
     }
   }
+  refs.syncDatePreset?.();
   refs.validate?.();
 }
 
@@ -2678,7 +2719,7 @@ async function loadChannels() {
     await loadChannelFilters();
   }
   if (!CF || VIEW !== 'channels' || !CF.validate()) return;
-  const criteria = {filters:readF(CF), basis:channelBasis, dimension:channelDimension};
+  const criteria = {filters:readTimedFilters(CF), basis:channelBasis, dimension:channelDimension};
   const {dimension, filters} = criteria;
   const loading = $('#channelLoading');
   const results = $('#channelResults');
@@ -3363,13 +3404,7 @@ function setSkuCategory(name) {
 }
 
 function syncSkuDateFilters() {
-  const {days,start,end,month,week,date_basis} = skuFilters;
-  updateDateOptions(skuFilters,date_basis.value);
-  const explicit = start.value || end.value || month.value.length || week.value.length;
-  const custom = Array.from(days.options).find(option => option.value === 'custom');
-  if (explicit) days.value = 'custom';
-  else if (days.value === 'custom') days.value = '30';
-  custom.hidden = !explicit;
+  updateDateOptions(skuFilters,skuFilters.date_basis.value);
 }
 
 async function loadSku() {
@@ -3381,15 +3416,7 @@ async function loadSku() {
       if (!skuFilters) {
         const host = $('#skuFilters');
         skuFilters = makeFilters(host, [
-          {type:'select', key:'days', label:'统计周期', defaultValue:'30',
-            options:[...['7','14','30','60','90'].map(value => ({v:value,t:'近 ' + value + ' 天'})),
-              {v:'0',t:'全部日期'},{v:'custom',t:'自定义日期'}],
-            onChange:() => {
-              if (skuFilters.days.value === 'custom') return;
-              skuFilters.start.value = skuFilters.end.value = '';
-              skuFilters.month.value = skuFilters.week.value = [];
-            }},
-          ...commonDateFilters(),
+          ...commonDateFilters(quickDateFilter('days','30')),
           {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
         ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
         skuFilters._info.hidden = true;
@@ -3736,10 +3763,13 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
         state:$('#trackExceptionState'), q:$('#trackExceptionSearch')};
     }
     const filters = {...readF(exceptionFilters), q:exceptionFilters.q.value.trim()};
-    const path = '/api/channel-track-exceptions?' + qs(filters, page, size);
+    const endpoint = '/api/channel-track-exceptions?';
+    const exportPath = endpoint + qs(filters);
+    if (exceptionDownloadPath !== exportPath) exceptionDownloadPath = null;
+    const path = endpoint + qs(filters, page, size);
     data = await latest('trackExceptions', path,
       {signal: AbortSignal.timeout(20_000)});
-    if (data && VIEW === 'track' && trackMode === 'special-tracking') exceptionDownloadPath = path;
+    if (data && VIEW === 'track' && trackMode === 'special-tracking') exceptionDownloadPath = exportPath;
   } catch (error) {
     if (VIEW === 'track' && trackMode === 'special-tracking') status.textContent = error.message;
     return;
@@ -3749,7 +3779,8 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   if (data.page > lastPage) return loadTrackExceptions(lastPage, data.size);
   exceptionPageSize = data.size;
   renderTrackRuleCards(data.counts);
-  status.textContent = `出库自 ${data.from} 起 · 截至 ${syncTime(data.asof)} · 共 ${fmt(data.total)} 条`;
+  const dateRange = data.from ? `出库自 ${data.from} 起` : '全部出库日期';
+  status.textContent = `${dateRange} · 截至 ${syncTime(data.asof)} · 共 ${fmt(data.total)} 条`;
   $('#trackExceptionBody').innerHTML = data.rows.map(row => `<tr>
     <td>${orderButton(row.order_no, row.waybill)}</td>
     <td><b>${esc(row.name)}</b><small class="cell-sub"><span class="badge ${row.state === 'late' ? 'h' : 'purple'}">
@@ -3967,7 +3998,7 @@ async function loadUs() {
     usView.basis = $('#usBasis').value = 'shipped';
     syncFilterPreset(UF);
   }
-  const filters = readF(UF);
+  const filters = readTimedFilters(UF);
   updateDateOptions(UF, filters.date_basis);
   const status = $('#usStatus');
   const path = '/api/regional-analysis?' + qs({...filters, market: usView.market, basis: usView.basis, dimension: usView.dimension});
@@ -4093,7 +4124,7 @@ async function drawAttainmentCurve(report) {
     xAxis:{type:'category',boundaryGap:false,data:DELIVERY_WINDOWS.map(day => day + ' 天'),axisLabel:{color:chartTheme.muted}},
     yAxis:{type:'value',min:0,max:100,splitNumber:5,axisLabel:{formatter:'{value}%',color:chartTheme.muted},
       splitLine:{lineStyle:{color:chartTheme.grid}}},
-    series:series.map(([name,values,color,position]) => ({name,type:'line',symbol:'circle',symbolSize:7,
+    series:series.map(([name,values,color,position]) => ({name,type:'line',smooth:0.25,smoothMonotone:'x',symbol:'circle',symbolSize:7,
       data:DELIVERY_WINDOWS.map(day => {
         const value = values.rates[day];
         return name === '国内直邮' && value >= 10 ? {value,label:{position:'bottom'}} : value;

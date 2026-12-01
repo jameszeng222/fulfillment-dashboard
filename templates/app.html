@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=split-analysis-filters">
+<link rel="stylesheet" href="/static/app.css?v=quick-date-ranges">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -259,9 +259,10 @@
                   <option value="late">节点超时</option><option value="missing">超时未见节点</option></select>
                 <select id="trackExceptionDays" aria-label="按出库日期回看"><option value="7">近 7 天出库</option>
                   <option value="14">近 14 天出库</option><option value="30" selected>近 30 天出库</option>
-                  <option value="60">近 60 天出库</option><option value="90">近 90 天出库</option></select>
+                  <option value="60">近 60 天出库</option><option value="90">近 90 天出库</option>
+                  <option value="0">全部日期</option></select>
                 <button type="button" class="btn ghost sm" id="refreshTrackExceptions">刷新</button>
-                <div id="trackExceptionExport"></div>
+                <div id="trackExceptionExport" class="track-exception-export"></div>
               </div>
             </div>
             <div class="tblwrap"><table class="tbl track-exception-table">
@@ -885,6 +886,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=split-analysis-linked-charts" defer></script>
+<script src="/static/app.js?v=quick-date-ranges" defer></script>
 </body>
 </html>

@@ -1044,7 +1044,7 @@ button, input, select { accent-color: var(--brand); }
 .masthead .nav button .ui-icon { display: inline-block; width: 24px; height: 24px; }
 .masthead .sidefoot { gap: 8px; }
 .masthead .sidefoot .who, .report-cache-status, .date-tag { font-size: 14px; }
-.masthead .sidefoot :is(.who,.btn,select) { font-weight: 700; }
+.masthead .sidefoot :is(.who,.btn,select) { font-weight: 400; }
 .theme-picker { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink2); }
 .theme-control { display: inline-flex; align-items: center; position: relative; }
 .theme-control select, #interfaceDensity {
@@ -1482,7 +1482,7 @@ button, input, select { accent-color: var(--brand); }
 :root[data-density="90"] { --filter-box-width: 144px; }
 :root[data-density="82"] { --filter-box-width: 136px; }
 .filters :is(.multi-trigger,.filter-select,.calendar-trigger,input[type="time"],.filter-reset),
-.track-exception-filters select, .us-basis select, #slaGroupFilter .multi-trigger {
+.us-basis select, #slaGroupFilter .multi-trigger {
   box-sizing: border-box;
   inline-size: var(--filter-box-width);
   flex: 0 0 auto;
@@ -1513,11 +1513,15 @@ button, input, select { accent-color: var(--brand); }
 .filters .multi-trigger .multi-caret { margin-inline-start: auto; }
 .filters .filter-reset { justify-content: center; }
 .filters .filter-search :is(input[type="search"],.btn),
-.track-exception-filters :is(.btn,input[type="search"]),
+.track-exception-filters :is(select,.btn,input[type="search"]),
 #slaGroupFilter input[type="search"] {
   block-size: var(--filter-box-height);
   min-block-size: var(--filter-box-height);
 }
+.track-exception-filters { gap: 8px; justify-content: flex-end; }
+.track-exception-filters select { inline-size: auto; min-inline-size: 0; field-sizing: content; }
+.track-exception-filters > .search-field { flex: 1 1 200px; }
+.track-exception-export { display: flex; }
 .channel-compare-expand { border: 0; padding-inline: 20px; }
 .channel-member-content { display: block; }
 .channel-member-table { max-height: 480px; }

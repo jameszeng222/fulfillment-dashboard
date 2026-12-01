@@ -196,6 +196,7 @@ def _fact_meta(_snapshot):
                 "month": [{"v": period, "t": period, "n": count} for period, count in sorted(months.items())],
                 "week": [{**week, "n": weeks[index]} for index, week in enumerate(dimension_counts["week"])],
                 "total": sum(months.values()),
+                "latest": max((day for day, _ in days), default=None),
             }
         missing_last_mile = con.execute(
             f"SELECT count(*) FROM {facts} WHERE coalesce(C端承运商,'')=''"

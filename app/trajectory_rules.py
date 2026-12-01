@@ -274,6 +274,9 @@ def _compute(_snapshot, payload, group_payload, start_day, asof):
     config = Configuration.model_validate_json(payload)
     groups = json.loads(group_payload)
     counts, rows = [], []
+    lower_bound = "o.签出时间>=? AND " if start_day is not None else ""
+    time_args = [start_day] if start_day is not None else []
+    time_args.append(asof.astimezone(BEIJING).replace(tzinfo=None))
     with core.duck() as con:
         facts = core.active_facts(core.order_facts(con))
         for rule in config.rules:
@@ -290,9 +293,9 @@ def _compute(_snapshot, payload, group_payload, start_day, asof):
                 SELECT o.履约单号 AS order_no, o.单号归一 AS number, o.快递单号 AS waybill, coalesce(o.仓库,'') AS warehouse,
                        o.当前渠道 AS channel, o.C端承运商 AS lastmile, o.签出时间 AS shipped_at
                 FROM {facts} o
-                WHERE o.签出时间>=? AND o.签出时间<=?
+                WHERE {lower_bound}o.签出时间<=?
                   AND nullif(o.单号归一,'') IS NOT NULL AND ({scope or 'TRUE'}) {location_filter}
-            """, [start_day, asof.astimezone(BEIJING).replace(tzinfo=None), *args])
+            """, [*time_args, *args])
             events, checks = _events_and_checks(con, rule)
             tally = {"rule": rule.key, "name": rule.name, "late": 0, "missing": 0, "unverified": 0, "unknown_clock": 0}
             columns = ("order_no", "number", "waybill", "warehouse", "channel", "lastmile", "shipped_at")
@@ -312,7 +315,7 @@ def _compute(_snapshot, payload, group_payload, start_day, asof):
 
 
 @router.get("/channel-track-exceptions")
-def exceptions(request: Request, days: int = Query(30, ge=1, le=90), rule: str = "", q: str = "",
+def exceptions(request: Request, days: int = Query(30, ge=0, le=90), rule: str = "", q: str = "",
                state: Literal["", "late", "missing"] = "",
                page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100),
                export: Literal["all", "tracks"] | None = None):
@@ -321,7 +324,7 @@ def exceptions(request: Request, days: int = Query(30, ge=1, le=90), rule: str =
         settings = configuration(db)
         groups = channel_groups.load(db)["groups"]
     asof = datetime.now(UTC).replace(second=0, microsecond=0)
-    start_day = asof.astimezone(BEIJING).date() - timedelta(days=days - 1)
+    start_day = asof.astimezone(BEIJING).date() - timedelta(days=days - 1) if days else None
     counts, rows = _compute(core.snapshot_key(), settings.model_dump_json(), json.dumps(groups), start_day, asof)
     key = q.strip().casefold()
     matches = [item for item in rows if (not rule or item["rule"] == rule) and (not state or item["state"] == state) and
@@ -344,4 +347,4 @@ def exceptions(request: Request, days: int = Query(30, ge=1, le=90), rule: str =
         return alert_export.download(content, filename + "-含完整轨迹", events=pairs, details="特殊轨迹明细.csv")
     offset = (page - 1) * size
     return {"rows": matches[offset:offset+size], "counts": counts, "total": len(matches),
-            "page": page, "size": size, "from": start_day.isoformat(), "asof": asof.isoformat()}
+            "page": page, "size": size, "from": start_day.isoformat() if start_day else None, "asof": asof.isoformat()}
