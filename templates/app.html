@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=sku-attainment">
+<link rel="stylesheet" href="/static/app.css?v=20261130-hub-geist-menu">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -79,10 +79,18 @@
         <option value="82" aria-label="82% 紧凑">82%</option>
       </select>
       <div class="who" id="who">—</div>
-      <a class="btn ghost sm intent-action" id="siteAccess" href="/my-access" hidden>我的权限</a>
-      <a class="btn ghost sm intent-action" id="cloudSharing" href="/sharing" hidden>邀请同事</a>
-      <a class="btn ghost sm intent-action" id="opsAssistant" href="/assistant.html" hidden>智能助手</a>
-      <button type="button" class="btn ghost sm intent-action" id="logout" hidden>退出登录</button>
+      <div class="account-menu" id="accountMenu" hidden>
+        <button type="button" id="accountTrigger" class="account-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="accountPanel">
+          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.25"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></svg>
+          <span>账号</span><svg class="ui-icon account-chevron" aria-hidden="true"><use href="#i-down"/></svg>
+        </button>
+        <div class="account-panel" id="accountPanel" role="menu" aria-labelledby="accountTrigger" hidden>
+          <a id="siteAccess" role="menuitem" tabindex="-1" href="/my-access" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></svg><span>我的权限</span></a>
+          <a id="cloudSharing" role="menuitem" tabindex="-1" href="/sharing" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg><span>邀请同事</span></a>
+          <div id="accountDivider" role="separator" hidden></div>
+          <button type="button" id="logout" role="menuitem" tabindex="-1" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M11 4H5v16h6m-2-8h11m-4-4 4 4-4 4"/></svg><span>退出登录</span></button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -837,6 +845,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=20261130-hub-main-sync" defer></script>
+<script src="/static/app.js?v=20261130-hub-channel-revision" defer></script>
 </body>
 </html>

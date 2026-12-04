@@ -137,7 +137,8 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  const version = /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+  const version = /^\/api\/channels(?:\?|$)/.test(path) ? 'channels-revision-v1:' :
+    /^\/api\/(?:overview(?:\/timing)?|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -218,12 +219,14 @@ function cacheClock(at) {
     hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false});
 }
 
-async function presentReport(key, path, render, options = {}, {force = false, oldVisible = false} = {}) {
+async function presentReport(key, path, render, options = {}, {force = false, oldVisible = false, requireCurrentRevision = false} = {}) {
   path = reportPath(path);
-  const id = Symbol(), generation = readGeneration;
+  const id = Symbol(), generation = readGeneration, revision = dataRevision;
   pendingRequests.set(key, id);
-  const current = () => pendingRequests.get(key) === id && generation === readGeneration;
-  const cached = reportRecord(path);
+  const current = () => pendingRequests.get(key) === id && generation === readGeneration &&
+    (!requireCurrentRevision || revision === dataRevision);
+  const saved = reportRecord(path);
+  const cached = !requireCurrentRevision || (revision && saved?.revision === revision) ? saved : null;
   if (cached) {
     render(cached.data);
     reportStatus(key, reportFresh(cached) && !force ? `更新于 ${cacheClock(cached.at)}` : `更新于 ${cacheClock(cached.at)} · 正在同步`);
@@ -354,7 +357,7 @@ async function refreshDataRevision() {
     }
     dataRevision = revision;
     revisionCheckedAt = performance.now();
-    if (changed && !document.querySelector('dialog[open]')) {
+    if (changed && (VIEW === 'channels' || !document.querySelector('dialog[open]'))) {
       if (usesFilterMeta()) revalidateMeta().catch(() => {});
       const refresh = {dash: loadDash, channels: loadChannels,
         track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
@@ -2203,6 +2206,7 @@ const channelDeliveryRate = (row, days) => channelDeliveryRates(row)?.[days];
 const CHANNEL_DIMENSIONS = {lastmile:'C 端渠道',group:'自定义渠道'};
 const CHANNEL_BASE_CRITERIA = {filters:{date_basis:DEFAULT_DATE_BASIS}, basis:'shipped', dimension:'lastmile'};
 let renderedChannels = null;
+let renderedChannelsRevision = '';
 let renderedChannelFilters = {};
 let channelsExportQuery = '';
 let channelTrendPeriod = 'month';
@@ -2598,7 +2602,7 @@ function renderChannelComparison(data, rows) {
 
 async function loadChannels() {
   if (!CF) {
-    if (!defaultFilterPreset('channels')) fetchReport(channelQuery({...CHANNEL_BASE_CRITERIA, dimension:channelDimension})).catch(() => {});
+    if (!defaultFilterPreset('channels')) fetchReport(channelQuery({...CHANNEL_BASE_CRITERIA, dimension:channelDimension}), {cache: 'no-store'}).catch(() => {});
     await loadChannelFilters();
   }
   if (!CF || VIEW !== 'channels' || !CF.validate()) return;
@@ -2607,15 +2611,16 @@ async function loadChannels() {
   const path = channelQuery(criteria);
   const loading = $('#channelLoading');
   const results = $('#channelResults');
-  const currentResult = renderedChannels?.dimension === dimension;
+  const currentResult = renderedChannels?.dimension === dimension && Boolean(dataRevision) && renderedChannelsRevision === dataRevision;
   results.hidden = !currentResult;
+  if (!currentResult) channelsExportQuery = '';
   loading.hidden = currentResult;
   loading.textContent = '正在读取渠道时效…';
   results.setAttribute('aria-busy', 'true');
   try {
     await presentReport('channels', path,
       d => { if (dimension === channelDimension && (d.dimension || 'lastmile') === dimension) renderChannels(d, filters, path); },
-      {signal: AbortSignal.timeout(18_000)}, {oldVisible: currentResult});
+      {cache: 'no-store', signal: AbortSignal.timeout(18_000)}, {oldVisible: currentResult, requireCurrentRevision: true});
   } catch (error) {
     if (VIEW === 'channels' && dimension === channelDimension) {
       loading.hidden = false;
@@ -2637,12 +2642,13 @@ function renderChannels(d, filters, path) {
   results.hidden = false;
   results.inert = false;
   results.setAttribute('aria-busy', 'false');
+  renderedChannelsRevision = dataRevision;
+  channelsExportQuery = d.rows?.length && !d.snapshotFiltersSkipped ? new URL(path, location.origin).search : '';
   if (renderedChannels === d) {
     if (d.dimension === 'group' && !renderedChannelMembers) refreshChannelMemberGroups(d);
     return;
   }
   renderedChannels = d;
-  channelsExportQuery = d.rows?.length && !d.snapshotFiltersSkipped ? new URL(path, location.origin).search : '';
   const dimension = d.dimension || 'lastmile';
   const dimensionLabel = CHANNEL_DIMENSIONS[dimension];
   $('#channelComparisonName').textContent = dimensionLabel + '时效对比';
@@ -4763,6 +4769,66 @@ function closeDrawer() {
   if (drawerTrigger?.isConnected) drawerTrigger.focus({preventScroll: true});
 }
 
+function setupAccountMenu(root) {
+  const trigger = $('#accountTrigger'), panel = $('#accountPanel');
+  const items = () => [...panel.querySelectorAll('[role="menuitem"]:not([hidden])')];
+  let typed = '', lastKey = 0;
+  const place = () => {
+    if (panel.hidden) return;
+    const box = trigger.getBoundingClientRect();
+    panel.dataset.above = String(box.bottom + panel.offsetHeight + 8 > window.innerHeight && box.top > panel.offsetHeight + 8);
+  };
+  const close = (restore = false) => {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restore) trigger.focus();
+  };
+  function open(last = false) {
+    const available = items();
+    if (!available.length) return;
+    typed = '';
+    panel.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    place();
+    available[last ? available.length - 1 : 0].focus();
+  }
+  trigger.addEventListener('click', () => panel.hidden ? open() : close(true));
+  trigger.addEventListener('keydown', event => {
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    open(event.key === 'ArrowUp');
+  });
+  panel.addEventListener('keydown', event => {
+    const available = items(), index = available.indexOf(document.activeElement);
+    if (event.key === 'Tab') { close(true); return; }
+    if (event.key === 'Escape') { event.preventDefault(); close(true); return; }
+    let next;
+    if (event.key === 'ArrowDown') next = (index + 1) % available.length;
+    else if (event.key === 'ArrowUp') next = (index + available.length - 1) % available.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = available.length - 1;
+    else if (event.key === ' ' && document.activeElement.matches('a')) {
+      event.preventDefault(); document.activeElement.click(); return;
+    } else if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const now = Date.now();
+      typed = (now - lastKey < 500 ? typed : '') + event.key.toLocaleLowerCase();
+      lastKey = now;
+      const order = [...available.slice(index + 1), ...available.slice(0, index + 1)];
+      const candidate = order.find(item => item.textContent.trim().toLocaleLowerCase().startsWith(typed));
+      next = available.indexOf(candidate);
+    } else return;
+    event.preventDefault();
+    if (next >= 0) available[next]?.focus();
+  });
+  panel.addEventListener('click', event => {
+    if (event.target.closest('[role="menuitem"]')) close(true);
+  });
+  document.addEventListener('pointerdown', event => { if (!root.contains(event.target)) close(); });
+  document.addEventListener('focusin', event => { if (!root.contains(event.target)) close(); });
+  window.addEventListener('resize', place);
+}
+
 /* ================= 启动 ================= */
 const themedCharts = {
   dash: loadOverviewCharts,
@@ -4806,22 +4872,24 @@ run(async function boot() {
   }
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
     (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
-  $('#opsAssistant').hidden = !ME.opsAssistant;
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
   for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
     document.getElementById(id).hidden = !can('export');
   }
+  const accountMenu = $('#accountMenu');
   const accessLink = $('#siteAccess');
-  if (accessLink) {
-    accessLink.hidden = !ME.siteAccess;
-    if (ME.siteAccess && ME.role === 'admin') {
-      accessLink.href = '/permissions';
-      accessLink.textContent = '权限管理';
-    }
+  const canSignOut = !ME.preview && !ME.openTest;
+  accessLink.hidden = !ME.siteAccess;
+  if (ME.siteAccess && ME.role === 'admin') {
+    accessLink.href = '/permissions';
+    accessLink.querySelector('span').textContent = '权限管理';
   }
   $('#cloudSharing').hidden = !ME.cloudSharing;
-  $('#logout').hidden = ME.preview || ME.openTest;
+  $('#logout').hidden = !canSignOut;
+  accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
+  $('#accountDivider').hidden = !(canSignOut && (ME.siteAccess || ME.cloudSharing));
+  setupAccountMenu(accountMenu);
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
   if (ME.preview) {
     for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '#openPending',

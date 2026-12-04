@@ -1055,6 +1055,29 @@ button, input, select { accent-color: var(--brand); }
 .theme-swatch, .theme-control .theme-chevron { position: absolute; pointer-events: none; }
 .theme-swatch { inset-inline-start: 12px; width: 12px; height: 12px; border: 1px solid var(--brand); border-radius: 50%; background: var(--selection); }
 .theme-control .theme-chevron { inset-inline-end: 8px; width: 16px; height: 16px; padding: 1px; color: var(--ink2); }
+.account-menu { position: relative; flex: none; }
+.account-trigger {
+  display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+  color: var(--ink); font-size: 14px; list-style: none; white-space: nowrap; cursor: pointer;
+}
+.account-trigger[aria-expanded="true"], .account-trigger:hover { background: var(--surface-muted); }
+.account-trigger:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.account-trigger .ui-icon, .account-panel .ui-icon { width: 16px; height: 16px; color: var(--ink2); }
+.account-trigger[aria-expanded="true"] .account-chevron { transform: rotate(180deg); }
+.account-panel {
+  position: absolute; inset-inline-end: 0; top: calc(100% + 6px); z-index: 20; width: min(216px, calc(100vw - 24px));
+  padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 4px 12px #1818181a, 0 12px 28px #18181812;
+}
+.account-panel :is(a,button) {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px;
+  border: 0; border-radius: 5px; background: transparent; color: var(--ink); font: inherit;
+  text-align: start; text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.account-panel :is(a,button):is(:hover,:focus) { background: var(--surface-muted); outline: none; }
+.account-panel [role="separator"] { border-top: 1px solid var(--line); margin: 4px -4px; }
+.account-panel[data-above="true"] { top: auto; bottom: calc(100% + 6px); }
 .top {
   min-height: 40px; padding: 8px 40px; flex-wrap: wrap; justify-content: space-between;
   background: var(--bg); border-bottom: 1px solid var(--line-soft);
@@ -1638,7 +1661,7 @@ button, input, select { accent-color: var(--brand); }
 :root:is([data-density="90"],[data-density="82"]) .masthead {
   min-height: var(--density-nav-height); padding-block: var(--density-nav-pad);
 }
-:root:is([data-density="90"],[data-density="82"]) .masthead :is(.nav button, .sidefoot .btn, .theme-control select, #interfaceDensity) {
+:root:is([data-density="90"],[data-density="82"]) .masthead :is(.nav button, .sidefoot .btn, .theme-control select, #interfaceDensity, .account-trigger) {
   min-height: calc(var(--density-control) - 4px); padding-block: 4px; font-size: var(--density-text);
 }
 :root:is([data-density="90"],[data-density="82"]) .masthead .brand b { font-size: calc(var(--density-text) + 2px); }
