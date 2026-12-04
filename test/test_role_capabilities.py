@@ -116,8 +116,9 @@ class RoleCapabilityTests(unittest.TestCase):
         self.assertLessEqual(len(json.loads(body)["rows"]), 1)
 
     def test_new_reports_require_a_session(self):
-        for path in ("/api/sku-analysis", "/api/overview/timing?basis=paid", "/api/channel-trends?key=sample",
-                     "/api/channel-members?key=sample", "/api/regional-analysis?detail=attainment"):
+        for path in ("/api/sku-analysis", "/api/sku-analysis/trends", "/api/overview/timing?basis=paid",
+                     "/api/channel-trends?key=sample", "/api/channel-members?key=sample",
+                     "/api/regional-analysis?detail=attainment"):
             self.assertEqual(Browser().request(path)[0], 401, path)
 
     def test_alert_exports_are_paged_audited_and_share_a_site_cap(self):

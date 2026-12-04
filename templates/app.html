@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=sku-attainment">
+<link rel="stylesheet" href="/static/app.css?v=20261204-hub-quick-dates">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -55,7 +55,7 @@
       <button type="button" data-v="track"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg>轨迹监控</button>
       <button type="button" data-v="channels"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>渠道时效</button>
       <button type="button" data-v="us"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg>区域分析</button>
-      <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>SKU 分析</button>
+      <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>拆单分析</button>
       <button type="button" data-v="rules"><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders"/></svg>数据与规则</button>
     </nav>
     <div class="sidefoot">
@@ -79,10 +79,18 @@
         <option value="82" aria-label="82% 紧凑">82%</option>
       </select>
       <div class="who" id="who">—</div>
-      <a class="btn ghost sm intent-action" id="siteAccess" href="/my-access" hidden>我的权限</a>
-      <a class="btn ghost sm intent-action" id="cloudSharing" href="/sharing" hidden>邀请同事</a>
-      <a class="btn ghost sm intent-action" id="opsAssistant" href="/assistant.html" hidden>智能助手</a>
-      <button type="button" class="btn ghost sm intent-action" id="logout" hidden>退出登录</button>
+      <div class="account-menu" id="accountMenu" hidden>
+        <button type="button" id="accountTrigger" class="account-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="accountPanel">
+          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.25"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></svg>
+          <span>账号</span><svg class="ui-icon account-chevron" aria-hidden="true"><use href="#i-down"/></svg>
+        </button>
+        <div class="account-panel" id="accountPanel" role="menu" aria-labelledby="accountTrigger" hidden>
+          <a id="siteAccess" role="menuitem" tabindex="-1" href="/my-access" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></svg><span>我的权限</span></a>
+          <a id="cloudSharing" role="menuitem" tabindex="-1" href="/sharing" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg><span>邀请同事</span></a>
+          <div id="accountDivider" role="separator" hidden></div>
+          <button type="button" id="logout" role="menuitem" tabindex="-1" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M11 4H5v16h6m-2-8h11m-4-4 4 4-4 4"/></svg><span>退出登录</span></button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -119,7 +127,7 @@
             <div id="warehouseShippingMix"></div>
           </section>
           <section class="card plot-card mix-card tone-violet" aria-labelledby="splitShareTitle">
-            <div class="ct"><div><h2 id="splitShareTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-split"/></svg></span>订单拆单率</h2></div></div>
+            <div class="ct"><div><h2 id="splitShareTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-split"/></svg></span><button class="order-link" type="button" id="openSkuSplits">订单拆单率 <span aria-hidden="true">↗</span></button><span id="splitShareStatic" hidden>订单拆单率</span></h2></div></div>
             <div id="orderSplitMix"></div>
           </section>
         </div>
@@ -451,12 +459,17 @@
           <div class="workspace-stack" id="usAttainment" hidden>
             <section class="card plot-card" aria-labelledby="attainmentTitle">
               <div class="ct"><div><h2 id="attainmentTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>美国整体时效达成曲线</h2>
-                <p class="tip" id="attainmentStatus" role="status">正在读取妥投率…</p></div></div>
-              <div class="chart attainment-chart" id="usAttainmentChart" role="img" aria-label="美国整体、海外仓和国内直邮的 2 至 7 天累计妥投率"></div>
+                <p class="tip" id="attainmentStatus" role="status">正在读取妥投率…</p></div>
+                <div class="tabs period-tabs segmented-switch" id="attainmentDayMode" role="radiogroup" aria-label="时效达成曲线日历口径">
+                  <button type="button" data-day-mode="calendar" role="radio" aria-checked="true" tabindex="0">自然日</button>
+                  <button type="button" data-day-mode="workday" role="radio" aria-checked="false" tabindex="-1">工作日</button>
+                </div>
+              </div>
+              <div class="chart attainment-chart" id="usAttainmentChart" role="img" aria-label="美国整体、海外仓和国内直邮的 2 至 10 天累计妥投率"></div>
             </section>
             <section class="card table-card" aria-labelledby="attainmentHeatTitle">
               <div class="ct table-head">
-                <h2 id="attainmentHeatTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>美国妥投率热力图</h2>
+                <h2 id="attainmentHeatTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>美国妥投率热力图（自然日）</h2>
                 <div class="toolbar">
                   <div class="tabs period-tabs segmented-switch" id="attainmentDimension" role="radiogroup" aria-label="热力图维度">
                     <button type="button" data-heat="channels" role="radio" aria-checked="true" tabindex="0">按渠道</button>
@@ -496,8 +509,8 @@
       </section>
 
       <section class="view" id="v-sku" aria-labelledby="skuTitle">
-        <div class="page-head"><h1 id="skuTitle">SKU 分析</h1></div>
-        <div class="tabs" id="skuModes" role="group" aria-label="SKU 分析分类">
+        <div class="page-head"><h1 id="skuTitle">拆单分析</h1><span id="skuPageRange" class="tip"></span></div>
+        <div class="tabs" id="skuModes" role="group" aria-label="拆单分析维度">
           <button type="button" data-mode="sku" aria-pressed="true">SKU</button>
           <button type="button" data-mode="category" aria-pressed="false">品类</button>
         </div>
@@ -515,11 +528,36 @@
               <div class="tabs period-tabs segmented-switch" id="skuRankMode" role="radiogroup" aria-label="SKU 榜单指标">
                 <button type="button" data-metric="domestic" role="radio" aria-checked="true" tabindex="0">国内发货</button>
                 <button type="button" data-metric="splitRate" role="radio" aria-checked="false" tabindex="-1">拆单率</button>
-                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1">支付出库</button>
+                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1" title="已记录付款时间的出库件数">已付款出库件数</button>
               </div>
               <div id="skuRanks" class="sku-ranks"></div>
             </section>
           </div>
+          <section class="card plot-card" id="skuComparePanel" aria-labelledby="skuCompareTitle">
+            <div class="ct"><div>
+              <h2 id="skuCompareTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>重点 SKU 国内发货环比</h2>
+              <p id="skuCompareNote" class="tip" role="status"></p>
+            </div>
+              <div class="toolbar">
+                <button type="button" class="btn ghost sm" id="skuCompareReset" hidden>恢复默认</button>
+                <button type="button" class="btn ghost sm icon-button-label" id="skuComparePick" aria-haspopup="dialog" aria-controls="skuComparePicker"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><span>选择 SKU</span></button>
+                <div class="tabs period-tabs segmented-switch" id="skuComparePeriod" role="radiogroup" aria-label="SKU 环比周期">
+                  <button type="button" data-period="week" role="radio" aria-checked="true" tabindex="0">按周</button>
+                  <button type="button" data-period="month" role="radio" aria-checked="false" tabindex="-1">按月</button>
+                </div>
+              </div>
+            </div>
+            <div class="channel-trend-charts" id="skuCompareCharts" hidden>
+              <div><h3>国内发货件数</h3><div id="skuDomesticQty" class="chart sku-compare-chart" role="img" aria-label="各 SKU 国内发货件数趋势"></div></div>
+              <div><h3>国内发货占比</h3><div id="skuDomesticShare" class="chart sku-compare-chart" role="img" aria-label="各 SKU 国内发货占比趋势"></div></div>
+            </div>
+            <div class="tblwrap" id="skuCompareWrap" hidden>
+              <table class="tbl sku-compare-table">
+                <thead><tr><th scope="col">商品名称</th><th scope="col">上期国内件数</th><th scope="col">本期国内件数</th><th scope="col">件数变化</th><th scope="col">件数环比</th><th scope="col">上期国内占比</th><th scope="col">本期国内占比</th><th scope="col">占比变化</th></tr></thead>
+                <tbody id="skuCompareBody"></tbody>
+              </table>
+            </div>
+          </section>
           <section class="card table-card">
             <div class="ct table-head">
               <h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg></span><span id="skuTableTitle">SKU 明细</span></h2>
@@ -529,14 +567,38 @@
           </section>
           <div class="pager" id="skuPager"></div>
           <details class="tip regional-notes"><summary>指标口径</summary>
-            <p>国内发货占比按出库件数计算。「支付出库件数」取已记录支付时间的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
+            <p>国内发货占比按出库件数计算。「已付款出库件数」统计有付款时间记录的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
             <p>拆单率以对应 SKU 或品类下可识别的 ERP 订单为分母。同一订单在该分组只计一次，整张订单产生多张有效履约单即为拆单。</p>
             <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
           </details>
         </div>
-        <dialog class="settings-dialog" id="skuDetail" aria-labelledby="skuDetailTitle">
+        <dialog class="settings-dialog sku-compare-picker" id="skuComparePicker" aria-labelledby="skuComparePickerTitle">
+          <header><h2 id="skuComparePickerTitle">选择对比 SKU</h2><form method="dialog"><button class="btn ghost sm">关闭</button></form></header>
+          <div class="sku-picker-content">
+            <div class="toolbar">
+              <span class="search-field inline-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="skuCompareQuery" maxlength="100" aria-label="搜索 SKU 或商品" placeholder="搜索 SKU 或商品" autofocus></span>
+              <select id="skuCompareCategory" aria-label="筛选对比 SKU 品类"></select>
+              <select id="skuCompareSort" aria-label="SKU 排序"><option value="domestic">按国内发货件数</option><option value="domesticRate">按国内发货占比</option></select>
+            </div>
+            <div class="tblwrap sku-picker-results">
+              <table class="tbl sku-picker-table">
+                <thead><tr><th scope="col">SKU / 商品</th><th scope="col" id="skuCompareQtyColumn">国内发货件数</th><th scope="col" id="skuCompareShareColumn">国内发货占比</th></tr></thead>
+                <tbody id="skuCompareOptions"></tbody>
+              </table>
+            </div>
+            <div class="pager" id="skuComparePager"></div>
+            <div class="toolbar" id="skuCompareSelected" aria-label="已选 SKU"></div>
+          </div>
+          <footer>
+            <span class="tip" id="skuCompareCount" role="status"></span>
+            <button type="button" class="btn ghost sm" id="skuCompareClear">清空选择</button>
+            <button type="button" class="btn" id="skuCompareApply">应用</button>
+          </footer>
+        </dialog>
+        <dialog class="settings-dialog sku-detail-dialog" id="skuDetail" aria-labelledby="skuDetailTitle">
           <header><h2 id="skuDetailTitle"></h2><form method="dialog"><button class="btn ghost sm" aria-label="关闭 SKU 明细">关闭</button></form></header>
-          <div class="settings-fields" id="skuDetailBody"></div>
+          <dl class="sku-detail-fields" id="skuDetailBody"></dl>
+          <footer><button type="button" class="btn" id="skuCompareAdd">仅对比此商品</button></footer>
         </dialog>
       </section>
 
@@ -837,6 +899,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=20261130-hub-main-sync" defer></script>
+<script src="/static/app.js?v=20261204-hub-reports" defer></script>
 </body>
 </html>

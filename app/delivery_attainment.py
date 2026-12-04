@@ -3,6 +3,7 @@ from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, DOMESTIC_WAREHOUSES
 
 
 DELIVERY_WINDOWS = tuple(range(2, 8))
+ATTAINMENT_CURVE_WINDOWS = tuple(range(2, 11))
 ATTAINMENT_VERSION = 3
 
 
@@ -26,11 +27,11 @@ def dispatch_days(alias="o", *, workdays=False):
     return f"CASE WHEN {end} >= {start} THEN {days} END"
 
 
-def delivery_window_counts(days, *, prefix="d"):
+def delivery_window_counts(days, *, prefix="d", windows=DELIVERY_WINDOWS):
     return ", ".join(
-        f"count(*) FILTER (WHERE {days} BETWEEN 0 AND {day}) AS {prefix}{day}" for day in DELIVERY_WINDOWS
+        f"count(*) FILTER (WHERE {days} BETWEEN 0 AND {day}) AS {prefix}{day}" for day in windows
     )
 
 
-def delivery_rates(counts, orders):
-    return {str(day): round(100 * counts[day] / orders, 1) if orders else None for day in DELIVERY_WINDOWS}
+def delivery_rates(counts, orders, *, windows=DELIVERY_WINDOWS):
+    return {str(day): round(100 * counts[day] / orders, 1) if orders else None for day in windows}

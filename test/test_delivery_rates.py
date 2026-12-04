@@ -1,5 +1,6 @@
 from datetime import date, datetime
 import unittest
+from unittest.mock import patch
 
 import duckdb
 
@@ -8,6 +9,7 @@ from app.channel_timing import workday_minutes
 from app.delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from app.pages_api import _period_is_partial
 from app.tracking_issues import address_issue_sql
+from app.us_analysis import attainment
 
 
 class DeliveryRatesTest(unittest.TestCase):
@@ -115,3 +117,29 @@ class DeliveryRatesTest(unittest.TestCase):
         rates = delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), total)
         self.assertEqual(rates["2"], 50.0)
         self.assertEqual(rates["3"], 75.0)
+
+    def test_us_curve_counts_through_day_ten_in_both_modes(self):
+        with duckdb.connect() as db:
+            db.execute("""
+                CREATE TABLE regional_scope AS
+                SELECT 'CA' AS geo_state, 'Test' AS geo_channel, warehouse AS 仓库,
+                       TIMESTAMP '2026-07-03 12:00' AS 签出时间,
+                       delivered AS 统计妥投北京时间, utc AS "17TRACK妥投UTC"
+                FROM (VALUES
+                    ('NF01', TIMESTAMP '2026-07-11 10:00', NULL),
+                    ('NF01', TIMESTAMP '2026-07-12 10:00', NULL),
+                    ('XC01', TIMESTAMP '2026-07-14 11:30', TIMESTAMP '2026-07-14 03:30'),
+                    ('NF01', TIMESTAMP '2026-07-14 10:00', NULL),
+                    ('NF01', NULL, NULL)
+                ) AS t(warehouse, delivered, utc)
+            """)
+            with patch("app.us_analysis._build_scope", return_value={}), patch("app.core.duck", return_value=db.cursor()):
+                report = attainment.__wrapped__(None, "lastmile", "", (), "")
+
+        self.assertEqual(report["overall"]["orders"], 5)
+        self.assertEqual([report["overall"]["rates"][str(day)] for day in (7, 8, 9, 10)], [0.0, 20.0, 40.0, 60.0])
+        self.assertEqual([report["overall"]["workdayRates"][str(day)] for day in (4, 5, 6, 7, 10)],
+                         [0.0, 40.0, 60.0, 80.0, 80.0])
+        self.assertEqual(report["shipping"]["domestic"]["rates"]["10"], 100.0)
+        self.assertEqual(report["shipping"]["overseas"]["workdayRates"]["10"], 75.0)
+        self.assertEqual(set(report["states"][0]["rates"]), {str(day) for day in DELIVERY_WINDOWS})
