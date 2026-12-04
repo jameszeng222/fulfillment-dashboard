@@ -195,6 +195,8 @@ td .badge{vertical-align:middle}
 
 /* 履约监控系统工作区 */
 :root {
+  --filter-box-width: 160px;
+  --filter-box-height: var(--density-control, 44px);
   --bg: #f8f9f8;
   --card: #fff;
   --ink: #181818;
@@ -369,7 +371,6 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
 .action-count { padding: 1px 6px; border-radius: 5px; background: #ffffff26; font-size: 11px; font-variant-numeric: tabular-nums; }
 .action-count:empty { display: none; }
 #dashFilters { column-gap: 7px; }
-#dashFilters .multi-trigger { padding-inline: 8px; }
 #dashKpi {
   grid-template-columns: 1.15fr repeat(5, minmax(0, 1fr)); gap: 0;
   background: transparent; overflow: clip;
@@ -598,7 +599,6 @@ button.rank-row:hover { background: var(--surface-muted); }
 .date-filter, .date-filter-label { display: flex; align-items: center; gap: 5px; }
 .date-filter-label > span { color: var(--ink3); font-size: 11px; white-space: nowrap; }
 .filters .date-filter input { font-variant-numeric: tabular-nums; padding-inline:7px; }
-.filters .date-filter input[type="time"] { width: 96px; }
 .filters .date-filter input:disabled { opacity: .65; }
 .date-filter.has-date .date-filter-label > span { color:var(--brand); font-weight:650; }
 .filter-timezone { display:inline-flex; align-items:center; gap:4px; color:var(--ink3); font-size:11px; white-space:nowrap; }
@@ -1035,15 +1035,16 @@ button, input, select { accent-color: var(--brand); }
   padding: 12px 32px; gap: 8px 32px; border-bottom: 1px solid var(--line); background: var(--card);
 }
 .masthead .brand { gap: 4px; padding: 0; }
-.masthead .brand b { color: var(--ink); font-size: 16px; font-weight: 600; }
+.masthead .brand b { color: var(--ink); font-family: "Microsoft YaHei", "微软雅黑", "Noto Sans SC", sans-serif; font-size: 16px; font-weight: 700; }
 .masthead .brand .logo { width: 24px; height: 24px; background: transparent; color: var(--ink); }
 .masthead .nav { gap: 4px 8px; }
-.masthead .nav button { padding: 8px; gap: 4px; min-height: 40px; font-size: 14px; font-weight: 500; border-radius: 8px; }
-.masthead .nav button.on { color: var(--brand); background: var(--selection); font-weight: 650; }
+.masthead .nav button { padding: 8px; gap: 4px; min-height: 40px; font-size: 14px; font-weight: 700; border-radius: 8px; }
+.masthead .nav button.on { color: var(--brand); background: var(--selection); }
 .masthead .nav button:not(.on):is(:hover,:focus-visible) { background: var(--surface-muted); }
 .masthead .nav button .ui-icon { display: inline-block; width: 24px; height: 24px; }
 .masthead .sidefoot { gap: 8px; }
 .masthead .sidefoot .who, .report-cache-status, .date-tag { font-size: 14px; }
+.masthead .sidefoot :is(.who,.btn,select) { font-weight: 400; }
 .theme-picker { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink2); }
 .theme-control { display: inline-flex; align-items: center; position: relative; }
 .theme-control select, #interfaceDensity {
@@ -1186,12 +1187,11 @@ button, input, select { accent-color: var(--brand); }
 }
 .filter-select, .multi-trigger { gap: 4px; padding-inline: 8px; }
 .filters .multi-trigger { padding-inline: 8px; }
-.filters .date-filter input[type="time"] { width: 116px; }
 .filter-time-range { gap: 8px; padding: 0; }
 .date-filter, .date-filter-label { gap: 4px; }
 .date-filter-label > span, .filter-timezone, .filter-time-error { font-size: 14px; }
 .calendar-trigger {
-  display: inline-flex; align-items: center; justify-content: space-between; gap: 4px; width: 144px;
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 4px;
   min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--card); color: var(--ink2); cursor: pointer; font-variant-numeric: tabular-nums;
 }
@@ -1469,12 +1469,82 @@ button, input, select { accent-color: var(--brand); }
 .sku-rank-row { display: grid; width: 100%; gap: 8px; grid-template-columns: minmax(0,1.2fr) minmax(44px,1fr) minmax(56px,auto); align-items: center; text-align: left; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; cursor: pointer; color: var(--ink); }
 .sku-rank-row:hover { color: var(--brand); }
 .sku-rank-row strong { text-align: right; }
+.sku-rank-label { display: grid; min-width: 0; gap: 2px; }
+.sku-rank-label small { color: var(--ink3); }
+.sku-compare-chart { height: 256px; }
+.sku-compare-table { min-width: 920px; }
+.sku-compare-table tbody th { background: transparent; position: static; overflow-wrap: anywhere; }
+.sku-compare-table :is(th,td):not(:first-child) { text-align: right; }
+.sku-compare-picker { width: min(704px, calc(100vw - 32px)); }
+.sku-picker-content { display: grid; gap: 12px; padding: 0 24px; }
+.sku-picker-content .search-field { flex: 1; min-width: 0; }
+.sku-picker-content select { max-width: 192px; }
+.sku-picker-content .sku-picker-results { max-height: min(320px, 40vh); overflow: auto; }
+.sku-picker-table :is(th,td):not(:first-child) { text-align: right; white-space: nowrap; }
+.sku-picker-option { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sku-picker-option input { flex: none; }
+.sku-picker-option small { overflow-wrap: anywhere; }
+.sku-picker-content .pager { margin: 0; }
+.sku-compare-picker footer .tip { margin-right: auto; }
+.sku-compare-picker #skuCompareSelected > button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sku-detail-dialog { width: min(560px, calc(100vw - 32px)); }
+.sku-detail-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 20px; margin: 0; padding-inline: 20px; }
+.sku-detail-fields > div { display: grid; align-content: start; gap: 4px; padding-block: 12px; border-top: 1px solid var(--line); }
+.sku-detail-fields dt { color: var(--ink3); }
+.sku-detail-fields dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+#skuDetail footer { justify-content: center; }
+#openSkuSplits span { color: var(--brand); margin-left: 4px; }
 .sku-table { min-width: 860px; }
 .sku-table :is(th,td):not(:first-child) { text-align: right; }
 @media (max-width: 900px) {
   #skuKpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
   #skuKpis .kpi:nth-child(odd) { border-inline-start: 0; }
 }
+
+/* Shared report controls keep a stable size when filters are selected or reset. */
+:root[data-density="90"] { --filter-box-width: 144px; }
+:root[data-density="82"] { --filter-box-width: 136px; }
+.filters :is(.multi-trigger,.filter-select,.calendar-trigger,input[type="time"],.filter-reset),
+.us-basis select, #slaGroupFilter .multi-trigger {
+  box-sizing: border-box;
+  inline-size: var(--filter-box-width);
+  flex: 0 0 auto;
+  block-size: var(--filter-box-height);
+  min-block-size: var(--filter-box-height);
+  align-items: center;
+  padding-block: 0;
+}
+.filters .filter-select { min-inline-size: 0; }
+.filters .filter-select select {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  inline-size: 0;
+  block-size: 100%;
+  min-block-size: 0;
+  field-sizing: fixed;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: 0;
+}
+.filters .filter-select selectedcontent { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filters .multi-trigger { gap: 2px; padding-inline: 5px; }
+.filters .multi-trigger .filter-icon { inline-size: 16px; }
+.filters .multi-trigger .filter-icon .ui-icon { width: 16px; height: 16px; }
+.filters .multi-trigger .filter-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filters .multi-trigger :is(.filter-value,.multi-caret) { flex: none; }
+.filters .multi-trigger .multi-caret { margin-inline-start: auto; }
+.filters .filter-reset { justify-content: center; }
+.filters .filter-search :is(input[type="search"],.btn),
+.track-exception-filters :is(select,.btn,input[type="search"]),
+#slaGroupFilter input[type="search"] {
+  block-size: var(--filter-box-height);
+  min-block-size: var(--filter-box-height);
+}
+.track-exception-filters { gap: 8px; justify-content: flex-end; }
+.track-exception-filters select { inline-size: auto; min-inline-size: 0; field-sizing: content; }
+.track-exception-filters > .search-field { flex: 1 1 200px; }
+.track-exception-export { display: flex; }
 .channel-compare-expand { border: 0; padding-inline: 20px; }
 .channel-member-content { display: block; }
 .channel-member-table { max-height: 480px; }
@@ -1604,7 +1674,6 @@ button, input, select { accent-color: var(--brand); }
   .filter-time-range { flex-basis: 100%; }
   .date-filter { flex-wrap: wrap; }
   .calendar-trigger { width: 136px; }
-  .filters .date-filter input[type="time"] { width: 100px; }
   :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) { gap: 4px; }
   :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button { padding-inline: 8px; }
   .plot-card, .report-controls, .filters { padding: 12px; }
@@ -1632,8 +1701,6 @@ button, input, select { accent-color: var(--brand); }
   --density-card-pad: 14px 18px;
   --density-card-head-gap: 12px;
   --density-cell-pad: 10px;
-  --density-date-width: 132px;
-  --density-time-width: 104px;
   --density-donut: 128px;
   --density-rank-row: 26px;
 }
@@ -1652,8 +1719,6 @@ button, input, select { accent-color: var(--brand); }
   --density-card-pad: 12px 16px;
   --density-card-head-gap: 10px;
   --density-cell-pad: 8px;
-  --density-date-width: 124px;
-  --density-time-width: 94px;
   --density-donut: 118px;
   --density-rank-row: 24px;
 }
@@ -1698,8 +1763,6 @@ button, input, select { accent-color: var(--brand); }
 :root:is([data-density="90"],[data-density="82"]) .filter-select select {
   min-height: calc(var(--density-control) - 4px); padding-block: 4px; font-size: var(--density-text);
 }
-:root:is([data-density="90"],[data-density="82"]) .calendar-trigger { width: var(--density-date-width); }
-:root:is([data-density="90"],[data-density="82"]) .filters .date-filter input[type="time"] { width: var(--density-time-width); }
 :root:is([data-density="90"],[data-density="82"]) :is(.masthead .nav button .ui-icon, .filter-icon,
 .filter-icon .ui-icon, .filter-timezone .ui-icon, .filter-reset .ui-icon, .calendar-trigger .ui-icon,
 .card .section-icon .ui-icon, #openPending .ui-icon, #trackTabs .ui-icon) {

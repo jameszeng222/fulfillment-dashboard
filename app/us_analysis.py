@@ -13,7 +13,7 @@ from .carrier_delivery import (
     DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, confirmed_delivery_facts,
     elapsed_minutes, reporting_facts, warehouse_region,
 )
-from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
+from .delivery_attainment import ATTAINMENT_CURVE_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from .order_time import delivery_facts
 
 ChannelDimension = Literal["lastmile", "current", "group"]
@@ -173,27 +173,38 @@ def _metric_sources(con, keys, archive_version):
 
 @lru_cache(maxsize=24)
 def attainment(_snapshot, dimension, cond, args, settings):
+    windows = ATTAINMENT_CURVE_WINDOWS
     with core.duck() as con:
         states = _build_scope(con, "us", dimension, cond, args, settings, rates=True)
         rows = con.execute(f"""
             WITH scoped AS (
                 SELECT coalesce(nullif(o.geo_state,''),'{UNKNOWN}') AS state, o.geo_channel AS channel,
-                       {warehouse_region('o.仓库')} AS shipping, {dispatch_days()} AS calendar_days
+                       {warehouse_region('o.仓库')} AS shipping, {dispatch_days()} AS calendar_days,
+                       {dispatch_days(workdays=True)} AS workday_days
                 FROM regional_scope o
             )
             SELECT grouping_id(state,channel,shipping), state, channel, shipping, count(*),
-                   {delivery_window_counts("calendar_days")}
+                   {delivery_window_counts("calendar_days", windows=windows)},
+                   {delivery_window_counts("workday_days", prefix="w", windows=windows)}
             FROM scoped GROUP BY GROUPING SETS ((),(shipping),(state),(channel,shipping))
             ORDER BY count(*) DESC, state, channel, shipping
         """).fetchall()
-    result = {"overall": {"orders": 0, "rates": delivery_rates({}, 0)}, "shipping": {}, "channels": [], "states": []}
+    empty_rates = delivery_rates({}, 0, windows=windows)
+    result = {"overall": {"orders": 0, "rates": empty_rates, "workdayRates": empty_rates},
+              "shipping": {}, "channels": [], "states": []}
     for grouping, state, channel, shipping, orders, *counts in rows:
-        values = {"orders": orders, "rates": delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), orders)}
-        if grouping == 7:
-            result["overall"] = values
-        elif grouping == 6:
-            result["shipping"][shipping] = values
-        elif grouping == 3:
+        calendar_counts = dict(zip(windows, counts[:len(windows)], strict=True))
+        if grouping in (7, 6):
+            workday_counts = dict(zip(windows, counts[len(windows):], strict=True))
+            values = {"orders": orders, "rates": delivery_rates(calendar_counts, orders, windows=windows),
+                      "workdayRates": delivery_rates(workday_counts, orders, windows=windows)}
+            if grouping == 7:
+                result["overall"] = values
+            else:
+                result["shipping"][shipping] = values
+            continue
+        values = {"orders": orders, "rates": delivery_rates(calendar_counts, orders)}
+        if grouping == 3:
             label = states.get(state, {}).get("label", state)
             result["states"].append({"label": f"{label}（{state}）" if state in states else label, **values})
         elif grouping == 4:

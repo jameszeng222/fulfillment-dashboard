@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from typing import Literal
 from unicodedata import normalize
@@ -385,13 +385,47 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
 # ---------------------------------------------------------------- SKU 分析
 
 @router.get("/sku-analysis")
-def sku_report(request: Request, days: int = Query(30, ge=1, le=366), pf: str = "", wh: str = "",
+def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = "", wh: str = "",
+               month: str = "", week: str = "", start: str = "", end: str = "", date_basis: DateBasis = DEFAULT_DATE_BASIS,
+               cr: str = "", cn: str = "", lastmile: str = "", channel: str = "", channel_group: str = "",
                category: str = "", mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
                sort: Literal["shipped", "paidShipped", "domestic", "domesticRate", "splitRate", "orders", "skus"] = "shipped",
                ascending: bool = False, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
     core.require_user(request)
-    data = sku_analysis.report(core.snapshot_key(), days, tuple(sorted(core.filter_values(pf))), tuple(sorted(core.filter_values(wh))))
+    date_basis = date_basis or DEFAULT_DATE_BASIS
+    cond, args = _sku_conditions(wh,pf,cr,cn,lastmile,channel,channel_group,date_basis,month,week,start,end)
+    date_scope = None
+    if month or week or start or end:
+        clause, values = _cond(month=month,week=week,start=start,end=end,date_basis=date_basis)
+        date_scope = (clause,tuple(values))
+    data = sku_analysis.report(core.snapshot_key(), days, date_basis=date_basis, cond=cond, args=tuple(args),
+                               date_scope=date_scope)
     return sku_analysis.selection(data, category, mode, q.strip().casefold(), sort, ascending, page, size)
+
+
+def _sku_conditions(wh, pf, cr, cn, lastmile, channel, channel_group, date_basis, month="", week="", start="", end=""):
+    groups = []
+    if channel_group:
+        with core.ops() as db:
+            groups = channel_groups.load(db)["groups"]
+    return _cond(month, wh, pf, cr, cn, start=start, end=end, date_basis=date_basis,
+                 week=week, lastmile=lastmile, channel=channel, group_selection=channel_groups.filter_values(channel_group, groups))
+
+
+@router.get("/sku-analysis/trends")
+def sku_trends(request: Request, sku: str = Query("", max_length=900), through: date | None = None, end: str = "",
+               period: Literal["week","month"] = "week", date_basis: DateBasis = DEFAULT_DATE_BASIS,
+               start: str = "", month: str = "", week: str = "",
+               wh: str = "", pf: str = "", cr: str = "", cn: str = "", lastmile: str = "",
+               channel: str = "", channel_group: str = ""):
+    core.require_user(request)
+    date_basis = date_basis or DEFAULT_DATE_BASIS
+    scope = tuple(dict.fromkeys(item.strip().upper() for item in core.filter_values(sku) if item.strip()))[:5]
+    cond, args = _sku_conditions(wh,pf,cr,cn,lastmile,channel,channel_group,date_basis,month,week,start,end)
+    lower, upper = time_bounds(start,end)
+    return sku_analysis.trends(core.snapshot_key(), date_basis, through, period, scope, cond, tuple(args), upper,
+                               start_limit=lower, months=tuple(core.filter_values(month)),
+                               weeks=tuple(core.filter_values(week)))
 
 
 # ---------------------------------------------------------------- 区域分析
