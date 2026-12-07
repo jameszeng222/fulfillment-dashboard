@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import duckdb
 from fastapi import Response
 
-from app import core, fulfillment_costs, winit, winit_analysis, winit_sync
+from app import core, fulfillment_costs, winit, winit_analysis, winit_sync, yunexpress
 
 
 class WinitTest(unittest.TestCase):
@@ -226,6 +226,34 @@ class WinitTest(unittest.TestCase):
         self.assertEqual((channels["DHL"]["orders"], channels["DHL"]["billed"], channels["DHL"]["amount"]), (1, 0, None))
         self.assertEqual({row["order_no"] for row in data["rows"]}, {"F1", "F2"})
         self.assertEqual(drawer["totals"], {"USD": "4.38"})
+
+    def test_yunexpress_refresh_replaces_fee_details_and_preserves_deduction_currency(self):
+        tracking = "YT0123456789"
+        shipped = date(2026, 12, 6)
+        result = {"waybill_number": tracking, "transaction_date": "2026-12-06 15:00:00", "transaction_type": "N",
+                  "fee_details": [{"fee_name": "速递运费", "amount": "3.00", "currency": "USD",
+                                   "deduction_amount": "21.35", "deduction_currency": "RMB"},
+                                  {"fee_name": "挂号费", "amount": "-1.25", "currency": "CNY"}]}
+        yunexpress.save_check(tracking, shipped, yunexpress.ledger_entries(tracking, result), "paid")
+        with core.ops() as db:
+            entries = [tuple(row) for row in db.execute("SELECT amount,currency,adjustment FROM fulfillment_fee_ledger ORDER BY id")]
+        self.assertEqual(entries, [("21.35", "CNY", 0), ("-1.25", "CNY", 1)])
+        yunexpress.save_check(tracking, shipped, None, "pending")
+        with core.ops() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM fulfillment_fee_ledger").fetchone()[0], 2)
+        result["fee_details"].pop()
+        for _ in range(2):
+            yunexpress.save_check(tracking, shipped, yunexpress.ledger_entries(tracking, result), "paid")
+        with core.ops() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM fulfillment_fee_ledger").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT status FROM yunexpress_fee_check").fetchone()[0], "paid")
+
+    def test_yunexpress_does_not_treat_unbilled_waybills_as_a_batch_failure(self):
+        client = yunexpress.Client({"appSecret": "test"})
+        with patch.object(client, "access_token", return_value="test"), patch.object(
+            client, "request", side_effect=yunexpress.YunResponseError(400, yunexpress.NOT_FOUND)
+        ):
+            self.assertIsNone(client.fees("YT0123456789"))
 
 
 if __name__ == "__main__":

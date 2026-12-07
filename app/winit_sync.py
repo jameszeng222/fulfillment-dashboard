@@ -78,25 +78,29 @@ def load_config():
     values = {key: core.setting(f"WINIT_{key}") for key in (*winit.CONFIG_KEYS, "SANDBOX")}
     path = winit.config_path()
     if not all(values[key] for key in winit.CONFIG_KEYS) and path and path.is_file() and os.name == "nt":
-        values = json.loads(powershell("""
-            $ErrorActionPreference='Stop'
-            [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-            $path=Join-Path $env:LOCALAPPDATA 'FulfillmentMonitorCloud/winit.dpapi'
-            [void][Reflection.Assembly]::LoadWithPartialName('System.Security')
-            $hex=[IO.File]::ReadAllText($path).Trim()
-            [byte[]]$sealed=for ($offset=0; $offset -lt $hex.Length; $offset+=2) {
-                [Convert]::ToByte($hex.Substring($offset,2),16)
-            }
-            $secret=[Security.Cryptography.ProtectedData]::Unprotect(
-                $sealed, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-            [Text.Encoding]::Unicode.GetString($secret)
-        """))
+        values = load_protected_config(path)
     if not all(values.get(key) for key in winit.CONFIG_KEYS):
         raise ValueError("尚未配置万邑通查询授权和仓库编码。")
     warehouses = tuple(dict.fromkeys(re.split(r"[,，\s]+", values["WAREHOUSES"].upper().strip())))
     if any(not re.fullmatch(r"[A-Z0-9_-]{1,50}", item) for item in warehouses):
         raise ValueError("请填写万邑通实际仓库编码，多个仓库用逗号分隔。")
     return values, warehouses
+
+
+def load_protected_config(path):
+    return json.loads(powershell("""
+        $ErrorActionPreference='Stop'
+        [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+        [void][Reflection.Assembly]::LoadWithPartialName('System.Security')
+        $hex=[Console]::In.ReadToEnd().Trim()
+        [byte[]]$sealed=for ($offset=0; $offset -lt $hex.Length; $offset+=2) {
+            [Convert]::ToByte($hex.Substring($offset,2),16)
+        }
+        $secret=[Security.Cryptography.ProtectedData]::Unprotect(
+            $sealed, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [Text.Encoding]::Unicode.GetString($secret)
+    """, path.read_text(encoding="ascii")))
 
 
 class WinitClient:

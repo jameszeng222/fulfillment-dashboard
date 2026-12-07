@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS fulfillment_fee_ledger (
 );
 CREATE INDEX IF NOT EXISTS fulfillment_fee_order_no ON fulfillment_fee_ledger(order_no);
 CREATE INDEX IF NOT EXISTS fulfillment_fee_tracking ON fulfillment_fee_ledger(tracking);
+CREATE TABLE IF NOT EXISTS yunexpress_fee_check (
+    tracking TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, next_check INTEGER NOT NULL, status TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS winit_package (
     outbound TEXT NOT NULL, package TEXT NOT NULL, tracking TEXT NOT NULL,
     PRIMARY KEY(outbound, package, tracking)

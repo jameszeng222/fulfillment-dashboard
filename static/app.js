@@ -1468,6 +1468,10 @@ function feeChannelName(key) {
   return key === '__ungrouped__' ? '未归组' : key === '__empty__' ? '未记录' : key;
 }
 
+function feeSourceName(source) {
+  return {winit:'万邑通', yunexpress:'云途'}[source] || source;
+}
+
 function renderFeeChannels(data) {
   $('#feeChannelReport').hidden = false;
   $('#feeChannelHeading').textContent = feeChannelDimensions[winitFeeFilters.dimension.value];
@@ -1483,7 +1487,7 @@ function renderWinitFeeLedger(data) {
   $('#winitFeeLedger').innerHTML = data.rows.map(row => `<tr>
     <td><button type="button" class="fee-analysis-link mono" data-fee-order="${esc(row.order_no)}">${esc(row.order_no)}</button><div class="cell-sub">${esc(row.waybill) || '—'}</div></td>
     <td>${esc(feeChannelName(row.channel))}</td><td>${esc(row.warehouse) || '—'}<div class="cell-sub">${esc(platformName(row.platform))}</div></td>
-    <td>${esc(row.source === 'winit' ? '万邑通' : row.source)}<div class="cell-sub">${esc(row.outbound) || '—'}</div></td>
+    <td>${esc(feeSourceName(row.source))}<div class="cell-sub">${esc(row.outbound) || '—'}</div></td>
     <td>${esc(row.charged_at)}</td><td>${esc(row.name || row.charge)}${row.adjustment ? ' · 调整' : ''}</td>
     <td>${esc(winitMoney(row.amount, row.currency, true))}</td></tr>`).join('') || blankRow(7, '暂无已关联的费用明细');
   winitFeePage = data.page;
@@ -5583,7 +5587,7 @@ async function loadWinitFees(no, host) {
       ${fees.rows?.length ? `<div class="tblwrap drawer-table"><table class="tbl">
         <thead><tr><th scope="col">费用项</th><th scope="col">包裹</th><th scope="col">扣费时间（北京时间）</th><th scope="col">原币金额</th></tr></thead>
         <tbody>${fees.rows.map(row => `<tr><td>${esc(row.name) || '—'}${row.adjustment ? ' · 调整' : ''}
-          ${row.source ? `<div class="cell-sub">${esc(row.source === 'winit' ? '万邑通' : row.source)}</div>` : ''}
+          ${row.source ? `<div class="cell-sub">${esc(feeSourceName(row.source))}</div>` : ''}
           ${row.shared ? '<div class="cell-sub">待拆分，未计入本单</div>' : ''}</td><td>${esc(row.package) || '—'}</td>
           <td>${esc(row.chargedAt) || '—'}</td><td>${esc(row.currency)} ${esc(row.amount)}</td></tr>`).join('')}</tbody>
       </table></div>` : ''}
