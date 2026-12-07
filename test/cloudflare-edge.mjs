@@ -103,7 +103,12 @@ test("a visitor can open Pages and look up a complete reference without the tunn
   pack("events", number, {n: {12: [["known-event", now, "2026-11-20 00:00:00 -08:00", "Carrier", "已揽收"]]}});
   values.set("preview/v1/blocks/reports", Uint8Array.from(gzipSync(JSON.stringify({
     meta: {range: {orders: 1}}, overview: {kpi: {orders: 1, transitDays: 4, deliveryRates: {"6": 80}}, dateBasis: "shipped"},
-    channels: {shipped: {dateBasis: "shipped", rows: [{orders: 240}, {orders: 9}]}},
+    channels: {
+      shipped: {dateBasis: "shipped", timingClockVersion: 3, rows: [{orders: 240}, {orders: 9}]},
+      paid: {dateBasis: "shipped", timingClockVersion: 3, rows: [{orders: 240, avgDays: 6, deliveryRates: {"6": 85}}]},
+      online: {dateBasis: "shipped", timingClockVersion: 3, rateBasis: "online",
+        rows: [{orders: 240, avgDays: 4, deliveryRates: {"6": 92}}]},
+    },
     channelGroups: {shipped: {dateBasis: "shipped", dimension: "group", rows: [{channel: "WF7日达", orders: 249}]}},
   }))).buffer);
   values.set("preview/v1/active.json", JSON.stringify({current, previous: null}));
@@ -125,6 +130,11 @@ test("a visitor can open Pages and look up a complete reference without the tunn
   assert.equal(defaultDates.kpi.deliveryRates, null);
   const paidDates = await (await get("/api/channels?date_basis=paid")).json();
   assert.equal(paidDates.snapshotFiltersSkipped, true);
+  const oldPaidTiming = await (await get("/api/channels?basis=paid")).json();
+  assert.equal(oldPaidTiming.rows[0].avgDays, 6);
+  assert.equal(oldPaidTiming.rows[0].deliveryRates, null);
+  const newOnlineTiming = await (await get("/api/channels?basis=online")).json();
+  assert.equal(newOnlineTiming.rows[0].deliveryRates["6"], 92);
   const weekly = await (await get("/api/overview?week=W47")).json();
   assert.equal(weekly.snapshotFiltersSkipped, true);
   const grouped = await (await get("/api/overview?channel_group=test-group")).json();

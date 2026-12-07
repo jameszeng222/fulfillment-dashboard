@@ -133,7 +133,8 @@ function reportStorageKey(path) {
   if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v2:' + (ME?.username || 'preview') + ':' + path;
   const version = path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:overview(?:\/timing)?|channels|channel-members|channel-trends|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
+    /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -2307,9 +2308,9 @@ async function applyBatch() {
 
 /* ================= 渠道时效 ================= */
 const TIMING_BASIS = {
-  paid: { label: '支付到签收', note: '支付 → 妥投' },
-  shipped: { label: '出库到签收', note: '签出 → 妥投' },
-  online: { label: '上网到签收', note: '上网 → 妥投' },
+  paid: { label: '支付到签收', note: '支付 → 妥投', start: '支付日' },
+  shipped: { label: '出库到签收', note: '签出 → 妥投', start: '签出日' },
+  online: { label: '上网到签收', note: '上网 → 妥投', start: '上网日' },
 };
 let CF = null;
 let channelRows = [];
@@ -2672,7 +2673,7 @@ function renderChannelPeriod(data, filters) {
     }
     if (data.snapshotAt) period.push('离线快照');
   }
-  period.push('妥投率按签出日');
+  period.push('妥投率按' + TIMING_BASIS[data.basis].start);
   for (const id of ['channelComparisonPeriod', 'channelCountryPeriod']) {
     const host = document.getElementById(id);
     host.classList.toggle('is-snapshot', Boolean(data.snapshotAt));
@@ -2702,8 +2703,8 @@ function channelMeasure(label, value, unit, tone, meter = false) {
 function renderChannelComparison(data, rows) {
   $('#channelCompareHead').hidden = !rows.length;
   $('#channelChartEmpty').hidden = Boolean(rows.length);
-  const label = TIMING_BASIS[data.basis].label;
-  $('#channelChartScope').textContent = `${label} · 妥投率按签出日起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
+  const {label,start} = TIMING_BASIS[data.basis];
+  $('#channelChartScope').textContent = `${label} · 妥投率按${start}起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
   $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">
     <div class="compare-name">${channelLink(row)}</div>
     <div class="compare-samples"><span class="compare-metric-label">有效样本 / 单量</span>
@@ -3145,7 +3146,7 @@ function renderChannelTrend() {
       <td>${days(row.p90)}${delta(row.p90, previous?.p90, ' 天', 2)}</td>
       <td>${measure(row[rate], '%')}${delta(row[rate], previous?.[rate], ' 个百分点', 1)}</td></tr>`;
   }).reverse().join('');
-  $('#channelTrendNote').textContent = `${month ? '按自然月' : '周日为每周起点（北京时间）'} · 相邻完整周期显示环比 · ${rateTitle}按签出日起算`;
+  $('#channelTrendNote').textContent = `${month ? '按自然月' : '周日为每周起点（北京时间）'} · 相邻完整周期显示环比 · ${rateTitle}按${TIMING_BASIS[channelTrendData.basis].start}起算`;
   void drawChannelTrendCharts(data, month, rate, rateTitle);
 }
 
@@ -3161,25 +3162,42 @@ async function drawChannelTrendCharts(data, month, rate, rateTitle) {
   const xLabels = periods.map(row => (month ? row.start.slice(0,7) : row.start.slice(5)) + (row.partial ? '*' : ''));
   const common = {
     animation: chartMotion,
-    grid: {left:5, right:8, top:34, bottom:5, containLabel:true},
+    animationDuration: 220,
+    animationDurationUpdate: 140,
+    grid: {left:5, right:8, top:44, bottom:8, containLabel:true},
     tooltip: {...chartTip, trigger:'axis'},
     legend: {top:0, right:5, textStyle:{color:chartTheme.muted, fontSize:11}},
     xAxis: {type:'category', data:xLabels, axisTick:{show:false}, axisLabel:{color:chartTheme.muted, hideOverlap:true}},
   };
   const axis = formatter => ({type:'value', min:0, axisLabel:{color:chartTheme.muted, formatter},
     splitLine:{lineStyle:{color:chartTheme.grid}}});
-  const line = (name, field, color, unit, yAxisIndex = 0) => ({name,type:'line',smooth:0.25,showSymbol:periods.length <= 22,
-    yAxisIndex, data:periods.map(row => row[field] ?? null), itemStyle:{color},
-    tooltip:{valueFormatter:value => measure(value,unit)}});
+  const line = (name, field, color, unit, position, yAxisIndex = 0) => ({
+    name,type:'line',smooth:0.25,symbol:'circle',symbolSize:periods.length <= 22 ? 5 : 3,
+    yAxisIndex, data:periods.map(row => {
+      const value = row[field];
+      if (value == null) return null;
+      return position === 'bottom' && value < 0.5 ? {value,label:{position:'top'}} : value;
+    }), itemStyle:{color},
+    label:{show:true,position,distance:6,color,fontSize:11,
+      formatter:({value}) => value == null ? '' : measure(value,unit)},
+    labelLayout:{hideOverlap:true},
+    tooltip:{valueFormatter:value => measure(value,unit)},
+  });
   initChart('channelTrendDuration').setOption({...common, yAxis:axis('{value} 天'), series:[
-    line('平均时效','avg',chartTheme.accent,' 天'),
-    line('P90','p90',chartTheme.ink,' 天'),
+    line('平均时效','avg',chartTheme.accent,' 天','bottom'),
+    line('P90','p90',chartTheme.ink,' 天','top'),
   ]}, {notMerge:true});
+  const peakOrders = Math.max(...data.map(row => row.orders));
   initChart('channelTrendVolume').setOption({...common, yAxis:[axis(compactCount),
     {...axis('{value}%'),max:100,splitLine:{show:false}}], series:[
-    {name:'履约单量',type:'bar',barMaxWidth:29,data:periods.map(row => row.orders ?? null),
-      itemStyle:{color:chartTheme.volume,borderRadius:[3,3,0,0]},tooltip:{valueFormatter:fmt}},
-    line(rateTitle,rate,chartTheme.accent,'%',1),
+    {name:'履约单量',type:'bar',barMaxWidth:29,data:periods.map(row => {
+      if (row.orders == null) return null;
+      return row.orders < peakOrders * 0.18 ? {value:row.orders,label:{position:'top'}} : row.orders;
+    }), itemStyle:{color:chartTheme.volume,borderRadius:[3,3,0,0]},
+      label:{show:true,position:'inside',color:chartTheme.ink,fontSize:11,
+        formatter:({value}) => value == null ? '' : fmt(value)},
+      labelLayout:{hideOverlap:true}, tooltip:{valueFormatter:fmt}},
+    line(rateTitle,rate,chartTheme.accent,'%','top',1),
   ]}, {notMerge:true});
   resizeVisibleCharts();
 }

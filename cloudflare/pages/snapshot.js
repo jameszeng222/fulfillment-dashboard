@@ -199,13 +199,18 @@ async function readVersion(bucket, m, url, order, filtered) {
   if (!Object.hasOwn(reports, basis)) return json({detail: "无效渠道统计参数"}, 422);
   const report = reports[basis];
   const outdated = report.timingClockVersion !== 3;
-  const withoutTiming = row => ({...row, avgDays: null, p90Days: null, samples: null, fallbackSamples: null,
-    deliveryRates: null, workdayDeliveryRates: null, rate2: null, rate3: null, rate4: null, rate5: null, rate6: null, rate7: null, slaRate: null});
+  const withoutRates = row => ({...row, deliveryRates: null, workdayDeliveryRates: null,
+    rate2: null, rate3: null, rate4: null, rate5: null, rate6: null, rate7: null});
+  const withoutTiming = row => ({...withoutRates(row), avgDays: null, p90Days: null, samples: null,
+    fallbackSamples: null, slaRate: null});
   let rows = report.rows.filter(row => row.orders >= minimum);
   let byCountry = report.byCountry;
   if (outdated) {
     rows = rows.map(withoutTiming);
     byCountry = (byCountry || []).map(withoutTiming);
+  } else if (basis !== "shipped" && report.rateBasis !== basis) {
+    rows = rows.map(withoutRates);
+    byCountry = (byCountry || []).map(withoutRates);
   }
   return json({...report, rows, byCountry, snapshotTimingOutdated: outdated, snapshotAt: m.at,
     snapshotFiltersSkipped: filtered || dateBasis !== (report.dateBasis || "created")});
