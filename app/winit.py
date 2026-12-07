@@ -74,7 +74,7 @@ def sync_state(db, dataset):
 def private_read(request, response):
     response.headers["Cache-Control"] = "private, no-store"
     user = core.require_reader(request)
-    return not (user.get("preview") or user.get("openTest"))
+    return not user.get("preview")
 
 
 def fees_for_tracking(db, tracking):

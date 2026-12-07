@@ -50,15 +50,18 @@ class WinitTest(unittest.TestCase):
             db.execute("INSERT INTO winit_package VALUES ('WO2','P3','A1')")
             self.assertEqual(winit.fees_for_tracking(db, "A1"), {"status": "ambiguous"})
 
-    def test_open_test_and_preview_never_read_private_datasets(self):
-        for visitor in ({"openTest": True}, {"preview": True}):
-            with patch.object(core, "require_reader", return_value=visitor), patch.object(core, "ops") as db:
-                response = Response()
-                self.assertEqual(winit.order_fees("TEST", None, response), {"status": "restricted"})
-                self.assertIn("no-store", response.headers["cache-control"])
-                self.assertEqual(self.inventory(), {"status": "restricted"})
-                self.assertEqual(self.inventory("age"), {"status": "restricted"})
-                db.assert_not_called()
+    def test_preview_is_restricted_and_open_test_can_read_without_caching(self):
+        with patch.object(core, "require_reader", return_value={"preview": True}), patch.object(core, "ops") as db:
+            response = Response()
+            self.assertEqual(winit.order_fees("TEST", None, response), {"status": "restricted"})
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertEqual(self.inventory(), {"status": "restricted"})
+            self.assertEqual(self.inventory("age"), {"status": "restricted"})
+            db.assert_not_called()
+        with patch.object(core, "require_reader", return_value={"openTest": True}), patch.object(winit, "configured", return_value=True):
+            response = Response()
+            self.assertEqual(winit.inventory(None, response, "stock", "", "", None, 1, 40)["status"], "waiting")
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
 
     def test_empty_stock_refresh_is_distinct_from_previous_snapshot(self):
         client = Mock()
