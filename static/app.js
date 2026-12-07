@@ -1422,6 +1422,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
       ['履约单量',fmt(data.orders),'box','blue'],
       ['已匹配费用',fmt(data.billed),'check','cyan'],
       ['履约费用净额',winitMoney(data.net,data.currency),'chart','green'],
+      ['尾程运费净额',winitMoney(data.shipping,data.currency),'truck','blue'],
       ['单均履约费用',winitMoney(data.average,data.currency),'chart','green'],
     ].map(([label,value,name,tone]) => metricCard(label,esc(value),'',name,tone)).join('');
     $('#winitFeeKpis').hidden = !data.orders;
