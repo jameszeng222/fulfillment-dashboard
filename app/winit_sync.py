@@ -357,18 +357,39 @@ def refresh_locked(dataset, count):
         raise
 
 
+def record_periodic_start(dataset):
+    with core.ops() as db:
+        db.execute("""INSERT INTO winit_periodic_sync(dataset,started_at,status) VALUES (?, ?, 'running')
+            ON CONFLICT(dataset) DO UPDATE SET started_at=excluded.started_at,next_at=NULL,status='running'""",
+                   (dataset, core.now_iso()))
+
+
+def record_periodic_finish(dataset, status, delay):
+    next_at = (datetime.now().astimezone() + timedelta(seconds=delay)).isoformat(timespec="seconds")
+    with core.ops() as db:
+        db.execute("""UPDATE winit_periodic_sync SET status=?,next_at=?,
+            succeeded_at=coalesce(?,succeeded_at) WHERE dataset=?""",
+                   (status, next_at, core.now_iso() if status == "ok" else None, dataset))
+
+
 async def sync_periodically(dataset, interval):
     while True:
-        if winit.configured():
-            try:
-                await asyncio.to_thread(refresh, dataset)
-            except Exception as error:
-                LOG.warning("WINIT %s 同步失败 (%s)", dataset, type(error).__name__)
-                await asyncio.sleep(min(120, interval))
-                continue
-            await asyncio.sleep(interval)
-        else:
+        if not winit.configured():
             await asyncio.sleep(60)
+            continue
+        try:
+            await asyncio.to_thread(record_periodic_start, dataset)
+            await asyncio.to_thread(refresh, dataset)
+        except Exception as error:
+            LOG.warning("WINIT %s 同步失败 (%s)", dataset, type(error).__name__)
+            delay, status = min(120, interval), "retrying"
+        else:
+            delay, status = interval, "ok"
+        try:
+            await asyncio.to_thread(record_periodic_finish, dataset, status, delay)
+        except sqlite3.Error as error:
+            LOG.warning("WINIT %s 同步状态写入失败 (%s)", dataset, type(error).__name__)
+        await asyncio.sleep(delay)
 
 
 HISTORY_DATASETS = ("fees", "outbounds", "age")
@@ -391,13 +412,7 @@ def queue_history(start, fees_start):
 def history_progress():
     winit.init_store()
     with core.ops() as db:
-        return [dict(row) for row in db.execute("""SELECT p.dataset,p.start_day,p.end_day,
-            CAST(julianday(p.end_day)-julianday(p.start_day)+1 AS INTEGER) AS days,
-            count(d.rows) AS completed,sum(d.day IS NOT NULL AND d.rows IS NULL) AS retrying,
-            coalesce(sum(d.rows),0) AS rows,min(CASE WHEN d.rows IS NOT NULL THEN d.day END) AS oldest
-            FROM winit_backfill_plan p LEFT JOIN winit_sync_day d
-            ON d.dataset=p.dataset AND d.day BETWEEN p.start_day AND p.end_day
-            GROUP BY p.dataset ORDER BY p.dataset""")]
+        return winit.history_progress(db)
 
 
 def pending_dates(dataset):
@@ -440,9 +455,7 @@ async def backfill(dataset):
 
 
 async def dispatch():
-    intervals = {"fees": 900, "stock": 1800, "outbounds": 21600, "age": 21600}
-    await asyncio.to_thread(winit.init_store)
-    await asyncio.gather(*(sync_periodically(dataset, interval) for dataset, interval in intervals.items()),
+    await asyncio.gather(*(sync_periodically(dataset, interval) for dataset, interval in winit.SYNC_INTERVALS.items()),
                          *(backfill(dataset) for dataset in HISTORY_DATASETS))
 
 

@@ -422,6 +422,7 @@ function routeView(route) {
   if (['regions', 'regions-other'].includes(route)) return 'us';
   if (['channels-lastmile','channels-group'].includes(route)) return 'channels';
   if (route === 'inventory-age') return 'inventory';
+  if (route === 'rules-winit-sync') return 'rules';
   return Object.hasOwn(VIEW_META, route) ? route : 'dash';
 }
 
@@ -450,6 +451,7 @@ function showView(v) {
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
       v === 'channels' ? 'channels-' + channelDimension :
       v === 'inventory' && winitMode === 'age' ? 'inventory-age' :
+      v === 'rules' && !$('#rules-winit-sync').hidden ? 'rules-winit-sync' :
       v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') : v;
   history.replaceState(null, '', '#' + route);
   window.scrollTo({ top: 0 });
@@ -4850,6 +4852,53 @@ function refreshSyncStatus() {
   });
 }
 
+const winitSyncLabels = {fees:'履约费用', outbounds:'出库单关联', stock:'库存', age:'仓租与库龄'};
+const winitScheduleStates = {
+  running:['gray','同步中'], ok:['ok','已同步'], retrying:['h','等待重试'],
+  waiting:['gray','等待同步'], unconfigured:['gray','待配置授权'],
+};
+let winitStatusRead;
+
+function renderWinitSync(data) {
+  const observed = $('#winitSyncObserved');
+  if (data.status === 'restricted') {
+    observed.textContent = '当前账号无法查看同步状态';
+    return;
+  }
+  observed.textContent = `${syncTime(data.now)} 更新 · 北京时间`;
+  $('#winitSyncSchedule').innerHTML = data.schedule.map(row => {
+    const [tone, label] = winitScheduleStates[row.status] || winitScheduleStates.waiting;
+    const interval = row.intervalMinutes >= 60 ? `${row.intervalMinutes / 60} 小时` : `${row.intervalMinutes} 分钟`;
+    return `<tr><th scope="row">${winitSyncLabels[row.dataset]}</th><td>${syncBadge(tone, label)}</td>
+      <td>${interval}</td><td>${syncTime(row.lastSuccessAt)}</td><td>${syncTime(row.nextAt)}</td>
+      <td>${esc(row.dataDate) || '—'}</td></tr>`;
+  }).join('');
+  $('#winitSyncHistory').innerHTML = ['fees', 'outbounds', 'age'].map(dataset => {
+    const row = data.history.find(item => item.dataset === dataset);
+    if (!row) return '';
+    return `<tr><th scope="row">${winitSyncLabels[dataset]}</th><td>${esc(row.start_day)} 至 ${esc(row.end_day)}</td>
+      <td>${fmt(row.completed)} / ${fmt(row.days)} 天
+        <progress class="winit-backfill-progress" aria-label="${winitSyncLabels[dataset]}历史回补进度" value="${row.completed}" max="${row.days}"></progress></td>
+      <td>${fmt(row.rows)} 条</td><td>${row.retrying ? syncBadge('h', `${fmt(row.retrying)} 天`) : '—'}</td>
+      <td>${syncTime(row.last_completed_at)}</td></tr>`;
+  }).join('') || blankRow(6, '暂无历史回补计划');
+  $('#winitSyncAge').innerHTML = sourceRows([
+    ['计费日期', data.age?.date || '—'],
+    ['有明细的仓库', data.age ? `${fmt(data.age.warehouses)} 个` : '—'],
+    ['计费明细', data.age ? `${fmt(data.age.rows)} 条` : '—'],
+  ]);
+}
+
+function refreshWinitSyncStatus() {
+  if (!winitStatusRead) {
+    winitStatusRead = api('/api/winit/sync-status', {cache:'no-store', signal:AbortSignal.timeout(10_000)})
+      .then(renderWinitSync)
+      .catch(() => { $('#winitSyncObserved').textContent = '读取同步状态失败，稍后重试'; })
+      .finally(() => { winitStatusRead = null; });
+  }
+  return winitStatusRead;
+}
+
 function updateActivity(pending, importedAt, through) {
   $('#alertTabCount').textContent = fmt(pending);
   $('#pendingCount').textContent = `${fmt(pending)} 单`;
@@ -4889,7 +4938,7 @@ function renderHealth(d) {
     blankRow(2, '暂无导入记录');
 }
 
-function setRulePane(pane) {
+function setRulePane(pane, refresh = true) {
   document.querySelectorAll('#ruleTabs [data-rule-pane]').forEach(button => {
     const selected = button.dataset.rulePane === pane;
     button.setAttribute('aria-pressed', String(selected));
@@ -4897,7 +4946,10 @@ function setRulePane(pane) {
   });
   $('#refreshRules').hidden = pane === 'definitions';
   $('#reportCacheStatus').hidden = true;
-  run(loadRules);
+  if (refresh) {
+    history.replaceState(null, '', pane === 'winit-sync' ? '#rules-winit-sync' : '#rules');
+    run(loadRules);
+  }
 }
 
 async function loadRuleReference() {
@@ -4913,6 +4965,7 @@ async function loadRules() {
   }
   if (!$('#rules-data').hidden) return loadHealth();
   if (!$('#rules-sync').hidden) return refreshSyncStatus();
+  if (!$('#rules-winit-sync').hidden) return refreshWinitSyncStatus();
   if (!$('#rules-channel-groups').hidden) return loadChannelGroups();
   if (!$('#rules-dictionary').hidden) {
     if ($('#dictionaryBody').rows.length) return;
@@ -5540,9 +5593,17 @@ run(async function boot() {
     showView('track');
   });
   document.querySelectorAll('#ruleTabs [data-rule-pane]').forEach(btn => btn.onclick = () => setRulePane(btn.dataset.rulePane));
+  $('#winitSyncAgeLink').onclick = event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    setWinitMode('age');
+    showView('inventory');
+  };
   $('#startFullPull').onclick = () => run(startFullPull);
   setInterval(() => {
-    if (VIEW === 'rules' && !$('#rules-sync').hidden && !document.hidden) refreshSyncStatus();
+    if (VIEW !== 'rules' || document.hidden) return;
+    if (!$('#rules-sync').hidden) refreshSyncStatus();
+    if (!$('#rules-winit-sync').hidden) refreshWinitSyncStatus();
   }, 30_000);
   setInterval(() => { if (!ME.preview && !document.hidden) refreshDataRevision(); }, 15_000);
   if (!ME.preview && !dataRevision) refreshDataRevision();
@@ -5735,6 +5796,7 @@ run(async function boot() {
     }
   });
   $('#logout').onclick = () => run(async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; });
+  if (v === 'rules-winit-sync') setRulePane('winit-sync', false);
   if (v === 'detailed') openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   else showView(routeView(v));
   window.addEventListener('resize', resizeVisibleCharts);

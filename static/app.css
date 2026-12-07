@@ -664,6 +664,13 @@ button.rank-row:hover { background: var(--surface-muted); }
 .drawer-fees .tip { padding-block: 4px; }
 #winitFilters :is(input, select, button) { min-height: var(--density-control, 44px); }
 .winit-table { min-inline-size: 720px; }
+.winit-backfill-progress { display: block; width: 100%; max-width: 160px; height: 4px; margin-top: 8px; border: 0; border-radius: 8px; accent-color: var(--brand); appearance: none; }
+.winit-backfill-progress::-webkit-progress-bar { background: var(--line); border-radius: 8px; }
+.winit-backfill-progress::-webkit-progress-value { background: var(--brand); border-radius: 8px; }
+.winit-backfill-progress::-moz-progress-bar { background: var(--brand); border-radius: 8px; }
+.winit-age-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(144px,1fr)); gap: 16px; margin: 0; }
+.winit-age-summary dt { color: var(--ink3); }
+.winit-age-summary dd { margin: 4px 0 0; font-weight: 650; }
 .winit-age-bars { display: grid; gap: 12px; }
 .winit-age-bar { display: grid; grid-template-columns: 108px minmax(32px,1fr) 88px; gap: 12px; align-items: center; }
 .winit-age-bar > b { text-align: right; }

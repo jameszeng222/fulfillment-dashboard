@@ -114,6 +114,28 @@ class WinitTest(unittest.TestCase):
         state = next(row for row in winit_sync.history_progress() if row["dataset"] == "fees")
         self.assertEqual((state["completed"], state["retrying"], state["rows"]), (1, 1, 0))
 
+    def test_sync_status_keeps_backfill_separate_from_periodic_success(self):
+        winit_sync.queue_history(date(2026, 1, 1), date(2026, 6, 6))
+        day = winit_sync.pending_dates("fees")[0]
+        winit_sync.record_periodic_start("fees")
+        winit_sync.record_periodic_finish("fees", "ok", 900)
+        winit_sync.record_periodic_start("fees")
+        with core.ops() as db:
+            winit_sync.record_day(db, "fees", day, 8)
+            db.execute("INSERT INTO winit_age VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ("2026-12-05", "US01", "", "A", "", "", "", 10, 3, "1", "USD", 0))
+            winit_sync.mark_success(db, "age", "2026-12-05")
+        with patch.object(core, "require_reader", return_value={"openTest": True}), patch.object(winit, "configured", return_value=True):
+            response = Response()
+            report = winit.sync_status(None, response)
+        fees = next(row for row in report["schedule"] if row["dataset"] == "fees")
+        history = next(row for row in report["history"] if row["dataset"] == "fees")
+        self.assertEqual((fees["status"], fees["intervalMinutes"], fees["nextAt"]), ("running", 15, None))
+        self.assertIsNotNone(fees["lastSuccessAt"])
+        self.assertEqual((history["completed"], history["rows"]), (1, 8))
+        self.assertEqual(report["age"], {"date": "2026-12-05", "rows": 1, "warehouses": 1})
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+
 
 if __name__ == "__main__":
     unittest.main()
