@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, tracking_full, winit, winit_sync
+from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, tracking_full, winit, winit_analysis, winit_sync
 from .ops_gateway import GatewayError
 from .api import router
 from .pages_api import router as pages_router

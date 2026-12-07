@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from fastapi import Response
 
-from app import core, winit, winit_sync
+from app import core, winit, winit_analysis, winit_sync
 
 
 class WinitTest(unittest.TestCase):
@@ -135,6 +135,38 @@ class WinitTest(unittest.TestCase):
         self.assertEqual((history["completed"], history["rows"]), (1, 8))
         self.assertEqual(report["age"], {"date": "2026-12-05", "rows": 1, "warehouses": 1})
         self.assertEqual(response.headers["cache-control"], "private, no-store")
+
+    def test_fee_analysis_uses_signed_amounts_and_a_single_currency(self):
+        with core.ops() as db:
+            for key, day, currency, amount in [
+                ("1", "2026-11-08", "USD", "4.1234"),
+                ("2", "2026-11-08", "USD", "-0.12"),
+                ("3", "2026-11-09", "USD", "2.00"),
+                ("4", "2026-11-09", "CAD", "100"),
+            ]:
+                db.execute("INSERT INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (key, "WO1", "P1", "T1", "1000010", "尾程费用", amount, currency, day + " 12:00:00", 0))
+            winit_sync.record_day(db, "fees", "2026-11-08", 2)
+            winit_sync.record_day(db, "fees", "2026-11-09", 2)
+            winit_sync.mark_success(db, "fees", "2026-11-09")
+        with patch.object(core, "require_reader", return_value={"openTest": True}):
+            data = winit_analysis.fees(None, Response(), None, None, 30, "USD", "", "", 1, 40)
+        self.assertEqual((data["net"], data["shipping"], data["total"], data["orders"]), ("6.0034", "6.0034", 3, 1))
+        self.assertIsNone(data["schedule"]["week"][0]["change"])
+
+    def test_age_trend_uses_latest_snapshot_instead_of_summing_daily_stock(self):
+        client = Mock()
+        client.pages.side_effect = [
+            [{"warehouseCode":"US01", "merchandiseCode":"A", "chargeDate":day, "merchandiseAge":age,
+              "totalQty":qty, "totalPrice":"0.125", "currency":"USD"}]
+            for day, age, qty in [("2026-11-08", 29, 3), ("2026-11-09", 31, 5)]
+        ]
+        winit_sync.sync_age(client, ["US01"], [date(2026, 11, 8), date(2026, 11, 9)])
+        with patch.object(core, "require_reader", return_value={"openTest": True}):
+            report = winit_analysis.age(None, Response(), None, None, 90, "", "", "", None)
+        week = report["schedule"]["week"][0]
+        self.assertEqual((week["amount"], week["units"], week["bands"], week["snapshotDay"]),
+                         ("0.250", 5, [0, 5, 0, 0, 0], "2026-11-09"))
 
 
 if __name__ == "__main__":

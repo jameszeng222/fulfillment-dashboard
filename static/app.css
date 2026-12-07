@@ -664,6 +664,16 @@ button.rank-row:hover { background: var(--surface-muted); }
 .drawer-fees .tip { padding-block: 4px; }
 #winitFilters :is(input, select, button) { min-height: var(--density-control, 44px); }
 .winit-table { min-inline-size: 720px; }
+.winit-plots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr)); gap:24px; }
+.winit-plots > div { min-width:0; }
+.winit-plots h3 { margin:0 0 8px; font-size:16px; }
+#winitFeeKpis { grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); }
+#winitFeeKpis .kpi { box-shadow:none; }
+.winit-period-table { max-height:272px; margin-top:16px; border:1px solid var(--line); border-radius:8px; }
+.winit-amount-rows { max-height:260px; overflow:auto; }
+.winit-amount-rows > div { display:grid; grid-template-columns:minmax(124px,1fr) minmax(48px,1fr) auto; align-items:center; gap:12px; padding:8px 0; }
+.winit-amount-rows > div + div { border-top:1px solid var(--line); }
+.winit-amount-rows .rank-track .credit { background:var(--signal-amber); }
 .winit-backfill-progress { display: block; width: 100%; max-width: 160px; height: 4px; margin-top: 8px; border: 0; border-radius: 8px; accent-color: var(--brand); appearance: none; }
 .winit-backfill-progress::-webkit-progress-bar { background: var(--line); border-radius: 8px; }
 .winit-backfill-progress::-webkit-progress-value { background: var(--brand); border-radius: 8px; }
@@ -931,19 +941,19 @@ button.rank-row:hover { background: var(--surface-muted); }
 }
 
 /* 全站工作区 · 筛选工具、页内导航与指标 */
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) {
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) {
   width: 100%; gap: 18px; padding: 0; border: 0; border-radius: 0;
   border-bottom: 1px solid var(--line); background: transparent;
 }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button,
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button[aria-pressed="true"] {
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button,
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button[aria-pressed="true"] {
   padding: 9px 2px 10px; border-radius: 0; box-shadow: none; background: transparent;
 }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button[aria-pressed="true"] {
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button[aria-pressed="true"] {
   color: var(--brand); box-shadow: inset 0 -2px var(--brand);
 }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) .ui-icon { color: var(--ink3); }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button[aria-pressed="true"] .ui-icon { color: var(--brand); }
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) .ui-icon { color: var(--ink3); }
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button[aria-pressed="true"] .ui-icon { color: var(--brand); }
 .report-controls {
   background: var(--card); border: 1px solid var(--line); border-radius: 12px;
   padding: 13px 16px; display: grid; min-width: 0; gap: 12px;
@@ -1033,8 +1043,8 @@ button.rank-row:hover { background: var(--surface-muted); }
   .top .date-tag { white-space: normal; text-align: right; }
 }
 @media (max-width: 560px) {
-  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) { gap: 2px 11px; }
-  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button { font-size: 12px; }
+  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) { gap: 2px 11px; }
+  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button { font-size: 12px; }
   .report-controls { padding: 11px; }
   :is(#channelKpi, #usKpi, #dataKpi) .kpi { padding: 0 8px; }
   #channelTimingPane .channel-comparison .table-head { padding-inline: 12px; }
@@ -1369,18 +1379,18 @@ button, input, select { accent-color: var(--brand); }
 .tabs.segmented-switch button:focus-visible { outline-offset: -2px; }
 #dashTimingBasis, .toolbar .tabs.segmented-switch { padding: 4px; }
 #dashTimingBasis button, .toolbar .tabs.segmented-switch button { min-height: 34px; }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) {
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) {
   width: 100%; gap: 4px 20px; padding: 0;
   border: 0; border-bottom: 1px solid var(--line); background: transparent; border-radius: 0;
 }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button,
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button[aria-pressed="true"] {
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button,
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button[aria-pressed="true"] {
   min-height: 44px; padding: 8px 4px; border: 0; border-radius: 8px 8px 0 0; background: transparent; gap: 4px;
 }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button[aria-pressed="true"] {
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button[aria-pressed="true"] {
   color: var(--brand); box-shadow: inset 0 -2px var(--brand); font-weight: 650;
 }
-:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button:not([aria-pressed="true"]):hover { background: var(--table-head); }
+:is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button:not([aria-pressed="true"]):hover { background: var(--table-head); }
 #trackTabs :is([data-mode="alerts"],[data-mode="special-tracking"]) .ui-icon { color: var(--signal-amber); }
 
 :is(#dashKpi,#channelKpi,#usKpi,#dataKpi,#skuKpis) {
@@ -1670,8 +1680,8 @@ button, input, select { accent-color: var(--brand); }
   .filter-time-range { flex-basis: 100%; }
   .date-filter { flex-wrap: wrap; }
   .calendar-trigger { width: 136px; }
-  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) { gap: 4px; }
-  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes) button { padding-inline: 8px; }
+  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) { gap: 4px; }
+  :is(#trackTabs, #channelDimension, #regionMarkets, #ruleTabs, #skuModes, #winitModes) button { padding-inline: 8px; }
   .plot-card, .report-controls, .filters { padding: 12px; }
   .table-card .table-head, #channelTimingPane .channel-comparison .table-head { padding-inline: 12px; }
   .channel-period, #channelComparisonPeriod, #channelCountryPeriod, .compare-head, .compare-row,
@@ -1781,7 +1791,7 @@ button, input, select { accent-color: var(--brand); }
   padding-block: var(--density-cell-pad);
 }
 :root:is([data-density="90"],[data-density="82"]) .compare-row { min-height: var(--density-control); }
-:root:is([data-density="90"],[data-density="82"]) :is(#trackTabs,#channelDimension,#regionMarkets,#ruleTabs,#skuModes) button {
+:root:is([data-density="90"],[data-density="82"]) :is(#trackTabs,#channelDimension,#regionMarkets,#ruleTabs,#skuModes,#winitModes) button {
   min-height: var(--density-control); padding-block: 4px; font-size: var(--density-text);
 }
 :root:is([data-density="90"],[data-density="82"]) :is(.tabs.segmented-switch, #dashTimingBasis) { padding: 3px; }

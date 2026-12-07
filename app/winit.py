@@ -1,11 +1,12 @@
 """Local WINIT billing and inventory reads. The integration never calls WINIT from a page request."""
 from collections import defaultdict
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 import os
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from . import core
 
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS winit_fee (
 );
 CREATE INDEX IF NOT EXISTS winit_fee_tracking ON winit_fee(tracking);
 CREATE INDEX IF NOT EXISTS winit_fee_outbound ON winit_fee(outbound);
+CREATE INDEX IF NOT EXISTS winit_fee_charged_at ON winit_fee(charged_at);
 CREATE TABLE IF NOT EXISTS winit_package (
     outbound TEXT NOT NULL, package TEXT NOT NULL, tracking TEXT NOT NULL,
     PRIMARY KEY(outbound, package, tracking)
@@ -196,9 +198,12 @@ def order_fees(order_no: str, request: Request, response: Response):
 
 @router.get("/inventory")
 def inventory(request: Request, response: Response, mode: Literal["stock", "age"] = "stock",
-              q: str = Query("", max_length=120), warehouse: str = Query("", max_length=100),
+              q: str = Query("", max_length=120), warehouse: str = Query("", max_length=2000),
               bucket: int | None = Query(None, ge=0, lt=len(AGE_BUCKETS)),
-              page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100)):
+              page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100),
+              start: date | None = None, end: date | None = None, days: Annotated[int, Query(ge=0, le=366)] = 0,
+              currency: Annotated[str, Query(max_length=8)] = "",
+              returns: Literal["", "Y", "N"] = ""):
     if not private_read(request, response):
         return {"status": "restricted"}
     table = "winit_stock" if mode == "stock" else "winit_age"
@@ -207,17 +212,17 @@ def inventory(request: Request, response: Response, mode: Literal["stock", "age"
         state = sync_state(db, mode)
         if not state["syncedAt"]:
             return {"status": "waiting" if configured() else "unconfigured", **state}
-        day = db.execute("SELECT snapshot_day FROM winit_sync_state WHERE dataset=?", (mode,)).fetchone()[0]
-        warehouses = [dict(row) for row in db.execute(f"""SELECT warehouse, max(warehouse_name) AS name
-            FROM {table} WHERE day=? GROUP BY warehouse ORDER BY warehouse""", (day,))]
+        latest = db.execute("SELECT snapshot_day FROM winit_sync_state WHERE dataset=?", (mode,)).fetchone()[0]
+        warehouses = [dict(row) for row in db.execute(f"""SELECT warehouse, max(warehouse_name) AS name,count(*) AS rows
+            FROM {table} WHERE day=? GROUP BY warehouse ORDER BY warehouse""", (latest,))]
+        day = None
+        if latest:
+            first, last = report_dates(date.fromisoformat(latest), start, end, days)
+            day = latest if str(first) <= latest <= str(last) else db.execute(
+                f"SELECT max(day) FROM {table} WHERE day BETWEEN ? AND ?", (str(first), str(last))).fetchone()[0]
+        currencies = [row[0] for row in db.execute("SELECT DISTINCT currency FROM winit_age WHERE day=? AND currency<>'' ORDER BY 1", (latest,))] if mode == "age" else []
         terms, args = ["day=?"], [day]
-        if warehouse:
-            terms.append("warehouse=?")
-            args.append(warehouse)
-        if q.strip():
-            search_text = "sku || ' ' || name || ' ' || barcode" if mode == "age" else "sku || ' ' || name"
-            terms.append(f"instr(lower({search_text}),lower(?))>0")
-            args.append(q.strip())
+        inventory_filters(terms, args, mode, warehouse, q, currency, returns)
         where = " AND ".join(terms)
         distribution = []
         if mode == "age":
@@ -239,5 +244,31 @@ def inventory(request: Request, response: Response, mode: Literal["stock", "age"
         page = min(page, max(1, (total + size - 1) // size))
         rows = [dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
                                                [*args, size, (page - 1) * size])]
-        return {"status": "ready", "date": day, "rows": rows, "warehouses": warehouses, "distribution": distribution,
+        return {"status": "ready", "date": day, "rows": rows, "warehouses": warehouses, "currencies": currencies,
+                "latestDate": latest, "distribution": distribution,
                 "total": total, "page": page, "size": size, **state}
+
+
+def report_dates(latest, start, end, days):
+    first = start or (latest - timedelta(days=days - 1) if days else date.min)
+    last = end or latest
+    if start and end and first > last:
+        raise HTTPException(422, "开始日期不能晚于结束日期")
+    return first, last
+
+
+def inventory_filters(terms, args, mode, warehouse, q, currency="", returns=""):
+    codes = core.filter_values(warehouse)
+    if codes:
+        terms.append("warehouse IN (" + ",".join("?" for _ in codes) + ")")
+        args.extend(codes)
+    if q.strip():
+        search = "sku || ' ' || name || ' ' || barcode" if mode == "age" else "sku || ' ' || name"
+        terms.append(f"instr(lower({search}),lower(?))>0")
+        args.append(q.strip())
+    if mode == "age" and currency:
+        terms.append("currency=?")
+        args.append(currency)
+    if mode == "stock" and returns:
+        terms.append("returns=?")
+        args.append(returns)
