@@ -159,8 +159,10 @@ class WinitClient:
             meta = data.get("pageParams") or data.get("page") or data
             page_total = integer(meta.get("totalCount", meta.get("TotalRows", meta.get("total"))))
             if page_total is not None:
-                total = page_total
+                total = max(total or 0, page_total)
             rows = data.get("list")
+            if rows is None and page_total == 0:
+                rows = []
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError(f"{action} 缺少分页明细。")
             seen += len(rows)

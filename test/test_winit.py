@@ -73,6 +73,17 @@ class WinitTest(unittest.TestCase):
             report = self.inventory()
         self.assertEqual((report["date"], report["total"]), ("2026-12-06", 0))
 
+    def test_pagination_accepts_empty_stock_but_refuses_truncated_pages(self):
+        client = winit_sync.WinitClient({})
+        with patch.object(client, "get", return_value={"page": {"TotalRows": 0}, "list": None}):
+            self.assertEqual(list(client.pages("stock", {}, "stock")), [])
+        with patch.object(client, "get", side_effect=[
+            {"page": {"TotalRows": 2, "NumRows": 1}, "list": [{"name": "one"}]},
+            {"page": {"TotalRows": 0}, "list": None},
+        ]):
+            with self.assertRaisesRegex(ValueError, "分页记录不完整"):
+                list(client.pages("stock", {}, "stock"))
+
     def test_age_bucket_and_totals_exclude_recalculations(self):
         client = Mock()
         client.pages.return_value = [
