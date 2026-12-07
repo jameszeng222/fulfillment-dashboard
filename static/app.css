@@ -661,6 +661,8 @@ button.rank-row:hover { background: var(--surface-muted); }
 .winit-plots h3 { margin:0 0 8px; font-size:16px; }
 #winitFeeKpis { grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); }
 #winitFeeKpis .kpi { box-shadow:none; }
+.fee-currency-value { display:block; white-space:nowrap; }
+#winitFeeKpis .fee-currency-value { font-size:clamp(16px,1.5vw,22px); }
 #feeChannelReport .tblwrap { max-height:416px; }
 .fee-analysis-link { border:0; padding:0; color:var(--brand); background:none; text-align:left; font:inherit; font-weight:650; cursor:pointer; }
 .fee-analysis-link:hover { text-decoration:underline; }

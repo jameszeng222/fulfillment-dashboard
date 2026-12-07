@@ -206,13 +206,17 @@ class WinitTest(unittest.TestCase):
         facts = """(SELECT * FROM (VALUES
             ('F1','T1','T1','USKY3-WINIT','P1','WF5','GOFO','WINIT', TIMESTAMP '2026-11-14'),
             ('F2','T2','T2','XC01','P1','直邮','USPS','3PE', TIMESTAMP '2026-11-14'),
-            ('F3','T3','T3','XC01','P1','DHL','DHL','DHL', TIMESTAMP '2026-11-14'))
+            ('F3','T3','T3','XC01','P1','DHL','DHL','DHL', TIMESTAMP '2026-11-14'),
+            ('F4','T4','T4','XC01','P1','云途','YunExpress','Yun Express', TIMESTAMP '2026-11-14'))
             AS f(履约单号,单号归一,快递单号,仓库,平台,当前渠道,C端承运商,物流商,签出时间))"""
         with core.ops() as db:
             db.execute("INSERT INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)",
                        ("W1", "WO1", "", "T1", "1000010", "万邑通派送费", "3.12", "USD", "2026-11-15", 0))
             db.execute("""INSERT INTO fulfillment_fee_ledger(source,id,order_no,charge,name,amount,currency,charged_at)
                           VALUES ('3PE','R1','F2','last_mile','派送费','4.38','USD','2026-11-15')""")
+            db.execute("""INSERT INTO fulfillment_fee_ledger(source,id,order_no,charge,name,amount,currency,charged_at)
+                          VALUES ('yunexpress','Y1','F4','freight','速递运费','90.00','CNY','2026-11-15'),
+                                 ('3PE','R2','F2','extra','杂费','20.00','CNY','2026-11-15')""")
         with (
             patch.object(core, "require_reader", return_value={"openTest": True}),
             patch.object(core, "duck", side_effect=duckdb.connect),
@@ -220,12 +224,20 @@ class WinitTest(unittest.TestCase):
             patch.object(core, "active_facts", side_effect=lambda source: source),
         ):
             data = fulfillment_costs.analysis(None, Response(), currency="USD", charge="", q="", channel_key="", page=1, size=40)
+            all_fees = fulfillment_costs.analysis(None, Response(), currency="all", charge="", q="", channel_key="", page=1, size=40)
+            yun = fulfillment_costs.analysis(None, Response(), currency="all", charge="", q="", channel_key="YunExpress", page=1, size=40)
             drawer = winit.order_fees("F2", None, Response())
-        self.assertEqual((data["orders"], data["billed"], Decimal(data["net"])), (3, 2, Decimal("7.50")))
+        self.assertEqual((data["orders"], data["billed"], Decimal(data["net"])), (4, 2, Decimal("7.50")))
         channels = {row["key"]: row for row in data["channels"]}
         self.assertEqual((channels["DHL"]["orders"], channels["DHL"]["billed"], channels["DHL"]["amount"]), (1, 0, None))
         self.assertEqual({row["order_no"] for row in data["rows"]}, {"F1", "F2"})
-        self.assertEqual(drawer["totals"], {"USD": "4.38"})
+        self.assertEqual(drawer["totals"], {"CNY": "20.00", "USD": "4.38"})
+        self.assertEqual((all_fees["billed"], all_fees["total"]), (3, 4))
+        self.assertEqual({code: Decimal(value["net"]) for code, value in all_fees["byCurrency"].items()},
+                         {"CNY": Decimal("110"), "USD": Decimal("7.50")})
+        self.assertEqual(Decimal(all_fees["byCurrency"]["CNY"]["average"]), Decimal("55"))
+        self.assertEqual(set(all_fees["trends"]), {"CNY", "USD"})
+        self.assertEqual((yun["orders"], yun["billed"], yun["rows"][0]["source"]), (1, 1, "yunexpress"))
 
     def test_yunexpress_refresh_replaces_fee_details_and_preserves_deduction_currency(self):
         tracking = "YT0123456789"

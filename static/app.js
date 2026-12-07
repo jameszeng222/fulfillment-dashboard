@@ -1180,6 +1180,7 @@ function setupWinitControls(route) {
     if (button) drillChannel(button.dataset.feeChannel);
   };
   $('#feeChannelClear').onclick = () => drillChannel('');
+  $('#winitFeeTrendCurrency').onchange = renderWinitFeeTrends;
   $('#winitFeeLedger').onclick = event => {
     const button = event.target.closest('[data-fee-order]');
     if (button) run(() => openOrder(button.dataset.feeOrder, button));
@@ -1221,7 +1222,7 @@ async function loadFeeFilters() {
     ...commonDateFilters(quickDateFilter('range_days', '30')),
     {key:'dimension', label:'比较渠道', defaultValue:'lastmile',
       options:Object.entries(feeChannelDimensions).map(([v,t]) => ({v,t}))},
-    {key:'currency', label:'原币币种', defaultLabel:'自动币种'},
+    {key:'currency', label:'原币币种', defaultLabel:'全部币种'},
     {type:'multi', key:'charge', label:'费用项', options:[], total:0},
   ], reload);
   winitFeeFilters.q.maxLength = 120;
@@ -1235,9 +1236,10 @@ function readWinitFilters(refs) {
   return result;
 }
 
-function fillWinitCurrencies(input, currencies) {
+function fillWinitCurrencies(input, currencies, allCurrencies = false) {
   const selected = input.value;
-  input.replaceChildren(new Option(currencies[0] ? `自动币种（${currencies[0]}）` : '自动币种', ''),
+  const defaultLabel = allCurrencies ? '全部币种' : currencies[0] ? `自动币种（${currencies[0]}）` : '自动币种';
+  input.replaceChildren(new Option(defaultLabel, ''),
     ...[...new Set([...currencies, selected].filter(Boolean))].map(code => new Option(code, code)));
   input.value = selected;
 }
@@ -1420,6 +1422,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     await loadFeeFilters();
     if (read.signal.aborted || VIEW !== 'fees' || !winitFeeFilters) return;
     const filters = {...readTimedFilters(winitFeeFilters), channel_key:feeChannelKey};
+    filters.currency ||= 'all';
     if (ledgerOnly) filters.ledger_only = 'true';
     const data = await api('/api/fulfillment-costs?' + qs(filters, winitFeePage, winitFeePageSize),
       {signal:read.signal, cache:'no-store'});
@@ -1438,15 +1441,20 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     }
     winitFeeReport = data;
     status.textContent = winitFeeRangeText(data);
-    fillWinitCurrencies(winitFeeFilters.currency, data.currencies);
+    fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
     winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);
+    const trendPicker = $('#winitFeeTrendCurrency');
+    const previousTrend = trendPicker.value;
+    const trendCurrencies = data.currencies.filter(code => data.trends[code]);
+    trendPicker.replaceChildren(...trendCurrencies.map(code => new Option(code, code)));
+    if (trendCurrencies.includes(previousTrend)) trendPicker.value = previousTrend;
     $('#winitFeeKpis').innerHTML = [
-      ['履约单量',fmt(data.orders),'box','blue'],
-      ['已匹配费用',fmt(data.billed),'check','cyan'],
-      ['履约费用净额',winitMoney(data.net,data.currency),'chart','green'],
-      ['尾程运费净额',winitMoney(data.shipping,data.currency),'truck','blue'],
-      ['单均履约费用',winitMoney(data.average,data.currency),'chart','green'],
-    ].map(([label,value,name,tone]) => metricCard(label,esc(value),'',name,tone)).join('');
+      ['履约单量',esc(fmt(data.orders)),'box','blue'],
+      ['已匹配费用',esc(fmt(data.billed)),'check','cyan'],
+      ['履约费用净额',feeCurrencyAmounts(data.byCurrency,'net'),'chart','green'],
+      ['尾程运费净额',feeCurrencyAmounts(data.byCurrency,'shipping'),'truck','blue'],
+      ['单均履约费用',feeCurrencyAmounts(data.byCurrency,'average'),'chart','green'],
+    ].map(([label,value,name,tone]) => metricCard(label,value,'',name,tone)).join('');
     $('#winitFeeKpis').hidden = !data.orders;
     renderFeeChannels(data);
     renderWinitFeeLedger(data);
@@ -1472,6 +1480,11 @@ function feeSourceName(source) {
   return {winit:'万邑通', yunexpress:'云途'}[source] || source;
 }
 
+function feeCurrencyAmounts(byCurrency, field) {
+  return Object.entries(byCurrency).filter(([, amounts]) => amounts[field] != null)
+    .map(([code, amounts]) => `<span class="fee-currency-value">${esc(winitMoney(amounts[field], code))}</span>`).join('') || '—';
+}
+
 function renderFeeChannels(data) {
   $('#feeChannelReport').hidden = false;
   $('#feeChannelHeading').textContent = feeChannelDimensions[winitFeeFilters.dimension.value];
@@ -1479,7 +1492,7 @@ function renderFeeChannels(data) {
   $('#feeChannelRows').innerHTML = data.channels.map(row => `<tr>
     <th scope="row"><button type="button" class="fee-analysis-link" data-fee-channel="${esc(row.key)}">${esc(feeChannelName(row.key))}</button></th>
     <td>${fmt(row.orders)}</td><td>${fmt(row.billed)}</td><td>${fmt1(100 * row.billed / row.orders)}%</td>
-    <td>${esc(winitMoney(row.amount, data.currency))}</td><td>${esc(winitMoney(row.average, data.currency))}</td>
+    <td>${feeCurrencyAmounts(row.byCurrency, 'net')}</td><td>${feeCurrencyAmounts(row.byCurrency, 'average')}</td>
   </tr>`).join('') || blankRow(6, '没有符合条件的履约单');
 }
 
@@ -1504,19 +1517,20 @@ function renderWinitFeeLedger(data) {
 
 function renderWinitFeeTrends() {
   if (VIEW !== 'fees') return;
-  const data = winitFeeReport;
+  const currency = $('#winitFeeTrendCurrency').value;
+  const data = winitFeeReport?.trends[currency];
   const rows = data?.schedule[winitFeePeriod] || [];
-  $('#winitFeeReport').hidden = !rows.length || !data.billed;
-  if (!rows.length || !data.billed) return;
+  $('#winitFeeReport').hidden = !rows.length;
+  if (!rows.length) return;
   const peak = Math.max(1, ...data.breakdown.map(row => Math.abs(Number(row.amount))));
   $('#winitFeeBreakdown').innerHTML = data.breakdown.map(row => `<div>
     <span title="${esc(row.name)}">${esc(row.name)}</span>
     <span class="rank-track" aria-hidden="true"><span class="${Number(row.amount) < 0 ? 'credit' : ''}"
-      style="width:${Math.abs(Number(row.amount)) / peak * 100}%"></span></span><b>${esc(winitMoney(row.amount, data.currency))}</b>
+      style="width:${Math.abs(Number(row.amount)) / peak * 100}%"></span></span><b>${esc(winitMoney(row.amount, currency))}</b>
     </div>`).join('') || '<p class="tip">暂无费用项</p>';
   $('#winitFeeTrendRows').innerHTML = rows.slice().reverse().map(row => `<tr>
     <th scope="row">${winitPeriodLabel(row, winitFeePeriod)}${row.partial ? ' · 部分' : ''}</th>
-    <td>${row.observed} / ${row.days}</td><td>${esc(winitMoney(row.amount,data.currency))}</td><td>${winitChange(row.change)}</td></tr>`).join('');
+    <td>${row.observed} / ${row.days}</td><td>${esc(winitMoney(row.amount,currency))}</td><td>${winitChange(row.change)}</td></tr>`).join('');
   void drawWinitTrends('fees');
 }
 
@@ -1524,14 +1538,15 @@ async function drawWinitTrends(view) {
   try { await loadChartLibrary(); } catch { return; }
   const age = view === 'age';
   if (age ? VIEW !== 'inventory' || winitMode !== 'age' : VIEW !== 'fees') return;
-  const report = age ? winitAgeReport : winitFeeReport;
+  const currency = age ? winitAgeReport?.currency : $('#winitFeeTrendCurrency').value;
+  const report = age ? winitAgeReport : winitFeeReport?.trends[currency];
   const period = age ? winitAgePeriod : winitFeePeriod;
   const rows = report?.schedule[period];
   if (!rows?.length) return;
   initChart(age ? 'winitRentTrend' : 'winitFeeTrend').setOption({
     ...winitTrendOptions(rows, period, compactCount),
     animation: !age && chartMotion,
-    series:[winitMoneyLine(age ? '仓租' : '履约费用净额', rows, report.currency)],
+    series:[winitMoneyLine(age ? '仓租' : '履约费用净额', rows, currency)],
   }, {notMerge:true});
   if (age) {
     const colors = [chartTheme.accent, '#66849b', '#a69371', '#a27356', '#8c6480'];

@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=ht-brand">
+<link rel="stylesheet" href="/static/app.css?v=fee-currencies">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -644,7 +644,7 @@
         <div class="kpis" id="winitFeeKpis" hidden></div>
         <section class="card table-card" id="feeChannelReport" aria-labelledby="feeChannelTitle" hidden>
           <div class="ct table-head"><div><h2 id="feeChannelTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg></span>渠道费用对比</h2>
-            <p class="tip">单均费用按已匹配费用的履约单计算。</p></div>
+            <p class="tip">金额按原币显示，单均费用按各币种已匹配的履约单计算。</p></div>
             <button type="button" class="btn ghost sm" id="feeChannelClear" hidden>查看全部渠道</button>
           </div>
           <div class="tblwrap"><table class="tbl winit-table">
@@ -654,10 +654,13 @@
         </section>
         <section class="card plot-card" id="winitFeeReport" aria-labelledby="winitFeeReportTitle" hidden>
           <div class="ct"><h2 id="winitFeeReportTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>履约费用趋势</h2>
-            <div class="tabs segmented-switch period-tabs" id="winitFeePeriod" role="radiogroup" aria-label="履约费用统计粒度">
-              <button type="button" data-winit-period="day" role="radio" aria-checked="false" tabindex="-1">按日</button>
-              <button type="button" data-winit-period="week" role="radio" aria-checked="true" tabindex="0">按周</button>
-              <button type="button" data-winit-period="month" role="radio" aria-checked="false" tabindex="-1">按月</button>
+            <div class="toolbar">
+              <select id="winitFeeTrendCurrency" aria-label="趋势币种"></select>
+              <div class="tabs segmented-switch period-tabs" id="winitFeePeriod" role="radiogroup" aria-label="履约费用统计粒度">
+                <button type="button" data-winit-period="day" role="radio" aria-checked="false" tabindex="-1">按日</button>
+                <button type="button" data-winit-period="week" role="radio" aria-checked="true" tabindex="0">按周</button>
+                <button type="button" data-winit-period="month" role="radio" aria-checked="false" tabindex="-1">按月</button>
+              </div>
             </div>
           </div>
           <div class="winit-plots">
@@ -1006,6 +1009,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=yunexpress-fees" defer></script>
+<script src="/static/app.js?v=fee-currencies" defer></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 """Fulfillment-cohort costs across channel and billing sources."""
-from decimal import Decimal
+from collections import defaultdict
 from typing import Literal
 from uuid import uuid4
 
@@ -107,6 +107,48 @@ def aligned_filters(currency, charge, channel_key):
     return (" WHERE " + " AND ".join(terms) if terms else ""), args
 
 
+def fee_currency_totals(con, where, args):
+    paid = {}
+    by_channel = defaultdict(dict)
+    last_mile = ",".join("?" for _ in winit.LAST_MILE_CHARGES)
+    rows = con.execute(f"""SELECT channel,currency,count(DISTINCT order_no),sum(amount),
+        sum(amount) FILTER (WHERE (source='winit' AND charge IN ({last_mile})) OR charge='last_mile')
+        FROM matched_fees{where}
+        GROUP BY GROUPING SETS ((channel,currency),(channel),(currency),())
+        ORDER BY currency""", [*sorted(winit.LAST_MILE_CHARGES), *args]).fetchall()
+    for channel, currency, billed, net, shipping in rows:
+        if currency is None:
+            paid[channel] = billed
+        else:
+            by_channel[channel][currency] = {
+                "net": money(net), "average": money(net / billed),
+                "shipping": money(shipping) if shipping is not None else None,
+            }
+    return paid, by_channel
+
+
+def fee_trends(con, where, args, channel_key):
+    coverage = dict(con.execute("""SELECT order_day,count(*) FROM scoped_orders
+        WHERE order_day IS NOT NULL AND (?='' OR channel=?) GROUP BY 1""", [channel_key, channel_key]).fetchall())
+    if not coverage:
+        return None, None, {}
+    amounts, covered, breakdown = defaultdict(dict), defaultdict(set), defaultdict(list)
+    for currency, day, amount, billed in con.execute(f"""SELECT currency,order_day,sum(amount),count(DISTINCT order_no)
+        FROM matched_fees{where} GROUP BY 1,2""", args).fetchall():
+        if day is not None:
+            amounts[currency][day] = amount
+            if coverage.get(day) == billed:
+                covered[currency].add(day)
+    for currency, code, name, amount in con.execute(f"""SELECT currency,charge,max(name),sum(amount)
+        FROM matched_fees{where} GROUP BY 1,2 ORDER BY abs(sum(amount)) DESC,2""", args).fetchall():
+        breakdown[currency].append({"code": code, "name": name or code, "amount": money(amount)})
+    first, last = min(coverage), max(coverage)
+    trends = {currency: {"breakdown": breakdown[currency],
+                         "schedule": period_series(first, last, series, covered[currency])}
+              for currency, series in amounts.items()}
+    return first, last, trends
+
+
 @router.get("")
 def analysis(request: Request, response: Response, month: str = "", wh: str = "", pf: str = "",
              cr: str = "", cn: str = "", start: str = "", end: str = "", lastmile: str = "",
@@ -131,7 +173,8 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
         currencies = [row[0] for row in con.execute("""SELECT currency FROM matched_fees
             WHERE currency<>'' GROUP BY currency ORDER BY count(*) DESC,currency""").fetchall()]
         currency = currency or (currencies[0] if currencies else "")
-        where, selected = aligned_filters(currency, charge, channel_key)
+        selection_currency = "" if currency == "all" else currency
+        where, selected = aligned_filters(selection_currency, charge, channel_key)
         total = con.execute("SELECT count(*) FROM matched_fees" + where, selected).fetchone()[0]
         page = min(page, max(1, (total + size - 1) // size))
         ledger = con.execute(f"""SELECT source,order_no,outbound,package,waybill,warehouse,platform,charge,name,
@@ -144,34 +187,22 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
             return result
         scopes = con.execute("""SELECT channel,count(*) AS orders FROM scoped_orders
             WHERE (?='' OR channel=?) GROUP BY 1 ORDER BY 2 DESC,1""", [channel_key, channel_key]).fetchall()
-        amounts = {row[0]: row[1:] for row in con.execute(f"""SELECT channel,count(DISTINCT order_no),sum(amount)
-            FROM matched_fees{where} GROUP BY 1""", selected).fetchall()}
-        last_mile = ",".join("?" for _ in winit.LAST_MILE_CHARGES)
-        paid, net, shipping = con.execute(f"""SELECT count(DISTINCT order_no),sum(amount),
-            sum(amount) FILTER (WHERE (source='winit' AND charge IN ({last_mile})) OR charge='last_mile')
-            FROM matched_fees{where}""", [*sorted(winit.LAST_MILE_CHARGES), *selected]).fetchone()
+        paid, amounts = fee_currency_totals(con, where, selected)
         channels = []
         for key, orders in scopes:
-            billed, amount = amounts.get(key, (0, None))
-            channels.append({"key":key, "orders":orders, "billed":billed, "amount": money(amount) if amount is not None else None,
-                             "average":money(amount / billed) if billed else None})
-        charge_where, charge_args = aligned_filters(currency, "", channel_key)
+            by_currency = amounts.get(key, {})
+            single = by_currency.get(selection_currency, {})
+            channels.append({"key":key, "orders":orders, "billed":paid.get(key, 0),
+                             "amount":single.get("net"), "average":single.get("average"), "byCurrency":by_currency})
+        charge_where, charge_args = aligned_filters(selection_currency, "", channel_key)
         options = [{"charge":code, "name":name, "rows":count} for code,name,count in con.execute(
             f"SELECT charge,max(name),count(*) FROM matched_fees{charge_where} GROUP BY 1 ORDER BY 2,1",charge_args).fetchall()]
-        breakdown = [{"code":code,"name":name or code,"amount":money(amount)} for code,name,amount in con.execute(
-            f"SELECT charge,max(name),sum(amount) FROM matched_fees{where} GROUP BY 1 ORDER BY abs(sum(amount)) DESC,1",selected).fetchall()]
-        series = {day: amount for day, amount in con.execute(
-            f"SELECT order_day,sum(amount) FROM matched_fees{where} GROUP BY 1",selected).fetchall() if day is not None}
-        coverage = con.execute("""SELECT order_day,count(*) FROM scoped_orders
-            WHERE order_day IS NOT NULL AND (?='' OR channel=?) GROUP BY 1""", [channel_key, channel_key]).fetchall()
-        billed_days = dict(con.execute(f"SELECT order_day,count(DISTINCT order_no) FROM matched_fees{where} GROUP BY 1", selected).fetchall())
-    # A date with only some costs available is plotted, but cannot support a complete-period comparison.
-    covered = {day for day, orders in coverage if billed_days.get(day) == orders}
-    first = min((day for day,_ in coverage), default=None)
-    last = max((day for day,_ in coverage), default=None)
+        first, last, trends = fee_trends(con, where, selected, channel_key)
+    totals = amounts.get(None, {})
+    single = totals.get(selection_currency, {})
+    only_trend = trends.get(selection_currency, {"breakdown": [], "schedule": {"day":[], "week":[], "month":[]}})
     return {**result, "start":str(first) if first else None, "end":str(last) if last else None,
-            "currencies":currencies, "channels":channels, "charges":options, "breakdown":breakdown,
-            "orders":sum(row["orders"] for row in channels), "billed":paid,
-            "net":money(net) if net is not None else None, "shipping":money(shipping) if shipping is not None else None,
-            "average":money(net / paid) if paid else None,
-            "schedule":period_series(first,last,series,covered) if first else {"day":[],"week":[],"month":[]}}
+            "currencies":currencies, "channels":channels, "charges":options,
+            "orders":sum(row["orders"] for row in channels), "billed":paid.get(None, 0),
+            "net":single.get("net"), "shipping":single.get("shipping"), "average":single.get("average"),
+            "byCurrency":totals, "trends":trends, **only_trend}
