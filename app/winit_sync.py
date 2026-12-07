@@ -9,10 +9,12 @@ from hashlib import md5, sha256
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import sqlite3
 import subprocess
 from threading import Lock
+from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -51,25 +53,25 @@ def configure():
 
 
 def save_config(values):
-    powershell("""
+    path = winit.config_path()
+    if path is None:
+        raise ValueError("未找到当前 Windows 用户的数据目录。")
+    sealed = powershell("""
         $ErrorActionPreference='Stop'
         [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
         [void][Reflection.Assembly]::LoadWithPartialName('System.Security')
         $secret=[Text.Encoding]::Unicode.GetBytes([Console]::In.ReadToEnd())
         $sealed=[Security.Cryptography.ProtectedData]::Protect(
             $secret, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-        $directory=Join-Path $env:LOCALAPPDATA 'FulfillmentMonitorCloud'
-        [void][IO.Directory]::CreateDirectory($directory)
-        $path=Join-Path $directory 'winit.dpapi'
-        $temporary=Join-Path $directory ('winit-' + [guid]::NewGuid() + '.tmp')
-        try {
-            [IO.File]::WriteAllText($temporary,[BitConverter]::ToString($sealed).Replace('-',''),[Text.Encoding]::ASCII)
-            if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary,$path,$null) }
-            else { [IO.File]::Move($temporary,$path) }
-        } finally {
-            [IO.File]::Delete($temporary)
-        }
+        [BitConverter]::ToString($sealed).Replace('-','')
     """, json.dumps(values, ensure_ascii=False))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="ascii", dir=path.parent, delete=False) as temporary:
+        temporary.write(sealed)
+    try:
+        os.replace(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
 
 
 def load_config():
