@@ -19,6 +19,7 @@ __pycache__/
 # ---------- 本地临时文件与截图 ----------
 /_*
 *.png
+!/static/ht-company-mark.png
 
 # ---------- 已被取代的旧版 ----------
 /backup/
@@ -54,6 +55,7 @@ ops.db
 ops.db-*
 /winit-sync-lock.db*
 /winit-*-sync-lock.db*
+/yunexpress-fees-sync-lock.db*
 /17TRACK历史轨迹.sqlite3*
 __pycache__/
 *.pyc

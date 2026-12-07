@@ -21,9 +21,6 @@ a{color:var(--brand);text-decoration:none}
 .login-wrap{min-height:100vh;display:grid;place-items:center;background:var(--bg)}
 .login-card{width:352px;background:var(--card);border:1px solid var(--line);border-radius:16px;
   padding:30px 28px;box-shadow:0 20px 50px rgba(20,40,80,.12)}
-.login-card .logo{width:40px;height:40px;border-radius:11px;background:var(--nav-bg);
-  color:#fff;display:grid;place-items:center;font-weight:700;font-size:17px;margin-bottom:16px}
-.login-card h1{font-size:18px;font-weight:650;letter-spacing:-.2px}
 .login-card p.sub{font-size:12px;color:var(--ink3);margin:5px 0 22px}
 .field{margin-bottom:14px}
 .field label{display:block;font-size:11.5px;color:var(--ink2);margin-bottom:6px}
@@ -44,9 +41,6 @@ a{color:var(--brand);text-decoration:none}
 .side{background:#0d1524;color:#9fb0c8;padding:15px 11px 13px;display:flex;flex-direction:column;gap:15px;
   position:sticky;top:0;height:100vh}
 .brand{display:flex;gap:9px;align-items:center;padding:0 4px}
-.brand .logo{width:31px;height:31px;border-radius:9px;flex:none;background:var(--card);
-  display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px}
-.brand b{color:#fff;font-size:13px;display:block}
 .brand small{font-size:8.5px;color:#5d7091;letter-spacing:1.2px}
 .nav{display:flex;flex-direction:column;gap:3px}
 .nav button{all:unset;display:flex;gap:9px;align-items:center;padding:8px 9px;border-radius:9px;cursor:pointer;
@@ -308,8 +302,6 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
   border-bottom: 1px solid var(--line);
 }
 .brand { gap: 9px; }
-.brand b { color: var(--nav-bg); font-size: 16px; white-space: nowrap; }
-.brand .logo { width: 31px; height: 31px; border-radius: 8px; background: var(--nav-bg); }
 .icon-library { position: absolute; width: 0; height: 0; overflow: hidden; }
 .ui-icon { display: inline-block; width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -911,7 +903,6 @@ button.rank-row:hover { background: var(--surface-muted); }
   .masthead { grid-template-columns: 1fr auto; gap: 7px 8px; padding-block: 8px; }
   .masthead .nav { grid-row: 2; grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); }
   .masthead .nav button { padding: 8px 4px; justify-content: center; }
-  .brand b { font-size: 15px; }
   #dashKpi { grid-template-columns: repeat(3,minmax(0,1fr)); padding: 1px 0; }
   #dashKpi .kpi { padding: 10px 11px; }
   .overview-lead { grid-template-columns: minmax(0, 1fr); }
@@ -1064,13 +1055,15 @@ button, input, select { accent-color: var(--brand); }
 }
 .masthead {
   grid-template-columns: auto minmax(0,1fr) auto; min-height: 64px;
-  padding: 12px 32px; gap: 8px 32px; border-bottom: 1px solid var(--line); background: var(--card);
+  padding: 12px 24px; gap: 8px 20px; border-bottom: 1px solid var(--line); background: var(--card);
 }
-.masthead .brand { gap: 4px; padding: 0; }
-.masthead .brand b { color: var(--ink); font-family: "Microsoft YaHei", "微软雅黑", "Noto Sans SC", sans-serif; font-size: 16px; font-weight: 700; }
-.masthead .brand .logo { width: 24px; height: 24px; background: transparent; color: var(--ink); }
-.masthead .nav { gap: 4px 8px; }
-.masthead .nav button { padding: 8px; gap: 4px; min-height: 40px; font-size: 14px; font-weight: 700; border-radius: 8px; }
+.masthead .brand { gap: 8px; padding: 0; }
+.brand-mark { display: block; flex: none; }
+.brand-name { color: #242724; font-family: Geist, "Microsoft YaHei", "微软雅黑", sans-serif;
+  font-size: 16px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+.brand-name strong { font-weight: 800; margin-inline-end: 2px; }
+.masthead .nav { flex-wrap: wrap; gap: 4px; }
+.masthead .nav button { padding: 8px 6px; gap: 4px; min-height: 40px; font-size: 14px; font-weight: 700; border-radius: 8px; }
 .masthead .nav button.on { color: var(--brand); background: var(--selection); }
 .masthead .nav button:not(.on):is(:hover,:focus-visible) { background: var(--surface-muted); }
 .masthead .nav button .ui-icon { display: inline-block; width: 24px; height: 24px; }
@@ -1152,9 +1145,16 @@ button, input, select { accent-color: var(--brand); }
   background: var(--signal-success-bg, var(--selection));
 }
 .nav-count, .action-count { padding: 0 4px; border-radius: 8px; font-size: 14px; margin: 0; }
-.login-wrap { padding: 16px; background: var(--surface-muted); }
-.login-card { width: min(100%, 400px); padding: 32px; border: 0; border-radius: 24px; box-shadow: none; }
-.login-card .logo { background: var(--ink); border-radius: 12px; font-size: 16px; }
+.login-wrap { padding: 16px; background: var(--bg); }
+.login-card { width: min(100%, 408px); padding: 28px 32px; border: 1px solid var(--line); border-radius: 16px; box-shadow: none; }
+.login-card .brand-mark { margin-inline: auto; }
+.login-card .brand-name { margin: 12px 0 24px; text-align: center; font-size: clamp(16px, 5vw, 23px);
+  font-weight: 600; line-height: 1.4; letter-spacing: .01em; }
+.login-card .field { margin: 0 0 12px; }
+.login-card .field :is(label,input) { font-size: 13px; }
+.login-card .field input { height: 38px; padding-inline: 12px; border-radius: 8px; }
+.login-card .btn { width: 100%; min-height: 40px; margin-top: 4px; border-radius: 8px; background: #181818; color: #fff; }
+.login-card .err:empty { min-height: 0; margin: 0; }
 .field { margin-block: 16px; }
 .field label, .field input, .err { font-size: 14px; }
 
@@ -1694,6 +1694,11 @@ button, input, select { accent-color: var(--brand); }
   .kv .i:nth-child(2n+3)::before { content: ""; }
 }
 
+@media (max-width: 480px) {
+  .masthead .brand { grid-column: 1 / -1; }
+  .masthead .sidefoot { grid-row: 3; grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; }
+}
+
 /* Compact workspace sizes share a desktop content width and scale the controls together. */
 :root[data-density="90"] {
   --density-text: 13px;
@@ -1738,7 +1743,6 @@ button, input, select { accent-color: var(--brand); }
 :root:is([data-density="90"],[data-density="82"]) .masthead :is(.nav button, .sidefoot .btn, .theme-control select, #interfaceDensity) {
   min-height: calc(var(--density-control) - 4px); padding-block: 4px; font-size: var(--density-text);
 }
-:root:is([data-density="90"],[data-density="82"]) .masthead .brand b { font-size: calc(var(--density-text) + 2px); }
 :root:is([data-density="90"],[data-density="82"]) .top {
   min-height: calc(var(--density-control) - 4px); padding-block: 6px;
 }
