@@ -1162,7 +1162,7 @@ function setupWinitControls(route) {
     {key:'bucket', label:'库龄', defaultLabel:'全部库龄', options:winitAgeLabels.map((t,i) => ({v:String(i),t}))},
     {key:'currency', label:'原币币种', defaultLabel:'自动币种'},
     {key:'returns', label:'库存类型', defaultLabel:'全部库存类型', options:[{v:'N',t:'正常库存'},{v:'Y',t:'退货库存'}]},
-    {type:'text', key:'q', label:'搜索 SKU 或商品', w:248},
+    {type:'text', key:'q', label:'搜索 SKU 或商品', w:192},
   ], () => run(refreshWinitInventory));
   winitFeeFilters = makeFilters($('#winitFeeFilters'), [
     ...dates('30'),
@@ -1172,6 +1172,7 @@ function setupWinitControls(route) {
   ], () => { winitFeePage = 1; run(loadWinitFeesReport); });
   winitInventoryFilters.q.maxLength = winitFeeFilters.q.maxLength = 120;
   setWinitMode(route === 'inventory-age' ? 'age' : 'stock');
+  $('#winitRefresh').onclick = () => run(() => Promise.all([loadWinitInventory(), loadWinitAgeTrend()]));
   $('#winitModes').onclick = event => {
     const button = event.target.closest('[data-mode]');
     if (!button || button.dataset.mode === winitMode) return;
