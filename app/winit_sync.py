@@ -41,16 +41,30 @@ def configure():
     if not all(values.values()):
         raise ValueError("所有授权字段均需填写。")
     values["SANDBOX"] = "true" if input("使用沙箱？[y/N] ").strip().lower() == "y" else "false"
+    save_config(values)
+    print("万邑通授权已保存在当前 Windows 用户的加密配置中。")
+
+
+def save_config(values):
     powershell("""
         $ErrorActionPreference='Stop'
         [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
-        $secret=ConvertTo-SecureString ([Console]::In.ReadToEnd()) -AsPlainText -Force
+        [void][Reflection.Assembly]::LoadWithPartialName('System.Security')
+        $secret=[Text.Encoding]::Unicode.GetBytes([Console]::In.ReadToEnd())
+        $sealed=[Security.Cryptography.ProtectedData]::Protect(
+            $secret, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
         $directory=Join-Path $env:LOCALAPPDATA 'FulfillmentMonitorCloud'
-        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        [void][IO.Directory]::CreateDirectory($directory)
         $path=Join-Path $directory 'winit.dpapi'
-        ConvertFrom-SecureString $secret | Set-Content -LiteralPath $path -Encoding ASCII
+        $temporary=Join-Path $directory ('winit-' + [guid]::NewGuid() + '.tmp')
+        try {
+            [IO.File]::WriteAllText($temporary,[BitConverter]::ToString($sealed).Replace('-',''),[Text.Encoding]::ASCII)
+            if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary,$path,$null) }
+            else { [IO.File]::Move($temporary,$path) }
+        } finally {
+            [IO.File]::Delete($temporary)
+        }
     """, json.dumps(values, ensure_ascii=False))
-    print("万邑通授权已保存在当前 Windows 用户的加密配置中。")
 
 
 def load_config():
@@ -61,8 +75,14 @@ def load_config():
             $ErrorActionPreference='Stop'
             [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
             $path=Join-Path $env:LOCALAPPDATA 'FulfillmentMonitorCloud/winit.dpapi'
-            $secret=Get-Content -LiteralPath $path -Raw | ConvertTo-SecureString
-            [Net.NetworkCredential]::new('', $secret).Password
+            [void][Reflection.Assembly]::LoadWithPartialName('System.Security')
+            $hex=[IO.File]::ReadAllText($path).Trim()
+            [byte[]]$sealed=for ($offset=0; $offset -lt $hex.Length; $offset+=2) {
+                [Convert]::ToByte($hex.Substring($offset,2),16)
+            }
+            $secret=[Security.Cryptography.ProtectedData]::Unprotect(
+                $sealed, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+            [Text.Encoding]::Unicode.GetString($secret)
         """))
     if not all(values.get(key) for key in winit.CONFIG_KEYS):
         raise ValueError("尚未配置万邑通查询授权和仓库编码。")
@@ -310,6 +330,8 @@ async def sync_periodically(dataset, interval):
                 await asyncio.to_thread(refresh, dataset)
             except Exception as error:
                 LOG.warning("WINIT %s 同步失败 (%s)", dataset, type(error).__name__)
+                await asyncio.sleep(min(120, interval))
+                continue
             await asyncio.sleep(interval)
         else:
             await asyncio.sleep(60)
