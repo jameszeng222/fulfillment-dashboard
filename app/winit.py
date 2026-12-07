@@ -1,0 +1,193 @@
+"""Local WINIT billing and inventory reads. The integration never calls WINIT from a page request."""
+from collections import defaultdict
+from decimal import Decimal
+from pathlib import Path
+import os
+from typing import Literal
+
+from fastapi import APIRouter, Query, Request, Response
+
+from . import core
+
+
+router = APIRouter(prefix="/api/winit")
+CONFIG_KEYS = ("APP_KEY", "TOKEN", "PLATFORM", "CLIENT_ID", "CLIENT_SECRET", "WAREHOUSES")
+AGE_BUCKETS = ((0, 30), (31, 60), (61, 90), (91, 180), (181, None))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS winit_sync_state (
+    dataset TEXT PRIMARY KEY, synced_at TEXT, error TEXT, snapshot_day TEXT
+);
+CREATE TABLE IF NOT EXISTS winit_account (id INTEGER PRIMARY KEY CHECK (id=1), identity TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS winit_fee (
+    id TEXT PRIMARY KEY, outbound TEXT NOT NULL, package TEXT NOT NULL, tracking TEXT NOT NULL,
+    charge TEXT NOT NULL, name TEXT NOT NULL, amount TEXT NOT NULL, currency TEXT NOT NULL,
+    charged_at TEXT NOT NULL, adjustment INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS winit_fee_tracking ON winit_fee(tracking);
+CREATE INDEX IF NOT EXISTS winit_fee_outbound ON winit_fee(outbound);
+CREATE TABLE IF NOT EXISTS winit_package (
+    outbound TEXT NOT NULL, package TEXT NOT NULL, tracking TEXT NOT NULL,
+    PRIMARY KEY(outbound, package, tracking)
+);
+CREATE INDEX IF NOT EXISTS winit_package_tracking ON winit_package(tracking);
+CREATE TABLE IF NOT EXISTS winit_stock (
+    day TEXT NOT NULL, warehouse TEXT NOT NULL, warehouse_name TEXT NOT NULL,
+    sku TEXT NOT NULL, name TEXT NOT NULL, specification TEXT NOT NULL, returns TEXT NOT NULL,
+    onhand INTEGER, available INTEGER, pending INTEGER, frozen INTEGER, inbound INTEGER, doi REAL,
+    PRIMARY KEY(day, warehouse, sku, specification, returns)
+);
+CREATE TABLE IF NOT EXISTS winit_age (
+    day TEXT NOT NULL, warehouse TEXT NOT NULL, warehouse_name TEXT NOT NULL,
+    sku TEXT NOT NULL, name TEXT NOT NULL, barcode TEXT NOT NULL, shelved TEXT NOT NULL,
+    age INTEGER NOT NULL, units INTEGER NOT NULL, amount TEXT NOT NULL, currency TEXT NOT NULL,
+    adjustment INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS winit_age_day ON winit_age(day, warehouse);
+"""
+
+
+def config_path():
+    base = os.environ.get("LOCALAPPDATA")
+    return Path(base) / "FulfillmentMonitorCloud" / "winit.dpapi" if base else None
+
+
+def configured():
+    path = config_path()
+    return all(core.setting(f"WINIT_{key}") for key in CONFIG_KEYS) or bool(path and path.is_file())
+
+
+def init_store():
+    with core.ops() as db:
+        db.executescript(SCHEMA)
+
+
+def sync_state(db, dataset):
+    exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='winit_sync_state'").fetchone()
+    row = db.execute("SELECT synced_at, error FROM winit_sync_state WHERE dataset=?", (dataset,)).fetchone() if exists else None
+    return {"syncedAt": row["synced_at"], "syncFailed": bool(row["error"])} if row else {
+        "syncedAt": None, "syncFailed": False,
+    }
+
+
+def private_read(request, response):
+    response.headers["Cache-Control"] = "private, no-store"
+    user = core.require_reader(request)
+    return not (user.get("preview") or user.get("openTest"))
+
+
+def fees_for_tracking(db, tracking):
+    """Attribute shipment fees once. A document-level fee on multiple packages stays shared."""
+    packages = db.execute("SELECT outbound FROM winit_package WHERE tracking=?", (tracking,)).fetchall()
+    documents = {row["outbound"] for row in packages}
+    if len(documents) > 1:
+        return {"status": "ambiguous"}
+    document = next(iter(documents), "")
+    links = db.execute("SELECT package,tracking FROM winit_package WHERE outbound=?", (document,)).fetchall() if document else []
+    rows = db.execute("""
+        SELECT * FROM winit_fee WHERE tracking=? OR (?<>'' AND outbound=?)
+        ORDER BY charged_at DESC, id
+    """, (tracking, document, document)).fetchall()
+    if any(row["outbound"] and document and row["outbound"] != document for row in rows):
+        return {"status": "ambiguous"}
+    if not document:
+        candidates = {row["outbound"] for row in rows if row["outbound"]}
+        if len(candidates) > 1:
+            return {"status": "ambiguous"}
+        document = next(iter(candidates), "")
+    if not links and document:
+        unresolved = db.execute("SELECT 1 FROM winit_fee WHERE outbound=? AND tracking='' LIMIT 1", (document,)).fetchone()
+    else:
+        unresolved = None
+    totals, shipping, entries = defaultdict(Decimal), defaultdict(Decimal), []
+    for row in rows:
+        matching = [link for link in links if not row["package"] or link["package"] == row["package"]]
+        related = {link["tracking"] for link in matching}
+        direct = row["tracking"] == tracking
+        if not direct and (row["tracking"] or tracking not in related):
+            continue
+        shared = not direct and (
+            related != {tracking} or (not row["package"] and len({link["package"] for link in matching}) > 1)
+        )
+        if not shared:
+            amount = Decimal(row["amount"])
+            totals[row["currency"]] += amount
+            if row["charge"] == "1000010":
+                shipping[row["currency"]] += amount
+        entries.append({"name": row["name"], "amount": row["amount"], "currency": row["currency"],
+                        "chargedAt": row["charged_at"], "package": row["package"], "shared": shared,
+                        "adjustment": bool(row["adjustment"])})
+    status = "billed" if totals else "shared" if entries or unresolved else "unbilled" if document else "unmatched"
+    return {"status": status, "outbound": document, "rows": entries,
+            "totals": {key: format(value, "f") for key, value in sorted(totals.items())},
+            "shipping": {key: format(value, "f") for key, value in sorted(shipping.items())}}
+
+
+@router.get("/orders/{order_no}/fees")
+def order_fees(order_no: str, request: Request, response: Response):
+    if not private_read(request, response):
+        return {"status": "restricted"}
+    with core.duck() as db:
+        facts = core.active_facts(core.order_facts(db))
+        row = db.execute(f"SELECT 仓库, 单号归一 FROM {facts} WHERE 履约单号=?", (order_no,)).fetchone()
+        if not row or "WINIT" not in str(row[0] or "").upper():
+            return {"status": "not_applicable"}
+        tracking = row[1]
+        if tracking:
+            count = db.execute(f"SELECT count(*) FROM {facts} WHERE 单号归一=?", (tracking,)).fetchone()[0]
+            if count != 1:
+                return {"status": "ambiguous"}
+    with core.ops() as db:
+        db.execute("BEGIN")
+        state = sync_state(db, "fees")
+        if not state["syncedAt"]:
+            return {"status": "waiting" if configured() else "unconfigured", **state}
+        return {**(fees_for_tracking(db, tracking) if tracking else {"status": "unmatched"}), **state}
+
+
+@router.get("/inventory")
+def inventory(request: Request, response: Response, mode: Literal["stock", "age"] = "stock",
+              q: str = Query("", max_length=120), warehouse: str = Query("", max_length=100),
+              bucket: int | None = Query(None, ge=0, lt=len(AGE_BUCKETS)),
+              page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100)):
+    if not private_read(request, response):
+        return {"status": "restricted"}
+    table = "winit_stock" if mode == "stock" else "winit_age"
+    with core.ops() as db:
+        db.execute("BEGIN")
+        state = sync_state(db, mode)
+        if not state["syncedAt"]:
+            return {"status": "waiting" if configured() else "unconfigured", **state}
+        day = db.execute("SELECT snapshot_day FROM winit_sync_state WHERE dataset=?", (mode,)).fetchone()[0]
+        warehouses = [dict(row) for row in db.execute(f"""SELECT warehouse, max(warehouse_name) AS name
+            FROM {table} WHERE day=? GROUP BY warehouse ORDER BY warehouse""", (day,))]
+        terms, args = ["day=?"], [day]
+        if warehouse:
+            terms.append("warehouse=?")
+            args.append(warehouse)
+        if q.strip():
+            terms.append("instr(lower(sku || ' ' || name),lower(?))>0")
+            args.append(q.strip())
+        where = " AND ".join(terms)
+        distribution = []
+        if mode == "age":
+            case = "CASE WHEN age<=30 THEN 0 WHEN age<=60 THEN 1 WHEN age<=90 THEN 2 WHEN age<=180 THEN 3 ELSE 4 END"
+            grouped = dict(db.execute(f"SELECT {case}, sum(units) FROM {table} WHERE {where} AND adjustment=0 GROUP BY 1", args))
+            distribution = [grouped.get(index, 0) for index in range(len(AGE_BUCKETS))]
+            if bucket is not None:
+                lower, upper = AGE_BUCKETS[bucket]
+                terms.extend(("adjustment=0", "age>=?"))
+                args.append(lower)
+                if upper is not None:
+                    terms.append("age<=?")
+                    args.append(upper)
+            order = "age DESC, warehouse, sku, shelved, rowid"
+        else:
+            order = "onhand DESC, warehouse, sku, specification, returns"
+        where = " AND ".join(terms)
+        total = db.execute(f"SELECT count(*) FROM {table} WHERE {where}", args).fetchone()[0]
+        page = min(page, max(1, (total + size - 1) // size))
+        rows = [dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                                               [*args, size, (page - 1) * size])]
+        return {"status": "ready", "date": day, "rows": rows, "warehouses": warehouses, "distribution": distribution,
+                "total": total, "page": page, "size": size, **state}

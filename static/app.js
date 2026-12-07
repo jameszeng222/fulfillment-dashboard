@@ -413,7 +413,7 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', rules: '数据与规则' };
+const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', inventory: '库存与库龄', rules: '数据与规则' };
 let VIEW = 'dash';
 let trackMode = 'tracking';
 
@@ -421,6 +421,7 @@ function routeView(route) {
   if (['alerts', 'archive', 'detailed', 'special-tracking', 'channel-exceptions'].includes(route)) return 'track';
   if (['regions', 'regions-other'].includes(route)) return 'us';
   if (['channels-lastmile','channels-group'].includes(route)) return 'channels';
+  if (route === 'inventory-age') return 'inventory';
   return Object.hasOwn(VIEW_META, route) ? route : 'dash';
 }
 
@@ -444,10 +445,11 @@ function displayView(v) {
 }
 
 function showView(v) {
-  if (ME.preview && ['rules', 'us', 'sku'].includes(v)) v = 'dash';
+  if (ME.preview && ['rules', 'us', 'sku', 'inventory'].includes(v)) v = 'dash';
   displayView(v);
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
       v === 'channels' ? 'channels-' + channelDimension :
+      v === 'inventory' && winitMode === 'age' ? 'inventory-age' :
       v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') : v;
   history.replaceState(null, '', '#' + route);
   window.scrollTo({ top: 0 });
@@ -455,7 +457,8 @@ function showView(v) {
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
   const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
-  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, rules: loadRules}[v]);
+  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku,
+    inventory: loadWinitInventory, rules: loadRules}[v]);
   if (!ME.preview) run(loadActivity);
 }
 
@@ -1102,6 +1105,129 @@ function pager(host, total, page, size, go, {sizes, changeSize} = {}) {
     };
     host.append(jump);
   }
+}
+
+/* ================= 库存与库龄 ================= */
+let winitMode = 'stock';
+let winitPage = 1;
+let winitPageSize = 40;
+let winitRead;
+const winitAgeLabels = ['0–30 天', '31–60 天', '61–90 天', '91–180 天', '181 天及以上'];
+const winitStatusText = {
+  restricted: '请在登录模式下查看万邑通数据',
+  unconfigured: '等待配置万邑通授权',
+  waiting: '等待首次同步万邑通数据',
+  unmatched: '暂未匹配到万邑通出库单',
+  ambiguous: '运单匹配到多个记录，待核对',
+  unbilled: '已匹配万邑通出库单，等待可归属的结算明细',
+  shared: '存在待拆分的费用，暂未计入本单',
+  not_applicable: '暂无万邑通履约费用',
+};
+
+function setWinitMode(mode) {
+  winitMode = mode;
+  winitPage = 1;
+  const age = mode === 'age';
+  $('#winitModes').querySelectorAll('button').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
+  $('#winitAgeBucket').hidden = !age;
+  $('#winitDataTitle > span:last-child').textContent = age ? '万邑通计费库龄明细' : '万邑通库存明细';
+}
+
+function setupWinitControls(route) {
+  setWinitMode(route === 'inventory-age' ? 'age' : 'stock');
+  $('#winitModes').onclick = event => {
+    const button = event.target.closest('[data-mode]');
+    if (!button || button.dataset.mode === winitMode) return;
+    setWinitMode(button.dataset.mode);
+    history.replaceState(null, '', winitMode === 'age' ? '#inventory-age' : '#inventory');
+    run(loadWinitInventory);
+  };
+  const reload = () => {
+    winitPage = 1;
+    run(loadWinitInventory);
+  };
+  let searchTimer;
+  $('#winitSearch').oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(reload, 250);
+  };
+  $('#winitWarehouse').onchange = $('#winitAgeBucket').onchange = reload;
+  $('#winitRefresh').onclick = () => run(loadWinitInventory);
+}
+
+function winitCount(value) {
+  return value == null ? '—' : fmt(value);
+}
+
+async function loadWinitInventory() {
+  if (VIEW !== 'inventory') return;
+  winitRead?.abort();
+  const read = winitRead = new AbortController();
+  const age = winitMode === 'age';
+  const warehouse = $('#winitWarehouse').value;
+  const labels = age ? ['SKU / 商品', '仓库', '上架日期', '库龄', '计费库存', '仓租', '类型'] :
+    ['SKU / 商品', '仓库', '在库', '可用', '待出库', '冻结', '在途入库', 'DOI'];
+  $('#winitHead').innerHTML = `<tr>${labels.map(label => `<th scope="col">${label}</th>`).join('')}</tr>`;
+  $('#winitBody').innerHTML = blankRow(labels.length, '正在加载…');
+  $('#winitStatus').textContent = '';
+  $('#winitPager').hidden = $('#winitAgeChart').hidden = true;
+  let result;
+  try {
+    result = await api('/api/winit/inventory?' + qs({mode:winitMode, warehouse,
+      q:$('#winitSearch').value, bucket:age ? $('#winitAgeBucket').value : ''}, winitPage, winitPageSize),
+      {signal:read.signal, cache:'no-store'});
+  } catch (error) {
+    if (read.signal.aborted) return;
+    $('#winitBody').innerHTML = blankRow(labels.length, '万邑通数据读取失败，请刷新重试');
+    return;
+  }
+  if (read.signal.aborted || VIEW !== 'inventory') return;
+  if (result.status !== 'ready') {
+    $('#winitBody').innerHTML = blankRow(labels.length, winitStatusText[result.status] || '暂无数据');
+    $('#winitStatus').textContent = result.syncFailed ? '同步异常，请核对万邑通授权和仓库配置' : '';
+    return;
+  }
+  const warehouses = $('#winitWarehouse');
+  const options = result.warehouses.map(row => new Option(
+    row.name && row.name !== row.warehouse ? `${row.name}（${row.warehouse}）` : row.warehouse, row.warehouse));
+  if (warehouse && !options.some(option => option.value === warehouse)) options.push(new Option(warehouse, warehouse));
+  warehouses.replaceChildren(new Option('全部仓库', ''), ...options);
+  warehouses.value = warehouse;
+  $('#winitStatus').textContent = [
+    result.date && `${age ? '计费日期' : '库存日期'} ${result.date}`,
+    result.syncedAt && `最近成功同步 ${syncTime(result.syncedAt)}`,
+    result.syncFailed && '同步异常，显示最近成功数据',
+  ].filter(Boolean).join(' · ');
+  $('#winitBody').innerHTML = result.rows.map(row => `
+    <tr><td><b>${esc(row.sku)}</b>${row.name && row.name !== row.sku ? `<div class="cell-sub">${esc(row.name)}</div>` : ''}
+    ${!age && [row.specification, row.returns === 'Y' ? '退货库存' : ''].filter(Boolean).length ?
+      `<div class="cell-sub">${esc([row.specification, row.returns === 'Y' ? '退货库存' : ''].filter(Boolean).join(' · '))}</div>` : ''}</td>
+    <td>${esc(row.warehouse_name || row.warehouse)}</td>
+    ${age ? `<td>${esc(row.shelved) || '—'}</td><td>${fmt(row.age)} 天</td><td>${fmt(row.units)}</td>
+      <td>${esc(row.currency)} ${esc(row.amount)}</td><td>${row.adjustment ? '重算' : '计费'}</td>` :
+      ['onhand', 'available', 'pending', 'frozen', 'inbound'].map(key => `<td>${winitCount(row[key])}</td>`).join('') +
+        `<td>${row.doi == null ? '—' : row.doi.toLocaleString('zh-CN', {maximumFractionDigits:2})}</td>`}</tr>
+  `).join('') || blankRow(labels.length, '没有符合条件的明细');
+  if (age && result.distribution.some(Boolean)) {
+    const max = Math.max(...result.distribution);
+    $('#winitAgeBars').innerHTML = winitAgeLabels.map((label, index) => {
+      const count = result.distribution[index];
+      return `<div class="winit-age-bar"><span>${label}</span><div class="rank-track" aria-hidden="true">
+        <span style="width:${count / max * 100}%"></span></div><b>${fmt(count)} 件</b></div>`;
+    }).join('');
+    $('#winitAgeChart').hidden = false;
+  }
+  winitPage = result.page;
+  $('#winitPager').hidden = !result.total;
+  pager($('#winitPager'), result.total, winitPage, winitPageSize, page => {
+    winitPage = page;
+    run(loadWinitInventory);
+  }, {sizes:[20, 40, 100], changeSize:size => {
+    winitPageSize = size;
+    winitPage = 1;
+    run(loadWinitInventory);
+  }});
 }
 
 /* ================= 数据总览 ================= */
@@ -5076,6 +5202,34 @@ async function refreshOrder(no) {
   if (drawerOrder === no) await loadOrderDetail(no, path, true);
 }
 
+async function loadWinitFees(no, host) {
+  if (!host) return;
+  try {
+    const fees = await api(`/api/winit/orders/${encodeURIComponent(no)}/fees`, {cache:'no-store'});
+    if (!host.isConnected || drawerOrder !== no) return;
+    const message = winitStatusText[fees.status];
+    const amount = totals => Object.entries(totals || {}).map(([currency, value]) =>
+      `${esc(currency)} ${esc(value)}`).join(' · ') || '—';
+    host.innerHTML = `
+      ${message ? `<p class="tip">${message}</p>` : ''}
+      ${fees.outbound ? `<p class="tip">万邑通出库单 ${esc(fees.outbound)}</p>` : ''}
+      ${fees.syncFailed ? '<p class="winit-sync-warning">同步异常，数据截至最近成功同步</p>' : ''}
+      ${fees.status === 'billed' ? `<dl class="winit-fee-totals">
+        <div><dt>尾程运费</dt><dd>${amount(fees.shipping)}</dd></div>
+        <div><dt>已归属费用合计</dt><dd>${amount(fees.totals)}</dd></div>
+      </dl>` : ''}
+      ${fees.rows?.length ? `<div class="tblwrap drawer-table"><table class="tbl">
+        <thead><tr><th scope="col">费用项</th><th scope="col">包裹</th><th scope="col">扣费时间（北京时间）</th><th scope="col">原币金额</th></tr></thead>
+        <tbody>${fees.rows.map(row => `<tr><td>${esc(row.name) || '—'}${row.adjustment ? ' · 调整' : ''}
+          ${row.shared ? '<div class="cell-sub">待拆分，未计入本单</div>' : ''}</td><td>${esc(row.package) || '—'}</td>
+          <td>${esc(row.chargedAt) || '—'}</td><td>${esc(row.currency)} ${esc(row.amount)}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}
+    `;
+  } catch {
+    if (host.isConnected && drawerOrder === no) host.textContent = '履约费用读取失败，请重新打开详情重试';
+  }
+}
+
 async function loadOrderDetail(no, path, refresh = false) {
   const body = $('#dBody');
   let d;
@@ -5212,7 +5366,12 @@ async function loadOrderDetail(no, path, refresh = false) {
     ${ME.can_edit ? `<form class="note-form" id="noteForm">
       <input id="noteIn" aria-label="履约备注" placeholder="写一条备注…" maxlength="2000" required>
       <button class="btn sm" type="submit" id="noteSave">保存备注</button>
-    </form>` : ''}`;
+    </form>` : ''}
+    ${ME.preview ? '' : `<section class="drawer-fees" aria-labelledby="winitFeeTitle">
+      <h3 class="sect" id="winitFeeTitle">履约费用</h3>
+      <div id="winitFeeContent" aria-live="polite">正在读取费用…</div>
+    </section>`}`;
+  loadWinitFees(no, $('#winitFeeContent'));
 
   const form = $('#noteForm');
   if (form) form.onsubmit = event => {
@@ -5303,7 +5462,7 @@ run(async function boot() {
   $('#logout').hidden = ME.preview || ME.openTest;
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
   if (ME.preview) {
-    for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '#openPending',
+    for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '[data-v="inventory"]', '#openPending',
       '#trackTabs', '#trackExport', '#trackAlertHeading']) {
       $(selector).hidden = true;
     }
@@ -5321,6 +5480,7 @@ run(async function boot() {
   });
   setupUsControls();
   setupSkuControls();
+  setupWinitControls(v);
   setupAttainmentControls();
   new IntersectionObserver(([entry]) => {
     regionSegmentsVisible = entry.isIntersecting;

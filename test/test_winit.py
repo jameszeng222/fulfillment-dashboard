@@ -1,0 +1,89 @@
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from fastapi import Response
+
+from app import core, winit, winit_sync
+
+
+class WinitTest(unittest.TestCase):
+    def setUp(self):
+        workspace = TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        storage = patch.object(core, "OPS_DB", Path(workspace.name) / "ops.db")
+        storage.start()
+        self.addCleanup(storage.stop)
+        winit.init_store()
+
+    def inventory(self, mode="stock", bucket=None):
+        return winit.inventory(None, Response(), mode, "", "", bucket, 1, 40)
+
+    def test_repeated_charges_are_deduplicated_and_shared_costs_stay_separate(self):
+        client = Mock()
+        client.pages.return_value = [{
+            "id": str(key), "businessDocumentNo": "WO1", "trackingNo": tracking,
+            "packageNo": package, "sourceAmt": amount, "sourceCurrency": currency,
+            "docType": "1000810", "chargeCode": charge,
+        } for key, tracking, package, amount, currency, charge in [
+            (1, "A-1", "P1", "8.36", "USD", "1000010"),
+            (2, "", "P1", "-0.25", "USD", "1000010"),
+            (3, "", "P1", "2.50", "CAD", "1000914"),
+            (4, "", "", "1.50", "USD", "1000914"),
+            (5, "A2", "P2", "4.00", "USD", "1000010"),
+        ]]
+        with core.ops() as db:
+            db.executemany("INSERT INTO winit_package VALUES (?,?,?)",
+                           [("WO1", "P1", "A1"), ("WO1", "P2", "A2")])
+        for _ in range(2):
+            winit_sync.sync_fees(client, [date(2026, 12, 6)])
+        with core.ops() as db:
+            fees = winit.fees_for_tracking(db, "A1")
+            self.assertEqual(fees["shipping"], {"USD": "8.11"})
+            self.assertEqual(fees["totals"], {"USD": "8.11", "CAD": "2.50"})
+            self.assertEqual(len(fees["rows"]), 4)
+            self.assertEqual([r["amount"] for r in fees["rows"] if r["shared"]], ["1.50"])
+            self.assertEqual(winit.fees_for_tracking(db, "A2")["totals"], {"USD": "4.00"})
+            db.execute("INSERT INTO winit_package VALUES ('WO2','P3','A1')")
+            self.assertEqual(winit.fees_for_tracking(db, "A1"), {"status": "ambiguous"})
+
+    def test_open_test_and_preview_never_read_private_datasets(self):
+        for visitor in ({"openTest": True}, {"preview": True}):
+            with patch.object(core, "require_reader", return_value=visitor), patch.object(core, "ops") as db:
+                response = Response()
+                self.assertEqual(winit.order_fees("TEST", None, response), {"status": "restricted"})
+                self.assertIn("no-store", response.headers["cache-control"])
+                self.assertEqual(self.inventory(), {"status": "restricted"})
+                self.assertEqual(self.inventory("age"), {"status": "restricted"})
+                db.assert_not_called()
+
+    def test_empty_stock_refresh_is_distinct_from_previous_snapshot(self):
+        client = Mock()
+        client.pages.return_value = [{"productCode": "A", "warehouseCode": "US01", "inStockQty": "10"}]
+        winit_sync.sync_stock(client, ["US01"], date(2026, 12, 5))
+        client.pages.return_value = []
+        winit_sync.sync_stock(client, ["US01"], date(2026, 12, 6))
+        with patch.object(core, "require_reader", return_value={"username": "team"}):
+            report = self.inventory()
+        self.assertEqual((report["date"], report["total"]), ("2026-12-06", 0))
+
+    def test_age_bucket_and_totals_exclude_recalculations(self):
+        client = Mock()
+        client.pages.return_value = [
+            {"warehouseCode": "US01", "merchandiseCode": "A", "chargeDate": "2026-12-06",
+             "merchandiseAge": age, "totalQty": units, "totalPrice": "0.0135",
+             "currency": "USD", "recalcCompleteDate": recalc}
+            for age, units, recalc in [(75, 9, None), (30, 3, None), (75, 9, "2026-12-06")]
+        ]
+        winit_sync.sync_age(client, ["US01"], [date(2026, 12, 6)])
+        with patch.object(core, "require_reader", return_value={"username": "team"}):
+            report = self.inventory("age", bucket=2)
+        self.assertEqual(report["distribution"], [3, 0, 9, 0, 0])
+        self.assertEqual(report["total"], 1)
+        self.assertEqual(report["rows"][0]["amount"], "0.0135")
+
+
+if __name__ == "__main__":
+    unittest.main()

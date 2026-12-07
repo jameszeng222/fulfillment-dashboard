@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, tracking_full
+from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, tracking_full, winit, winit_sync
 from .ops_gateway import GatewayError
 from .api import router
 from .pages_api import router as pages_router
@@ -25,13 +25,15 @@ STATIC = ROOT / "static"
 
 @asynccontextmanager
 async def lifespan(_app):
-    worker = asyncio.create_task(tracking_full.dispatch())
+    workers = [asyncio.create_task(dispatch()) for dispatch in (tracking_full.dispatch, winit_sync.dispatch)]
     try:
         yield
     finally:
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
+        for worker in workers:
+            worker.cancel()
+        for worker in workers:
+            with suppress(asyncio.CancelledError):
+                await worker
 
 
 app = FastAPI(title="履约监控系统", version="0.2.0", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
@@ -46,6 +48,7 @@ app.include_router(router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(pages_router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(tracking_sync_router)
+app.include_router(winit.router)
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
 app.include_router(cloud_login.router)

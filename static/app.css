@@ -657,6 +657,18 @@ button.rank-row:hover { background: var(--surface-muted); }
 .drawer-section { display: flex; justify-content: space-between; gap: 8px; }
 .drawer-section a { font-size: 12px; }
 .drawer-table { max-height: 280px; }
+.winit-fee-totals { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-block: 8px 16px; }
+.winit-fee-totals dt { color: var(--ink3); }
+.winit-fee-totals dd { margin: 4px 0 0; font-weight: 650; }
+.winit-sync-warning { color: var(--signal-amber); }
+.drawer-fees .tip { padding-block: 4px; }
+#winitFilters :is(input, select, button) { min-height: var(--density-control, 44px); }
+.winit-table { min-inline-size: 720px; }
+.winit-age-bars { display: grid; gap: 12px; }
+.winit-age-bar { display: grid; grid-template-columns: 108px minmax(32px,1fr) 88px; gap: 12px; align-items: center; }
+.winit-age-bar > b { text-align: right; }
+.winit-age-bar .rank-track { height: 8px; }
+.winit-age-bar:nth-child(n+4) .rank-track span { background: var(--signal-amber); }
 .alert-detail { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .alert-detail small { color: var(--ink3); margin-right: auto; }
 .note { background: var(--bg); }

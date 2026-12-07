@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=quick-date-ranges">
+<link rel="stylesheet" href="/static/app.css?v=winit-stock">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -56,6 +56,7 @@
       <button type="button" data-v="channels"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>渠道时效</button>
       <button type="button" data-v="us"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg>区域分析</button>
       <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>拆单分析</button>
+      <button type="button" data-v="inventory"><svg class="ui-icon" aria-hidden="true"><use href="#i-warehouse"/></svg>库存与库龄</button>
       <button type="button" data-v="rules"><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders"/></svg>数据与规则</button>
     </nav>
     <div class="sidefoot">
@@ -594,6 +595,33 @@
         </dialog>
       </section>
 
+      <section class="view" id="v-inventory">
+        <div class="page-head"><h1>库存与库龄</h1></div>
+        <div class="tabs" id="winitModes" role="group" aria-label="万邑通库存报表">
+          <button type="button" class="tab-toned tone-green" data-mode="stock" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-warehouse"/></svg>库存</button>
+          <button type="button" class="tab-toned tone-blue" data-mode="age" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg>库龄</button>
+        </div>
+        <div class="filters toolbar" id="winitFilters">
+          <span class="search-field inline-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="winitSearch" maxlength="120" aria-label="搜索 SKU 或商品" placeholder="搜索 SKU 或商品"></span>
+          <select id="winitWarehouse" aria-label="选择万邑通仓库"><option value="">全部仓库</option></select>
+          <select id="winitAgeBucket" aria-label="筛选库龄区间" hidden><option value="">全部库龄</option>
+            <option value="0">0–30 天</option><option value="1">31–60 天</option><option value="2">61–90 天</option>
+            <option value="3">91–180 天</option><option value="4">181 天及以上</option>
+          </select>
+          <button type="button" class="btn ghost sm" id="winitRefresh">刷新</button>
+        </div>
+        <section class="card plot-card" id="winitAgeChart" aria-labelledby="winitAgeTitle" hidden>
+          <div class="ct"><h2 id="winitAgeTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>计费库存库龄分布</h2></div>
+          <div class="winit-age-bars" id="winitAgeBars"></div>
+        </section>
+        <section class="card table-card" aria-labelledby="winitDataTitle">
+          <div class="ct table-head"><h2 id="winitDataTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span>万邑通库存明细</span></h2>
+            <p class="tip" id="winitStatus" role="status">正在读取同步状态…</p></div>
+          <div class="tblwrap"><table class="tbl winit-table"><thead id="winitHead"></thead><tbody id="winitBody"></tbody></table></div>
+        </section>
+        <div class="pager" id="winitPager" hidden></div>
+      </section>
+
       <!-- ============ 数据与规则 ============ -->
       <section class="view" id="v-rules">
         <div class="page-head"><h1>数据与规则</h1><button type="button" class="btn ghost intent-action" id="refreshRules">刷新数据</button></div>
@@ -891,6 +919,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=channel-rate-basis" defer></script>
+<script src="/static/app.js?v=winit-stock" defer></script>
 </body>
 </html>
