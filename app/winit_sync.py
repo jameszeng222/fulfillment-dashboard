@@ -12,7 +12,8 @@ import os
 import re
 import sqlite3
 import subprocess
-from time import sleep
+from threading import Lock
+from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -25,6 +26,10 @@ BEIJING = timezone(timedelta(hours=8))
 PRODUCTION = "https://openapi.winit.com.cn/openapi/service"
 SANDBOX = "https://sandboxopenapi.winit.com.cn/openapi/service"
 LOG = logging.getLogger(__name__)
+REQUEST_PACE = Lock()
+NEXT_REQUEST = 0.0
+HISTORY_BATCH_SIZE = 4
+HISTORY_RETRY = timedelta(minutes=10)
 
 
 def powershell(script, data=""):
@@ -109,8 +114,11 @@ class WinitClient:
                 "sign": signature(self.config["TOKEN"]), "client_sign": signature(self.config["CLIENT_SECRET"])}
 
     def get(self, action, data):
+        global NEXT_REQUEST
         for attempt in range(3):
-            sleep(0.15)
+            with REQUEST_PACE:
+                sleep(max(0, NEXT_REQUEST - monotonic()))
+                NEXT_REQUEST = monotonic() + 0.125
             timestamp = datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
             body = json.dumps(self.payload(action, data, timestamp), ensure_ascii=False, sort_keys=True,
                               separators=(",", ":")).encode("utf-8")
@@ -122,9 +130,12 @@ class WinitClient:
                     code = str(payload.get("code", "")) if isinstance(payload, dict) else ""
                     code = code if re.fullmatch(r"\d{1,20}", code) else "未知"
                     raise ValueError(f"{action} 返回错误码 {code}，请核对接口权限和配置。")
-                if not isinstance(payload.get("data"), dict):
+                result = payload.get("data")
+                if "data" in payload and result in (None, ""):
+                    return {"list": []}
+                if not isinstance(result, dict):
                     raise ValueError(f"{action} 返回了无法识别的分页结果。")
-                return payload["data"]
+                return result
             except HTTPError as error:
                 status = error.code
                 error.close()
@@ -137,17 +148,20 @@ class WinitClient:
 
     def pages(self, action, parameters, style):
         size = {"fees": 200, "age": 500, "stock": 500, "outbounds": 100}[style]
-        previous = seen = None
+        previous = total = None
+        seen = 0
         for page in range(1, 5001):
             args = ({"pageParams": {"pageNo": page, "pageSize": size}} if style == "fees" else
                     {("pageNo" if style == "age" else "pageNum"): page, "pageSize": size})
             data = self.get(action, {**parameters, **args})
             meta = data.get("pageParams") or data.get("page") or data
-            total = integer(meta.get("totalCount", meta.get("TotalRows", meta.get("total"))))
+            page_total = integer(meta.get("totalCount", meta.get("TotalRows", meta.get("total"))))
+            if page_total is not None:
+                total = page_total
             rows = data.get("list")
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError(f"{action} 缺少分页明细。")
-            seen = (seen or 0) + len(rows)
+            seen += len(rows)
             if not rows:
                 if total is not None and seen < total:
                     raise ValueError(f"{action} 的分页记录不完整。")
@@ -190,6 +204,13 @@ def mark_success(db, dataset, day=None):
                (dataset, core.now_iso(), str(day) if day else None))
 
 
+def record_day(db, dataset, day, rows):
+    db.execute("""INSERT INTO winit_sync_day VALUES (?, ?, ?, ?)
+        ON CONFLICT(dataset,day) DO UPDATE SET rows=excluded.rows,attempted_at=excluded.attempted_at
+        WHERE excluded.rows IS NOT NULL OR winit_sync_day.rows IS NULL""",
+               (dataset, str(day), rows, core.now_iso()))
+
+
 def sync_fees(client, days):
     for day in days:
         rows = list(client.pages("sms.incomeSettlement.pageChargeDetails",
@@ -214,6 +235,7 @@ def sync_fees(client, days):
         with core.ops() as db:
             db.executemany("DELETE FROM winit_fee WHERE id=?", removed)
             db.executemany("INSERT OR REPLACE INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)", entries)
+            record_day(db, "fees", day, len(entries))
             mark_success(db, "fees", day)
 
 
@@ -235,6 +257,7 @@ def sync_outbounds(client, days):
                     numbers = package.get("trackingNos") or [row.get("trackingNo") if len(packages) == 1 else None]
                     db.executemany("INSERT OR IGNORE INTO winit_package VALUES (?,?,?)",
                                    [(document, name, normalized(number)) for number in numbers])
+            record_day(db, "outbounds", day, len(rows))
             mark_success(db, "outbounds", day)
 
 
@@ -276,6 +299,7 @@ def sync_age(client, warehouses, days):
         with core.ops() as db:
             db.execute("DELETE FROM winit_age WHERE day=?", (str(day),))
             db.executemany("INSERT INTO winit_age VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", entries)
+            record_day(db, "age", day, len(entries))
             last_day = db.execute("SELECT max(day) FROM winit_age").fetchone()[0]
             db.execute("UPDATE winit_sync_state SET snapshot_day=? WHERE dataset='age'", (last_day,))
             mark_success(db, "age", last_day or day)
@@ -293,16 +317,22 @@ def refresh(dataset, count=None):
         refresh_locked(dataset, count)
 
 
+def configured_client():
+    config, warehouses = load_config()
+    client = WinitClient(config)
+    identity = sha256((client.url + "\0" + config["APP_KEY"]).encode()).hexdigest()
+    with core.ops() as db:
+        db.execute("INSERT OR IGNORE INTO winit_account VALUES (1, ?)", (identity,))
+        if db.execute("SELECT identity FROM winit_account WHERE id=1").fetchone()[0] != identity:
+            raise ValueError("已绑定另一个万邑通卖家账号，请先核对数据迁移。")
+    return client, warehouses
+
+
 def refresh_locked(dataset, count):
     winit.init_store()
     try:
-        config, warehouses = load_config()
-        client = WinitClient(config)
-        identity = sha256((client.url + "\0" + config["APP_KEY"]).encode()).hexdigest()
+        client, warehouses = configured_client()
         with core.ops() as db:
-            db.execute("INSERT OR IGNORE INTO winit_account VALUES (1, ?)", (identity,))
-            if db.execute("SELECT identity FROM winit_account WHERE id=1").fetchone()[0] != identity:
-                raise ValueError("已绑定另一个万邑通卖家账号，请先核对数据迁移。")
             last = db.execute("SELECT snapshot_day FROM winit_sync_state WHERE dataset=?", (dataset,)).fetchone()
         today = datetime.now(BEIJING).date()
         if count is None and last and last[0] and dataset in ("fees", "outbounds"):
@@ -337,19 +367,97 @@ async def sync_periodically(dataset, interval):
             await asyncio.sleep(60)
 
 
+HISTORY_DATASETS = ("fees", "outbounds", "age")
+
+
+def queue_history(start, fees_start):
+    today = datetime.now(BEIJING).date()
+    # The recurring sync owns the current dates. Past charges and snapshots have fixed query windows.
+    limits = {"fees": (fees_start, today - timedelta(days=2)),
+              "outbounds": (start, today - timedelta(days=7)),
+              "age": (start, today - timedelta(days=4))}
+    winit.init_store()
+    with core.ops() as db:
+        db.executemany("""INSERT INTO winit_backfill_plan VALUES (?, ?, ?)
+            ON CONFLICT(dataset) DO UPDATE SET start_day=min(start_day,excluded.start_day),
+            end_day=max(end_day,excluded.end_day)""",
+                       [(dataset, str(first), str(last)) for dataset, (first, last) in limits.items() if first <= last])
+
+
+def history_progress():
+    winit.init_store()
+    with core.ops() as db:
+        return [dict(row) for row in db.execute("""SELECT p.dataset,p.start_day,p.end_day,
+            CAST(julianday(p.end_day)-julianday(p.start_day)+1 AS INTEGER) AS days,
+            count(d.rows) AS completed,sum(d.day IS NOT NULL AND d.rows IS NULL) AS retrying,
+            coalesce(sum(d.rows),0) AS rows,min(CASE WHEN d.rows IS NOT NULL THEN d.day END) AS oldest
+            FROM winit_backfill_plan p LEFT JOIN winit_sync_day d
+            ON d.dataset=p.dataset AND d.day BETWEEN p.start_day AND p.end_day
+            GROUP BY p.dataset ORDER BY p.dataset""")]
+
+
+def pending_dates(dataset):
+    retry_before = (datetime.now().astimezone() - HISTORY_RETRY).isoformat(timespec="seconds")
+    with core.ops() as db:
+        plan = db.execute("SELECT start_day,end_day FROM winit_backfill_plan WHERE dataset=?", (dataset,)).fetchone()
+        if not plan:
+            return []
+        active = {row[0] for row in db.execute("""SELECT day FROM winit_sync_day
+            WHERE dataset=? AND (rows IS NOT NULL OR attempted_at>?)""", (dataset, retry_before))}
+    start, end = map(date.fromisoformat, plan)
+    dates = day_range(end, (end - start).days + 1)
+    return [day for day in reversed(dates) if str(day) not in active][:HISTORY_BATCH_SIZE]
+
+
+def sync_history_day(dataset, client, warehouses, day):
+    try:
+        if dataset == "age":
+            sync_age(client, warehouses, [day])
+        else:
+            {"fees": sync_fees, "outbounds": sync_outbounds}[dataset](client, [day])
+    except Exception as error:
+        LOG.warning("WINIT %s %s 回补失败 (%s)", dataset, day, type(error).__name__)
+        with core.ops() as db:
+            record_day(db, dataset, day, None)
+
+
+async def backfill(dataset):
+    while True:
+        try:
+            days = await asyncio.to_thread(pending_dates, dataset)
+            if days and winit.configured():
+                client, warehouses = await asyncio.to_thread(configured_client)
+                await asyncio.gather(*(asyncio.to_thread(sync_history_day, dataset, client, warehouses, day)
+                                       for day in days))
+                continue
+        except Exception as error:
+            LOG.warning("WINIT %s 回补暂停 (%s)", dataset, type(error).__name__)
+        await asyncio.sleep(60)
+
+
 async def dispatch():
     intervals = {"fees": 900, "stock": 1800, "outbounds": 21600, "age": 21600}
-    await asyncio.gather(*(sync_periodically(dataset, interval) for dataset, interval in intervals.items()))
+    await asyncio.to_thread(winit.init_store)
+    await asyncio.gather(*(sync_periodically(dataset, interval) for dataset, interval in intervals.items()),
+                         *(backfill(dataset) for dataset in HISTORY_DATASETS))
 
 
 def main():
     parser = argparse.ArgumentParser(description="配置和同步万邑通履约费用、库存及库龄")
-    parser.add_argument("dataset", choices=("configure", "fees", "outbounds", "stock", "age"))
+    parser.add_argument("dataset", choices=("configure", "fees", "outbounds", "stock", "age", "backfill", "backfill-status"))
     parser.add_argument("--days", type=int, choices=range(1, 91), metavar="1..90")
+    parser.add_argument("--from-date", type=date.fromisoformat)
+    parser.add_argument("--fees-from", type=date.fromisoformat)
     args = parser.parse_args()
     try:
         if args.dataset == "configure":
             configure()
+        elif args.dataset in ("backfill", "backfill-status"):
+            if args.dataset == "backfill":
+                if not args.from_date:
+                    parser.error("backfill 需要 --from-date，格式 YYYY-MM-DD")
+                queue_history(args.from_date, args.fees_from or args.from_date)
+            print(json.dumps(history_progress(), ensure_ascii=False))
         else:
             refresh(args.dataset, args.days)
             print("万邑通数据同步完成。")

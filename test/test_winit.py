@@ -90,6 +90,19 @@ class WinitTest(unittest.TestCase):
         self.assertEqual(report["rows"][0]["barcode"], "TEST-BARCODE")
         self.assertEqual(report["rows"][0]["amount"], "0.0135")
 
+    def test_history_resumes_by_day_and_counts_empty_success(self):
+        winit_sync.queue_history(date(2026, 1, 1), date(2026, 6, 6))
+        latest, second, *_ = winit_sync.pending_dates("fees")
+        with core.ops() as db:
+            winit_sync.record_day(db, "fees", latest, 0)
+            winit_sync.record_day(db, "fees", second, None)
+            winit_sync.record_day(db, "fees", latest, None)
+        pending = winit_sync.pending_dates("fees")
+        self.assertNotIn(latest, pending)
+        self.assertNotIn(second, pending)
+        state = next(row for row in winit_sync.history_progress() if row["dataset"] == "fees")
+        self.assertEqual((state["completed"], state["retrying"], state["rows"]), (1, 1, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

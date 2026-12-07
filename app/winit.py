@@ -19,6 +19,13 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS winit_sync_state (
     dataset TEXT PRIMARY KEY, synced_at TEXT, error TEXT, snapshot_day TEXT
 );
+CREATE TABLE IF NOT EXISTS winit_backfill_plan (
+    dataset TEXT PRIMARY KEY, start_day TEXT NOT NULL, end_day TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS winit_sync_day (
+    dataset TEXT NOT NULL, day TEXT NOT NULL, rows INTEGER, attempted_at TEXT NOT NULL,
+    PRIMARY KEY(dataset, day)
+);
 CREATE TABLE IF NOT EXISTS winit_account (id INTEGER PRIMARY KEY CHECK (id=1), identity TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS winit_fee (
     id TEXT PRIMARY KEY, outbound TEXT NOT NULL, package TEXT NOT NULL, tracking TEXT NOT NULL,
