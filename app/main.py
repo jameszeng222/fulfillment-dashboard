@@ -26,6 +26,7 @@ STATIC = ROOT / "static"
 @asynccontextmanager
 async def lifespan(_app):
     await asyncio.to_thread(winit.init_store)
+    await asyncio.to_thread(winit.warm_age_daily)
     workers = [asyncio.create_task(dispatch()) for dispatch in (tracking_full.dispatch, winit_sync.dispatch)]
     try:
         yield

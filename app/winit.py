@@ -14,6 +14,7 @@ from . import core
 router = APIRouter(prefix="/api/winit")
 CONFIG_KEYS = ("APP_KEY", "TOKEN", "PLATFORM", "CLIENT_ID", "CLIENT_SECRET", "WAREHOUSES")
 AGE_BUCKETS = ((0, 30), (31, 60), (61, 90), (91, 180), (181, None))
+AGE_BAND_SQL = "CASE WHEN age<=30 THEN 0 WHEN age<=60 THEN 1 WHEN age<=90 THEN 2 WHEN age<=180 THEN 3 ELSE 4 END"
 LAST_MILE_CHARGES = {"1000010", "1063247"}  # 最后一公里派送费及其旺季费用
 SYNC_INTERVALS = {"fees": 900, "outbounds": 21600, "stock": 1800, "age": 21600}
 
@@ -68,6 +69,12 @@ CREATE TABLE IF NOT EXISTS winit_age (
     adjustment INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS winit_age_day ON winit_age(day, warehouse);
+CREATE TABLE IF NOT EXISTS winit_age_daily (
+    day TEXT NOT NULL, warehouse TEXT NOT NULL, warehouse_name TEXT NOT NULL,
+    band INTEGER NOT NULL, currency TEXT NOT NULL, row_count INTEGER NOT NULL, regular_rows INTEGER NOT NULL,
+    units INTEGER NOT NULL, amount TEXT NOT NULL,
+    PRIMARY KEY(day, warehouse, band, currency)
+);
 """
 
 
@@ -84,6 +91,43 @@ def configured():
 def init_store():
     with core.ops() as db:
         db.executescript(SCHEMA)
+
+
+class AgeAmountSum:
+    def __init__(self):
+        self.total = Decimal(0)
+
+    def step(self, value):
+        self.total += Decimal(value)
+
+    def finalize(self):
+        return format(self.total, "f")
+
+
+def age_daily_query(db, where, args):
+    db.create_aggregate("age_amount_sum", 1, AgeAmountSum)
+    return db.execute(f"""SELECT day, warehouse, max(warehouse_name) AS warehouse_name,
+        {AGE_BAND_SQL} AS band, currency, count(*) AS row_count,
+        count(*) FILTER (WHERE adjustment=0) AS regular_rows,
+        coalesce(sum(units) FILTER (WHERE adjustment=0),0) AS units,
+        coalesce(age_amount_sum(amount) FILTER (WHERE adjustment=0),'0') AS amount
+        FROM winit_age WHERE {where} GROUP BY day, warehouse, band, currency""", args)
+
+
+def refresh_age_daily(db, day):
+    rows = age_daily_query(db, "day=?", (day,)).fetchall()
+    db.execute("DELETE FROM winit_age_daily WHERE day=?", (day,))
+    db.executemany("INSERT INTO winit_age_daily VALUES (?,?,?,?,?,?,?,?,?)", rows)
+
+
+def warm_age_daily():
+    with core.ops() as db:
+        pending = db.execute("""SELECT DISTINCT day FROM winit_age
+            WHERE day NOT IN (SELECT DISTINCT day FROM winit_age_daily)""").fetchall()
+    for (day,) in pending:
+        with core.ops() as db:
+            db.execute("BEGIN IMMEDIATE")
+            refresh_age_daily(db, day)
 
 
 def sync_state(db, dataset):
@@ -248,21 +292,34 @@ def inventory(request: Request, response: Response, mode: Literal["stock", "age"
         if not state["syncedAt"]:
             return {"status": "waiting" if configured() else "unconfigured", **state}
         latest = db.execute("SELECT snapshot_day FROM winit_sync_state WHERE dataset=?", (mode,)).fetchone()[0]
-        warehouses = [dict(row) for row in db.execute(f"""SELECT warehouse, max(warehouse_name) AS name,count(*) AS rows
-            FROM {table} WHERE day=? GROUP BY warehouse ORDER BY warehouse""", (latest,))]
         day = None
+        range_args = []
         if latest:
             first, last = report_dates(date.fromisoformat(latest), start, end, days)
-            day = latest if str(first) <= latest <= str(last) else db.execute(
-                f"SELECT max(day) FROM {table} WHERE day BETWEEN ? AND ?", (str(first), str(last))).fetchone()[0]
-        currencies = [row[0] for row in db.execute("SELECT DISTINCT currency FROM winit_age WHERE day=? AND currency<>'' ORDER BY 1", (latest,))] if mode == "age" else []
+            range_args = [str(first), str(last)]
+            terms, args = ["day BETWEEN ? AND ?"], range_args.copy()
+            if mode == "age":
+                inventory_filters(terms, args, mode, warehouse, "")
+            date_table = "winit_age_daily" if mode == "age" else table
+            day = latest if mode == "stock" and str(first) <= latest <= str(last) else db.execute(
+                f"SELECT max(day) FROM {date_table} WHERE {' AND '.join(terms)}", args).fetchone()[0]
+        if mode == "age":
+            warehouses = [dict(row) for row in db.execute("""SELECT warehouse, max(warehouse_name) AS name,
+                max(day) AS lastDate, coalesce(sum(row_count) FILTER (WHERE day=?),0) AS rows
+                FROM winit_age_daily WHERE day BETWEEN ? AND ? GROUP BY warehouse ORDER BY warehouse""",
+                                                          [day, *(range_args or [None, None])])]
+            currencies = [row[0] for row in db.execute("""SELECT DISTINCT currency FROM winit_age_daily
+                WHERE day BETWEEN ? AND ? AND currency<>'' ORDER BY 1""", range_args or [None, None])]
+        else:
+            warehouses = [dict(row) for row in db.execute(f"""SELECT warehouse, max(warehouse_name) AS name,count(*) AS rows
+                FROM {table} WHERE day=? GROUP BY warehouse ORDER BY warehouse""", (latest,))]
+            currencies = []
         terms, args = ["day=?"], [day]
         inventory_filters(terms, args, mode, warehouse, q, currency, returns)
         where = " AND ".join(terms)
         distribution = []
         if mode == "age":
-            case = "CASE WHEN age<=30 THEN 0 WHEN age<=60 THEN 1 WHEN age<=90 THEN 2 WHEN age<=180 THEN 3 ELSE 4 END"
-            grouped = dict(db.execute(f"SELECT {case}, sum(units) FROM {table} WHERE {where} AND adjustment=0 GROUP BY 1", args))
+            grouped = dict(db.execute(f"SELECT {AGE_BAND_SQL}, sum(units) FROM {table} WHERE {where} AND adjustment=0 GROUP BY 1", args))
             distribution = [grouped.get(index, 0) for index in range(len(AGE_BUCKETS))]
             if bucket is not None:
                 lower, upper = AGE_BUCKETS[bucket]

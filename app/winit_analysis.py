@@ -1,5 +1,5 @@
 """Financial and warehouse reports backed by locally synchronized WINIT records."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -135,32 +135,34 @@ def age(request: Request, response: Response, start: date | None = None, end: da
     with core.ops() as db:
         db.execute("BEGIN")
         state = winit.sync_state(db, "age")
-        oldest, latest = db.execute("SELECT min(day),max(day) FROM winit_age").fetchone() if state["syncedAt"] else (None, None)
+        oldest, latest = db.execute("SELECT min(day),max(day) FROM winit_age_daily").fetchone() if state["syncedAt"] else (None, None)
         if not latest:
             return {"status": "waiting" if winit.configured() else "unconfigured"}
         first, last = date_bounds(oldest, latest, start, end, days)
-        terms, args = ["day BETWEEN ? AND ?", "adjustment=0"], [str(first), str(last)]
+        terms, args = ["day BETWEEN ? AND ?"], [str(first), str(last)]
+        winit.inventory_filters(terms, args, "age", warehouse, "")
         snapshots = {date.fromisoformat(row[0]): [0] * len(winit.AGE_BUCKETS)
-                     for row in db.execute("SELECT DISTINCT day FROM winit_age WHERE day BETWEEN ? AND ?", args)}
-        winit.inventory_filters(terms, args, "age", warehouse, q)
+                     for row in db.execute(f"SELECT DISTINCT day FROM winit_age_daily WHERE {' AND '.join(terms)}", args)}
+        search = bool(q.strip())
+        if search:
+            terms.append("adjustment=0")
+            winit.inventory_filters(terms, args, "age", "", q)
         if bucket is not None:
-            lower, upper = winit.AGE_BUCKETS[bucket]
-            terms.append("age>=?")
-            args.append(lower)
-            if upper is not None:
-                terms.append("age<=?")
-                args.append(upper)
+            terms.append(f"({winit.AGE_BAND_SQL})=?" if search else "band=?")
+            args.append(bucket)
         where = " AND ".join(terms)
-        age_band = "CASE WHEN age<=30 THEN 0 WHEN age<=60 THEN 1 WHEN age<=90 THEN 2 WHEN age<=180 THEN 3 ELSE 4 END"
-        for day, band, units in db.execute(f"SELECT day,{age_band},sum(units) FROM winit_age WHERE {where} GROUP BY 1,2", args):
-            snapshots[date.fromisoformat(day)][band] = units
-        if not currency:
-            row = db.execute(f"""SELECT currency FROM winit_age WHERE {where} AND currency<>''
-                GROUP BY currency ORDER BY count(*) DESC,currency LIMIT 1""", args).fetchone()
-            currency = row[0] if row else ""
-        amounts = defaultdict(Decimal)
-        for day, value, count in db.execute(f"""SELECT day,amount,count(*) FROM winit_age
-                WHERE {where} AND currency=? GROUP BY 1,2""", [*args, currency]):
-            amounts[date.fromisoformat(day)] += Decimal(value) * count
+        rows = winit.age_daily_query(db, where, args) if search else db.execute(
+            f"SELECT * FROM winit_age_daily WHERE {where} AND regular_rows>0", args)
+        amounts_by_currency, counts = defaultdict(lambda: defaultdict(Decimal)), Counter()
+        for row in rows:
+            day = date.fromisoformat(row["day"])
+            code = row["currency"]
+            snapshots[day][row["band"]] += row["units"]
+            amounts_by_currency[code][day] += Decimal(row["amount"])
+            if code:
+                counts[code] += row["regular_rows"]
+        if not currency and counts:
+            currency = min(counts, key=lambda code: (-counts[code], code))
+        amounts = amounts_by_currency.get(currency, {})
     return {"status": "ready", "start": str(first), "end": str(last), "currency": currency,
             "schedule": period_series(first, last, amounts, set(snapshots), snapshots)}

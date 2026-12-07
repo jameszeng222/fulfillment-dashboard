@@ -303,6 +303,7 @@ def sync_age(client, warehouses, days):
         with core.ops() as db:
             db.execute("DELETE FROM winit_age WHERE day=?", (str(day),))
             db.executemany("INSERT INTO winit_age VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", entries)
+            winit.refresh_age_daily(db, str(day))
             record_day(db, "age", day, len(entries))
             last_day = db.execute("SELECT max(day) FROM winit_age").fetchone()[0]
             db.execute("UPDATE winit_sync_state SET snapshot_day=? WHERE dataset='age'", (last_day,))

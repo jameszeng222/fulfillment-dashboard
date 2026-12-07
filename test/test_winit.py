@@ -170,6 +170,38 @@ class WinitTest(unittest.TestCase):
         self.assertEqual((week["amount"], week["units"], week["bands"], week["snapshotDay"]),
                          ("0.250", 5, [0, 5, 0, 0, 0], "2026-11-09"))
 
+    def test_age_daily_rollups_backfill_and_refresh_with_the_inventory_snapshot(self):
+        old, current = date(2026, 12, 5), date(2026, 12, 6)
+        with core.ops() as db:
+            db.executemany("INSERT INTO winit_age VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [
+                (str(old), "USWC2", "", "A", "Product", "BAR-A", "", 30, 9, "0.019", "USD", 0),
+                (str(old), "USWC2", "", "A", "Product", "BAR-A", "", 30, 1, "0.013", "USD", 0),
+                (str(old), "USWC2", "", "A", "Product", "BAR-A", "", 30, -9, "-0.019", "USD", 1),
+                (str(current), "USKY3", "", "B", "", "", "", 90, 50, "1.01", "USD", 0),
+            ])
+            winit_sync.mark_success(db, "age", current)
+        winit.warm_age_daily()
+        with patch.object(core, "require_reader", return_value={"openTest": True}):
+            stock = winit.inventory(None, Response(), "age", "", "", None, 1, 40, days=90)
+            self.assertEqual([(r["warehouse"], r["rows"], r["lastDate"]) for r in stock["warehouses"]],
+                             [("USKY3", 1, str(current)), ("USWC2", 0, str(old))])
+            selection = winit.inventory(None, Response(), "age", "", "USWC2", None, 1, 40, days=90)
+            self.assertEqual((selection["date"], selection["distribution"]), (str(old), [10, 0, 0, 0, 0]))
+            def trend(search):
+                return winit_analysis.age(None, Response(), None, None, 90, "USWC2", search, "USD", 0)
+            initial = trend("")
+            self.assertEqual(initial, trend("BAR-A"))
+            old_day, newest_day = initial["schedule"]["day"]
+            self.assertEqual((old_day["amount"], old_day["units"]), ("0.032", 10))
+            self.assertEqual((newest_day["amount"], newest_day["units"]), (None, None))
+
+            client = Mock()
+            client.pages.return_value = [{"warehouseCode":"USWC2", "merchandiseCode":"A", "chargeDate":str(old),
+                                           "merchandiseAge":30, "totalQty":2, "totalPrice":"0.004", "currency":"USD"}]
+            winit_sync.sync_age(client, ["USWC2"], [old])
+            refreshed = trend("")["schedule"]["day"][0]
+            self.assertEqual((refreshed["amount"], refreshed["units"]), ("0.004", 2))
+
     def test_channel_costs_count_unconnected_orders_and_join_both_fee_sources(self):
         facts = """(SELECT * FROM (VALUES
             ('F1','T1','T1','USKY3-WINIT','P1','WF5','GOFO','WINIT', TIMESTAMP '2026-11-14'),

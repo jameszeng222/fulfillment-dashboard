@@ -615,15 +615,18 @@
               <button type="button" data-winit-period="month" role="radio" aria-checked="false" tabindex="-1">按月</button>
             </div>
           </div>
-          <div class="winit-plots">
-            <div><h3>常规仓租</h3><div id="winitRentTrend" class="chart"></div></div>
-            <div><h3>库龄分布变化（期内最新快照）</h3><div id="winitAgeTrend" class="chart"></div></div>
+          <p class="tip" id="winitAgeTrendMessage" role="status" hidden></p>
+          <div id="winitAgeTrendContent" hidden>
+            <div class="winit-plots">
+              <div><h3>常规仓租</h3><div id="winitRentTrend" class="chart"></div></div>
+              <div><h3>库龄分布变化（期内最新快照）</h3><div id="winitAgeTrend" class="chart"></div></div>
+            </div>
+            <div class="tblwrap winit-period-table"><table class="tbl winit-table">
+              <thead><tr><th scope="col">统计周期</th><th scope="col">计费天数 / 周期天数</th><th scope="col">仓租</th><th scope="col">仓租环比</th><th scope="col">期内最新计费快照</th><th scope="col">库存件数</th><th scope="col">件数变化</th></tr></thead>
+              <tbody id="winitAgeTrendRows"></tbody>
+            </table></div>
+            <p class="tip">* 部分周期。环比按相邻完整周期计算。</p>
           </div>
-          <div class="tblwrap winit-period-table"><table class="tbl winit-table">
-            <thead><tr><th scope="col">统计周期</th><th scope="col">计费天数 / 周期天数</th><th scope="col">仓租</th><th scope="col">仓租环比</th><th scope="col">期内最新计费快照</th><th scope="col">库存件数</th><th scope="col">件数变化</th></tr></thead>
-            <tbody id="winitAgeTrendRows"></tbody>
-          </table></div>
-          <p class="tip">* 部分周期。环比按相邻完整周期计算。</p>
         </section>
         <section class="card table-card" aria-labelledby="winitDataTitle">
           <div class="ct table-head"><h2 id="winitDataTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span>万邑通库存明细</span></h2>
@@ -1002,6 +1005,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=fulfillment-costs-2" defer></script>
+<script src="/static/app.js?v=warehouse-age-daily" defer></script>
 </body>
 </html>

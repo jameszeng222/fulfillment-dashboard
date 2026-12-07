@@ -1120,6 +1120,7 @@ let winitAgeRead;
 let winitInventoryFilters;
 let winitFeeFilters;
 let winitAgeReport;
+let winitAgePaintedQuery;
 let winitFeeReport;
 let winitFeeRead;
 let winitFeePage = 1;
@@ -1281,9 +1282,12 @@ async function loadWinitInventory() {
     $('#winitStatus').textContent = result.syncFailed ? '同步异常，请核对万邑通授权和仓库配置' : '';
     return;
   }
-  const warehouses = result.warehouses.map(row => ({v:row.warehouse, t:row.name && row.name !== row.warehouse ?
-    `${row.name}（${row.warehouse}）` : row.warehouse, n:row.rows}));
-  winitInventoryFilters.warehouse.setOptions(warehouses, result.total);
+  const warehouses = result.warehouses.map(row => {
+    const name = row.name && row.name !== row.warehouse ? `${row.name}（${row.warehouse}）` : row.warehouse;
+    const lastDate = age && !row.rows && row.lastDate ? ` · 有记录至 ${row.lastDate}` : '';
+    return {v:row.warehouse, t:name + lastDate, n:row.rows};
+  });
+  winitInventoryFilters.warehouse.setOptions(warehouses, age ? warehouses.reduce((sum, row) => sum + row.n, 0) : result.total);
   if (age) fillWinitCurrencies(winitInventoryFilters.currency, result.currencies);
   $('#winitStatus').textContent = [
     result.date && `${age ? '计费日期' : '库存日期'} ${result.date}`,
@@ -1362,25 +1366,43 @@ async function loadWinitAgeTrend() {
   winitAgeRead?.abort();
   if (VIEW !== 'inventory' || winitMode !== 'age') return;
   const read = winitAgeRead = new AbortController();
+  const query = qs(winitInventoryQuery());
+  if (query !== winitAgePaintedQuery || !winitAgeReport) {
+    winitAgeReport = null;
+    showWinitAgeTrend('正在读取仓租与库龄趋势…');
+  } else renderWinitAgeTrends();
+  void loadChartLibrary().catch(() => {});
   try {
-    const data = await api('/api/winit/age-analysis?' + qs(winitInventoryQuery()), {signal:read.signal, cache:'no-store'});
+    const data = await api('/api/winit/age-analysis?' + query, {signal:read.signal, cache:'no-store'});
     if (read.signal.aborted || VIEW !== 'inventory' || winitMode !== 'age') return;
     winitAgeReport = data.status === 'ready' ? data : null;
-    renderWinitAgeTrends();
+    winitAgePaintedQuery = query;
+    if (winitAgeReport) renderWinitAgeTrends();
+    else showWinitAgeTrend(winitStatusText[data.status] || '暂无仓租与库龄趋势');
   } catch {
-    if (!read.signal.aborted) {
-      $('#winitAgeTrends').hidden = false;
-      $('#winitAgeTrendRows').innerHTML = blankRow(7, '仓租与库龄趋势读取失败，请调整筛选后重试');
+    if (!read.signal.aborted && VIEW === 'inventory' && winitMode === 'age') {
+      winitAgeReport = null;
+      showWinitAgeTrend('仓租与库龄趋势读取失败，请刷新重试');
     }
   }
 }
 
+function showWinitAgeTrend(message = '') {
+  $('#winitAgeTrends').hidden = false;
+  $('#winitAgeTrendMessage').textContent = message;
+  $('#winitAgeTrendMessage').hidden = !message;
+  $('#winitAgeTrendContent').hidden = Boolean(message);
+}
+
 function renderWinitAgeTrends() {
-  if (VIEW !== 'inventory' || winitMode !== 'age') return;
+  if (VIEW !== 'inventory' || winitMode !== 'age' || !winitAgeReport) return;
   const report = winitAgeReport;
-  const rows = report?.schedule[winitAgePeriod] || [];
-  $('#winitAgeTrends').hidden = !rows.length;
-  if (!rows.length) return;
+  const rows = report.schedule[winitAgePeriod];
+  if (!rows.some(row => row.observed)) {
+    showWinitAgeTrend('没有符合条件的仓租与库龄记录');
+    return;
+  }
+  showWinitAgeTrend();
   $('#winitAgeTrendRows').innerHTML = rows.slice().reverse().map(row => `<tr>
     <th scope="row">${winitPeriodLabel(row, winitAgePeriod)}${row.partial ? ' · 部分' : ''}</th>
     <td>${row.observed} / ${row.days}</td><td>${esc(winitMoney(row.amount, report.currency))}</td><td>${winitChange(row.change)}</td>
@@ -1504,11 +1526,12 @@ async function drawWinitTrends(view) {
   if (!rows?.length) return;
   initChart(age ? 'winitRentTrend' : 'winitFeeTrend').setOption({
     ...winitTrendOptions(rows, period, compactCount),
+    animation: !age && chartMotion,
     series:[winitMoneyLine(age ? '仓租' : '履约费用净额', rows, report.currency)],
   }, {notMerge:true});
   if (age) {
     const colors = [chartTheme.accent, '#66849b', '#a69371', '#a27356', '#8c6480'];
-    initChart('winitAgeTrend').setOption({...winitTrendOptions(rows, period, compactCount),
+    initChart('winitAgeTrend').setOption({...winitTrendOptions(rows, period, compactCount), animation:false,
       series:winitAgeLabels.map((name, band) => ({
         type:'bar', name, stack:'age', barMaxWidth:30, itemStyle:{color:colors[band]},
         data:rows.map(row => row.bands?.[band] ?? null), tooltip:{valueFormatter:value => `${fmt(value)} 件`},
