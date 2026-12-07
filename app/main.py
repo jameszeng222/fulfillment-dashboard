@@ -37,7 +37,7 @@ async def lifespan(_app):
                 await worker
 
 
-app = FastAPI(title="履约监控系统", version="0.2.0", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="HT履约及海外仓管理平台", version="0.2.0", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
 
 
 def protect_site_mutations(request: Request):
