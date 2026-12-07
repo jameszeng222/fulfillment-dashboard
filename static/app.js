@@ -1180,7 +1180,6 @@ function setupWinitControls(route) {
     if (button) drillChannel(button.dataset.feeChannel);
   };
   $('#feeChannelClear').onclick = () => drillChannel('');
-  $('#winitFeeTrendCurrency').onchange = renderWinitFeeTrends;
   $('#winitFeeLedger').onclick = event => {
     const button = event.target.closest('[data-fee-order]');
     if (button) run(() => openOrder(button.dataset.feeOrder, button));
@@ -1357,11 +1356,13 @@ function winitTrendOptions(rows, period, formatter) {
   };
 }
 
-function winitMoneyLine(name, rows, currency) {
+function winitMoneyLine(name, rows, currency, moneyFormat = winitMoney) {
   return {name, type:'line', smooth:0.24, symbol:'circle', symbolSize:5, connectNulls:false,
     data:rows.map(row => row.amount == null ? null : Number(row.amount)), itemStyle:{color:chartTheme.accent},
-    label:{show:rows.length <= 16, distance:8, formatter:({value}) => Number(value).toLocaleString('zh-CN', {maximumFractionDigits:2})},
-    labelLayout:{hideOverlap:true}, tooltip:{valueFormatter:value => winitMoney(value, currency)}};
+    label:{show:rows.length <= 16, distance:8, formatter:({value}) => Number(value).toLocaleString('zh-CN', {
+      minimumFractionDigits:moneyFormat === winitMoney ? 0 : 2, maximumFractionDigits:2,
+    })},
+    labelLayout:{hideOverlap:true}, tooltip:{valueFormatter:value => moneyFormat(value, currency)}};
 }
 
 async function loadWinitAgeTrend() {
@@ -1443,17 +1444,12 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     status.textContent = winitFeeRangeText(data);
     fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
     winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);
-    const trendPicker = $('#winitFeeTrendCurrency');
-    const previousTrend = trendPicker.value;
-    const trendCurrencies = data.currencies.filter(code => data.trends[code]);
-    trendPicker.replaceChildren(...trendCurrencies.map(code => new Option(code, code)));
-    if (trendCurrencies.includes(previousTrend)) trendPicker.value = previousTrend;
     $('#winitFeeKpis').innerHTML = [
       ['履约单量',esc(fmt(data.orders)),'box','blue'],
       ['已匹配费用',esc(fmt(data.billed)),'check','cyan'],
-      ['履约费用净额',feeCurrencyAmounts(data.byCurrency,'net'),'chart','green'],
-      ['尾程运费净额',feeCurrencyAmounts(data.byCurrency,'shipping'),'truck','blue'],
-      ['单均履约费用',feeCurrencyAmounts(data.byCurrency,'average'),'chart','green'],
+      ['履约费用净额',esc(feeUsd(data.usd?.net)),'chart','green'],
+      ['尾程运费净额',esc(feeUsd(data.usd?.shipping)),'truck','blue'],
+      ['单均履约费用',esc(feeUsd(data.usd?.average)),'chart','green'],
     ].map(([label,value,name,tone]) => metricCard(label,value,'',name,tone)).join('');
     $('#winitFeeKpis').hidden = !data.orders;
     renderFeeChannels(data);
@@ -1468,6 +1464,8 @@ function winitFeeRangeText(data) {
   if (!data) return '';
   return [
     data.start && data.end && `${dateBasisLabel[winitFeeFilters.date_basis.value] || '出库时间'} ${data.start} 至 ${data.end}（北京时间）`,
+    data.usdCny && `1 USD = ${data.usdCny} CNY`,
+    data.unconvertedCurrencies?.length && `待设置汇率 ${data.unconvertedCurrencies.join('、')}`,
     !data.billed && data.orders && '当前筛选暂无可关联的费用',
   ].filter(Boolean).join(' · ');
 }
@@ -1480,10 +1478,9 @@ function feeSourceName(source) {
   return {winit:'万邑通', yunexpress:'云途'}[source] || source;
 }
 
-function feeCurrencyAmounts(byCurrency, field) {
-  return Object.entries(byCurrency).filter(([, amounts]) => amounts[field] != null)
-    .map(([code, amounts]) => `<span class="fee-currency-value">${esc(winitMoney(amounts[field], code))}</span>`).join('') || '—';
-}
+const feeUsd = value => value == null ? '—' : 'USD ' + Number(value).toLocaleString('zh-CN', {
+  minimumFractionDigits:2, maximumFractionDigits:2,
+});
 
 function renderFeeChannels(data) {
   $('#feeChannelReport').hidden = false;
@@ -1492,7 +1489,7 @@ function renderFeeChannels(data) {
   $('#feeChannelRows').innerHTML = data.channels.map(row => `<tr>
     <th scope="row"><button type="button" class="fee-analysis-link" data-fee-channel="${esc(row.key)}">${esc(feeChannelName(row.key))}</button></th>
     <td>${fmt(row.orders)}</td><td>${fmt(row.billed)}</td><td>${fmt1(100 * row.billed / row.orders)}%</td>
-    <td>${feeCurrencyAmounts(row.byCurrency, 'net')}</td><td>${feeCurrencyAmounts(row.byCurrency, 'average')}</td>
+    <td>${esc(feeUsd(row.usd?.net))}</td><td>${esc(feeUsd(row.usd?.average))}</td>
   </tr>`).join('') || blankRow(6, '没有符合条件的履约单');
 }
 
@@ -1502,7 +1499,7 @@ function renderWinitFeeLedger(data) {
     <td>${esc(feeChannelName(row.channel))}</td><td>${esc(row.warehouse) || '—'}<div class="cell-sub">${esc(platformName(row.platform))}</div></td>
     <td>${esc(feeSourceName(row.source))}<div class="cell-sub">${esc(row.outbound) || '—'}</div></td>
     <td>${esc(row.charged_at)}</td><td>${esc(row.name || row.charge)}${row.adjustment ? ' · 调整' : ''}</td>
-    <td>${esc(winitMoney(row.amount, row.currency, true))}</td></tr>`).join('') || blankRow(7, '暂无已关联的费用明细');
+    <td>${esc(feeUsd(row.amountUsd))}</td></tr>`).join('') || blankRow(7, '暂无已关联的费用明细');
   winitFeePage = data.page;
   $('#winitFeePager').hidden = !data.total;
   pager($('#winitFeePager'), data.total, winitFeePage, winitFeePageSize, page => {
@@ -1517,8 +1514,7 @@ function renderWinitFeeLedger(data) {
 
 function renderWinitFeeTrends() {
   if (VIEW !== 'fees') return;
-  const currency = $('#winitFeeTrendCurrency').value;
-  const data = winitFeeReport?.trends[currency];
+  const data = winitFeeReport?.usdTrend;
   const rows = data?.schedule[winitFeePeriod] || [];
   $('#winitFeeReport').hidden = !rows.length;
   if (!rows.length) return;
@@ -1526,11 +1522,11 @@ function renderWinitFeeTrends() {
   $('#winitFeeBreakdown').innerHTML = data.breakdown.map(row => `<div>
     <span title="${esc(row.name)}">${esc(row.name)}</span>
     <span class="rank-track" aria-hidden="true"><span class="${Number(row.amount) < 0 ? 'credit' : ''}"
-      style="width:${Math.abs(Number(row.amount)) / peak * 100}%"></span></span><b>${esc(winitMoney(row.amount, currency))}</b>
+      style="width:${Math.abs(Number(row.amount)) / peak * 100}%"></span></span><b>${esc(feeUsd(row.amount))}</b>
     </div>`).join('') || '<p class="tip">暂无费用项</p>';
   $('#winitFeeTrendRows').innerHTML = rows.slice().reverse().map(row => `<tr>
     <th scope="row">${winitPeriodLabel(row, winitFeePeriod)}${row.partial ? ' · 部分' : ''}</th>
-    <td>${row.observed} / ${row.days}</td><td>${esc(winitMoney(row.amount,currency))}</td><td>${winitChange(row.change)}</td></tr>`).join('');
+    <td>${row.observed} / ${row.days}</td><td>${esc(feeUsd(row.amount))}</td><td>${winitChange(row.change)}</td></tr>`).join('');
   void drawWinitTrends('fees');
 }
 
@@ -1538,15 +1534,15 @@ async function drawWinitTrends(view) {
   try { await loadChartLibrary(); } catch { return; }
   const age = view === 'age';
   if (age ? VIEW !== 'inventory' || winitMode !== 'age' : VIEW !== 'fees') return;
-  const currency = age ? winitAgeReport?.currency : $('#winitFeeTrendCurrency').value;
-  const report = age ? winitAgeReport : winitFeeReport?.trends[currency];
+  const currency = age ? winitAgeReport?.currency : 'USD';
+  const report = age ? winitAgeReport : winitFeeReport?.usdTrend;
   const period = age ? winitAgePeriod : winitFeePeriod;
   const rows = report?.schedule[period];
   if (!rows?.length) return;
   initChart(age ? 'winitRentTrend' : 'winitFeeTrend').setOption({
     ...winitTrendOptions(rows, period, compactCount),
     animation: !age && chartMotion,
-    series:[winitMoneyLine(age ? '仓租' : '履约费用净额', rows, currency)],
+    series:[winitMoneyLine(age ? '仓租' : '履约费用净额', rows, currency, age ? winitMoney : feeUsd)],
   }, {notMerge:true});
   if (age) {
     const colors = [chartTheme.accent, '#66849b', '#a69371', '#a27356', '#8c6480'];
@@ -3146,14 +3142,18 @@ function channelLink(row) {
     `<button type="button" class="order-link" data-channel-track="${esc(row.key)}">${esc(row.channel)}</button>`;
 }
 
-function channelMeasure(label, value, unit, tone, meter = false) {
+function channelMeasure(label, value, unit, tone, meter = false, detail = '') {
   const bar = meter && value != null ?
     `<span class="compare-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span>` : '';
   const display = unit ? measure(value, unit) : value == null ? '—' : fmt(value);
-  return `<div class="compare-metric compare-${tone}">
+  return `<div class="compare-metric compare-${tone}"${detail ? ` title="${esc(detail)}"` : ''}>
     <span class="compare-metric-label">${label}</span><b>${display}</b>
     ${bar}
   </div>`;
+}
+
+function online24hRate(row) {
+  return row.online24hSamples ? 100 * row.online24hCount / row.online24hSamples : null;
 }
 
 function renderChannelComparison(data, rows) {
@@ -3169,7 +3169,34 @@ function renderChannelComparison(data, rows) {
     ${channelMeasure('平均用时', row.avgDays, ' 天', 'average')}
     ${channelMeasure('P90 用时', row.p90Days, ' 天', 'p90')}
     ${DELIVERY_WINDOWS.map(days => channelMeasure(days + ' 天内妥投', channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
+    ${channelMeasure('24 小时上网率', online24hRate(row), '%', 'online', false,
+      `${fmt(row.online24hCount)} 单达成 / ${fmt(row.online24hSamples)} 单出库已满 24 小时`)}
   </li>`).join('');
+}
+
+async function loadChannelTrackAttainment(filters) {
+  const host = $('#channelTrackAttainment'), status = $('#channelTrackAttainmentStatus');
+  const table = $('#channelTrackAttainmentTable');
+  host.hidden = false;
+  table.hidden = true;
+  status.textContent = '正在核对 3PE 轨迹规则…';
+  try {
+    const data = await latest('channelTrackAttainment', '/api/channel-track-attainment?' + qs(filters),
+      {signal:AbortSignal.timeout(20_000), cache:'no-store'});
+    if (!data || VIEW !== 'channels') return;
+    const labels = {'3pe_export':'出口及时率', '3pe_lastmile':'尾程提取及时率'};
+    $('#channelTrackAttainmentRows').innerHTML = data.rules.map(rule => `<tr>
+      <th scope="row" title="${esc(rule.name)}">${labels[rule.rule]}</th>
+      <td>${measure(rule.eligible ? 100 * rule.on_time / rule.eligible : null, '%')}</td>
+      <td>${fmt(rule.on_time)} / ${fmt(rule.eligible)}</td>
+      <td>${fmt(rule.late)}</td><td>${fmt(rule.missing)}</td><td>${fmt(rule.pendingVerification)}</td>
+    </tr>`).join('');
+    host.hidden = !data.rules.length;
+    table.hidden = false;
+    status.textContent = '';
+  } catch (error) {
+    if (VIEW === 'channels') status.textContent = error.message;
+  }
 }
 
 async function loadChannels() {
@@ -3237,6 +3264,7 @@ function renderChannels(d, filters) {
   ].map(row => metricCard(...row)).join('');
 
   renderChannelRates(d, rows);
+  if (!ME.preview) run(() => loadChannelTrackAttainment(renderedChannelFilters));
   refreshChannelMemberGroups(d);
   channelTrendPicker.setOptions(rows.map(row => ({label: row.channel, value: row.key})));
   $('#channelTrendScope').textContent = `按${dateBasisLabel[d.dateBasis || DEFAULT_DATE_BASIS]}分组 · ${TIMING_BASIS[d.basis].label}`;
@@ -3533,8 +3561,9 @@ function renderChannelMembers() {
       <span class="rank-track" aria-hidden="true"><span style="width:${orders ? 100 * row.orders / orders : 0}%"></span></span>
       <span>${share(row.orders)}</span></div></td><td>${fmt(row.samples)}</td>
     <td>${days(row.avgDays)}</td><td>${days(row.p90Days)}</td>
-    ${[5, 6, 7].map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}</tr>`).join('')
-    || '<tr><td colspan="9" class="tip">暂无可比较的渠道</td></tr>';
+    ${[5, 6, 7].map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}
+    <td>${measure(online24hRate(row), '%')}</td></tr>`).join('')
+    || '<tr><td colspan="10" class="tip">暂无可比较的渠道</td></tr>';
   $('#channelMemberBody').onclick = event => {
     const target = event.target.closest('[data-member-channel]');
     if (target) openMember(target.dataset.memberChannel);
@@ -4189,6 +4218,7 @@ async function drawSkuTrend(report) {
 let trajectorySettings;
 let editingTrackRule = null;
 let exceptionFilters;
+let exceptionDateRange;
 let exceptionPageSize = 40;
 let exceptionSearchTimer;
 const trajectoryPath = '/api/channel-track-rules';
@@ -4226,6 +4256,10 @@ function renderTrackRuleCards(counts) {
 }
 
 async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
+  if (!exceptionDateRange.validate()) {
+    exceptionDownloadPath = null;
+    return;
+  }
   const status = $('#trackExceptionStatus');
   status.textContent = '正在核对轨迹…';
   let data;
@@ -4236,9 +4270,10 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
     }
     if (!exceptionFilters) {
       exceptionFilters = {days:$('#trackExceptionDays'), rule:$('#trackExceptionRule'),
-        state:$('#trackExceptionState'), q:$('#trackExceptionSearch')};
+        state:$('#trackExceptionState'), q:$('#trackExceptionSearch'), ...exceptionDateRange.fields};
     }
     const filters = {...readF(exceptionFilters), q:exceptionFilters.q.value.trim()};
+    if (filters.days === 'custom') delete filters.days;
     const endpoint = '/api/channel-track-exceptions?';
     const exportPath = endpoint + qs(filters);
     if (exceptionDownloadPath !== exportPath) exceptionDownloadPath = null;
@@ -4255,7 +4290,8 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   if (data.page > lastPage) return loadTrackExceptions(lastPage, data.size);
   exceptionPageSize = data.size;
   renderTrackRuleCards(data.counts);
-  const dateRange = data.from ? `出库自 ${data.from} 起` : '全部出库日期';
+  const dateRange = data.from && data.through ? `出库 ${data.from} 至 ${data.through}` :
+    data.from ? `出库自 ${data.from} 起` : data.through ? `出库截至 ${data.through}` : '全部出库日期';
   status.textContent = `${dateRange} · 截至 ${syncTime(data.asof)} · 共 ${fmt(data.total)} 条`;
   $('#trackExceptionBody').innerHTML = data.rows.map(row => `<tr>
     <td>${orderButton(row.order_no, row.waybill)}</td>
@@ -4264,7 +4300,7 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
     <td>${esc([row.warehouse, row.site].filter(Boolean).join(' · ') || '—')}
       <small class="cell-sub">${esc(row.channel || row.lastmile || '—')}</small></td>
     <td class="mono">${esc(eventWallClock(row.anchor_at))}<small class="cell-sub">${esc(row.anchor_text)}</small></td>
-    <td class="mono">${esc(row.due)} 日终<small class="cell-sub">${esc(row.deadline.slice(-6))}</small></td>
+    <td class="mono">${esc(row.deadline.replace('T', ' ').slice(0, 19))}<small class="cell-sub">${esc(row.deadline.slice(-6))}</small></td>
     <td class="mono">${esc(eventWallClock(row.event_at))}<small class="cell-sub">${row.event_text ? esc(row.event_text) :
       `最近核对 ${esc(syncTime(row.checked_at))}`}</small></td></tr>`).join('') || blankRow(6, '没有符合条件的轨迹异常');
   pager($('#trackExceptionPager'), data.total, data.page, data.size, next => run(() => loadTrackExceptions(next)), {
@@ -4368,7 +4404,24 @@ function setupTrackExceptionControls() {
     const target = event.target.closest('[data-edit-track-rule]');
     if (target) run(() => openTrackRule(target.dataset.editTrackRule));
   };
-  for (const id of ['trackExceptionDays', 'trackExceptionRule', 'trackExceptionState']) {
+  const preset = $('#trackExceptionDays');
+  const custom = preset.querySelector('option[value="custom"]');
+  const syncCustom = () => {
+    const {start, end} = exceptionDateRange.fields;
+    custom.hidden = !start.value && !end.value;
+    preset.value = custom.hidden ? '30' : 'custom';
+    run(loadTrackExceptions);
+  };
+  exceptionDateRange = makeTimeRange(syncCustom, true);
+  exceptionDateRange.root.setAttribute('aria-label', '出库日期范围（北京时间）');
+  $('#trackExceptionDates').append(exceptionDateRange.root);
+  preset.onchange = () => {
+    if (preset.value === 'custom') return;
+    exceptionDateRange.fields.start.value = exceptionDateRange.fields.end.value = '';
+    custom.hidden = true;
+    run(loadTrackExceptions);
+  };
+  for (const id of ['trackExceptionRule', 'trackExceptionState']) {
     document.getElementById(id).onchange = () => {
       run(loadTrackExceptions);
     };

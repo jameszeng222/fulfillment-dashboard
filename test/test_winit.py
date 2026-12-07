@@ -236,6 +236,9 @@ class WinitTest(unittest.TestCase):
         self.assertEqual({code: Decimal(value["net"]) for code, value in all_fees["byCurrency"].items()},
                          {"CNY": Decimal("110"), "USD": Decimal("7.50")})
         self.assertEqual(Decimal(all_fees["byCurrency"]["CNY"]["average"]), Decimal("55"))
+        exact_usd = Decimal("7.50") + Decimal("110") / Decimal("6.55")
+        self.assertEqual(Decimal(all_fees["usd"]["net"]), exact_usd)
+        self.assertEqual(Decimal(all_fees["usd"]["average"]), exact_usd / 3)
         self.assertEqual(set(all_fees["trends"]), {"CNY", "USD"})
         self.assertEqual((yun["orders"], yun["billed"], yun["rows"][0]["source"]), (1, 1, "yunexpress"))
 

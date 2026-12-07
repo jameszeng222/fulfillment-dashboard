@@ -1,7 +1,11 @@
 from datetime import datetime, timezone
 import unittest
+from unittest.mock import patch
 
-from app.trajectory_rules import DEFAULTS, Event, outcome
+import duckdb
+
+from app import tracking_freshness
+from app.trajectory_rules import DEFAULTS, Event, evaluate, outcome
 
 
 def instant(value):
@@ -13,6 +17,24 @@ def scan(value, text, location):
 
 
 class TrajectoryRulesTest(unittest.TestCase):
+    def test_regular_poll_rechecks_a_delivered_waybill_with_an_unresolved_special_rule(self):
+        number = "3PE123456789"
+        with duckdb.connect() as con:
+            con.execute("""CREATE TABLE fct_order AS SELECT 'P1' AS 履约单号, ? AS 单号归一,
+                '3PE' AS 物流商, '3PE Express' AS C端承运商, '已完成' AS 状态, 1 AS 已签收,
+                (current_timestamp AT TIME ZONE 'Asia/Shanghai')-INTERVAL '14 days' AS 签出时间""", [number])
+            con.execute("""CREATE TABLE trk_status AS SELECT ? AS 单号, 191376 AS carrier, 'Delivered' AS 状态,
+                (current_timestamp AT TIME ZONE 'UTC')-INTERVAL '10 days' AS 最新事件时间""", [number])
+            con.execute("CREATE TABLE trk_event AS SELECT ? AS 单号,191376 AS 运输商代码", [number])
+            con.execute("""CREATE TABLE trk_verification AS SELECT ? AS number,
+                (current_timestamp AT TIME ZONE 'Asia/Shanghai')-INTERVAL '8 days' AS checked_at,
+                NULL::TIMESTAMP AS verified_at,'verified' AS outcome""", [number])
+            self.assertEqual(tracking_freshness.full_numbers(con), [])
+            with patch("app.trajectory_rules.followup_numbers", return_value=[number]):
+                self.assertEqual([row[0] for row in tracking_freshness.candidates(con, 10)], [number])
+                con.execute("UPDATE trk_verification SET checked_at=current_timestamp AT TIME ZONE 'Asia/Shanghai'")
+                self.assertEqual(tracking_freshness.candidates(con, 10), [])
+
     def test_export_cutoff_and_weekend_schedules(self):
         rule = DEFAULTS.rules[0]
         now = instant("2026-11-28T15:00:00+08:00")
@@ -47,9 +69,10 @@ class TrajectoryRulesTest(unittest.TestCase):
         late = scan("2026-11-03T00:00:00-08:00", "departed from destination facility", "Los Angeles United States")
         now = instant("2026-11-03T02:00:00-08:00")
         self.assertIsNone(outcome(rule, shipped, "XC01", (arrival, on_time), now, now))
+        self.assertEqual(evaluate(rule, shipped, "XC01", (arrival, on_time), now, now)["state"], "on_time")
         result = outcome(rule, shipped, "XC01", (arrival, late), now, now)
         self.assertEqual((result["state"], result["due"], result["deadline"]),
-                         ("late", "2026-11-02", "2026-11-03T00:00:00-08:00"))
+                         ("late", "2026-11-02", "2026-11-02T23:59:59-08:00"))
 
     def test_does_not_use_import_scan_to_satisfy_tuesday_deadline(self):
         rule = DEFAULTS.rules[1]

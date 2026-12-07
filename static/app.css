@@ -413,7 +413,7 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
 }
 .channel-period.is-snapshot span { background: #fff2df; color: #874815; }
 .compare-grid {
-  display: grid; grid-template-columns: minmax(112px,1.25fr) minmax(96px,.95fr) repeat(2,minmax(76px,.9fr)) repeat(6,minmax(64px,.8fr));
+  display: grid; grid-template-columns: minmax(112px,1.25fr) minmax(96px,.95fr) repeat(2,minmax(76px,.9fr)) repeat(6,minmax(64px,.8fr)) minmax(96px,1fr);
   align-items: center; gap: 8px 14px; padding: 9px 14px;
 }
 .channel-compare-scroll { max-height: 450px; overflow: auto; }
@@ -445,6 +445,7 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
   .compare-grid { grid-template-columns: repeat(12,minmax(0,1fr)); padding: 10px 13px; gap: 9px 8px; }
   .compare-name, .compare-samples, .compare-average, .compare-p90 { grid-column: span 6; }
   .compare-rate, .compare-rate-primary { grid-column: span 2; }
+  .compare-online { grid-column: span 6; }
   .compare-samples { text-align: right; }
   .compare-metric-label {
     display: block; position: static; width: auto; height: auto; clip-path: none;
@@ -661,8 +662,6 @@ button.rank-row:hover { background: var(--surface-muted); }
 .winit-plots h3 { margin:0 0 8px; font-size:16px; }
 #winitFeeKpis { grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); }
 #winitFeeKpis .kpi { box-shadow:none; }
-.fee-currency-value { display:block; white-space:nowrap; }
-#winitFeeKpis .fee-currency-value { font-size:clamp(16px,1.5vw,22px); }
 #feeChannelReport .tblwrap { max-height:416px; }
 .fee-analysis-link { border:0; padding:0; color:var(--brand); background:none; text-align:left; font:inherit; font-weight:650; cursor:pointer; }
 .fee-analysis-link:hover { text-decoration:underline; }
