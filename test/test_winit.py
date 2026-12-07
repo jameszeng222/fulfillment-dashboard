@@ -33,6 +33,7 @@ class WinitTest(unittest.TestCase):
             (3, "", "P1", "2.50", "CAD", "1000914"),
             (4, "", "", "1.50", "USD", "1000914"),
             (5, "A2", "P2", "4.00", "USD", "1000010"),
+            (6, "A1", "P1", "0.50", "USD", "1063247"),
         ]]
         with core.ops() as db:
             db.executemany("INSERT INTO winit_package VALUES (?,?,?)",
@@ -41,9 +42,9 @@ class WinitTest(unittest.TestCase):
             winit_sync.sync_fees(client, [date(2026, 12, 6)])
         with core.ops() as db:
             fees = winit.fees_for_tracking(db, "A1")
-            self.assertEqual(fees["shipping"], {"USD": "8.11"})
-            self.assertEqual(fees["totals"], {"USD": "8.11", "CAD": "2.50"})
-            self.assertEqual(len(fees["rows"]), 4)
+            self.assertEqual(fees["shipping"], {"USD": "8.61"})
+            self.assertEqual(fees["totals"], {"USD": "8.61", "CAD": "2.50"})
+            self.assertEqual(len(fees["rows"]), 5)
             self.assertEqual([r["amount"] for r in fees["rows"] if r["shared"]], ["1.50"])
             self.assertEqual(winit.fees_for_tracking(db, "A2")["totals"], {"USD": "4.00"})
             db.execute("INSERT INTO winit_package VALUES ('WO2','P3','A1')")
@@ -72,7 +73,8 @@ class WinitTest(unittest.TestCase):
     def test_age_bucket_and_totals_exclude_recalculations(self):
         client = Mock()
         client.pages.return_value = [
-            {"warehouseCode": "US01", "merchandiseCode": "A", "chargeDate": "2026-12-06",
+            {"warehouseCode": "US01", "merchandiseCode": "" if age == 75 else "A",
+             "merchandiseBarcode": "TEST-BARCODE", "chargeDate": "2026-12-06",
              "merchandiseAge": age, "totalQty": units, "totalPrice": "0.0135",
              "currency": "USD", "recalcCompleteDate": recalc}
             for age, units, recalc in [(75, 9, None), (30, 3, None), (75, 9, "2026-12-06")]
@@ -82,6 +84,7 @@ class WinitTest(unittest.TestCase):
             report = self.inventory("age", bucket=2)
         self.assertEqual(report["distribution"], [3, 0, 9, 0, 0])
         self.assertEqual(report["total"], 1)
+        self.assertEqual(report["rows"][0]["barcode"], "TEST-BARCODE")
         self.assertEqual(report["rows"][0]["amount"], "0.0135")
 
 

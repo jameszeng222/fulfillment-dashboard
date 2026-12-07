@@ -1131,6 +1131,8 @@ function setWinitMode(mode) {
   $('#winitModes').querySelectorAll('button').forEach(button =>
     button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
   $('#winitAgeBucket').hidden = !age;
+  $('#winitSearch').placeholder = age ? '搜索 SKU、商品或条码' : '搜索 SKU 或商品';
+  $('#winitSearch').setAttribute('aria-label', $('#winitSearch').placeholder);
   $('#winitDataTitle > span:last-child').textContent = age ? '万邑通计费库龄明细' : '万邑通库存明细';
 }
 
@@ -1200,7 +1202,8 @@ async function loadWinitInventory() {
     result.syncFailed && '同步异常，显示最近成功数据',
   ].filter(Boolean).join(' · ');
   $('#winitBody').innerHTML = result.rows.map(row => `
-    <tr><td><b>${esc(row.sku)}</b>${row.name && row.name !== row.sku ? `<div class="cell-sub">${esc(row.name)}</div>` : ''}
+    <tr><td><b>${esc(row.sku) || (age && row.barcode ? `条码 ${esc(row.barcode)}` : '—')}</b>
+    ${row.name && row.name !== row.sku ? `<div class="cell-sub">${esc(row.name)}</div>` : ''}
     ${!age && [row.specification, row.returns === 'Y' ? '退货库存' : ''].filter(Boolean).length ?
       `<div class="cell-sub">${esc([row.specification, row.returns === 'Y' ? '退货库存' : ''].filter(Boolean).join(' · '))}</div>` : ''}</td>
     <td>${esc(row.warehouse_name || row.warehouse)}</td>

@@ -12,7 +12,7 @@ import os
 import re
 import sqlite3
 import subprocess
-from time import monotonic, sleep
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -116,7 +116,7 @@ class WinitClient:
             sleep(2 ** attempt)
 
     def pages(self, action, parameters, style):
-        size = 100
+        size = {"fees": 200, "age": 500, "stock": 500, "outbounds": 100}[style]
         previous = seen = None
         for page in range(1, 5001):
             args = ({"pageParams": {"pageNo": page, "pageSize": size}} if style == "fees" else
@@ -246,12 +246,13 @@ def sync_age(client, warehouses, days):
                 age, units = integer(row["merchandiseAge"]), integer(row["totalQty"])
                 sku = text(row, "merchandiseCode")
                 charge_day = text(row, "chargeDate")[:10]
-                if (age is None or age < 0 or units is None or units < 0 or not sku or
+                adjustment = bool(row.get("recalcCompleteDate"))
+                if (age is None or age < 0 or units is None or (units < 0 and not adjustment) or
                         text(row, "warehouseCode").upper() != warehouse or charge_day != str(day)):
                     raise ValueError("万邑通仓租明细缺少有效的库龄或仓库识别字段。")
                 entries.append((str(day), warehouse, text(row, "warehouseName"), sku, text(row, "merchandiseName"),
                                 text(row, "merchandiseBarcode"), text(row, "shelveDate"), age, units,
-                                amount(row["totalPrice"]), text(row, "currency"), int(bool(row.get("recalcCompleteDate")))))
+                                amount(row["totalPrice"]), text(row, "currency"), int(adjustment)))
         with core.ops() as db:
             db.execute("DELETE FROM winit_age WHERE day=?", (str(day),))
             db.executemany("INSERT INTO winit_age VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", entries)
@@ -261,7 +262,7 @@ def sync_age(client, warehouses, days):
 
 
 def refresh(dataset, count=None):
-    lock_path = core.OPS_DB.with_name("winit-sync-lock.db")
+    lock_path = core.OPS_DB.with_name(f"winit-{dataset}-sync-lock.db")
     with closing(sqlite3.connect(lock_path, timeout=1)) as lock:
         try:
             lock.execute("BEGIN EXCLUSIVE")
@@ -302,19 +303,21 @@ def refresh_locked(dataset, count):
         raise
 
 
-async def dispatch():
-    intervals = {"fees": 900, "stock": 1800, "outbounds": 21600, "age": 21600}
-    due = dict.fromkeys(intervals, 0)
+async def sync_periodically(dataset, interval):
     while True:
         if winit.configured():
-            for dataset, interval in intervals.items():
-                if monotonic() >= due[dataset]:
-                    try:
-                        await asyncio.to_thread(refresh, dataset)
-                    except Exception as error:
-                        LOG.warning("WINIT %s 同步失败 (%s)", dataset, type(error).__name__)
-                    due[dataset] = monotonic() + interval
-        await asyncio.sleep(60)
+            try:
+                await asyncio.to_thread(refresh, dataset)
+            except Exception as error:
+                LOG.warning("WINIT %s 同步失败 (%s)", dataset, type(error).__name__)
+            await asyncio.sleep(interval)
+        else:
+            await asyncio.sleep(60)
+
+
+async def dispatch():
+    intervals = {"fees": 900, "stock": 1800, "outbounds": 21600, "age": 21600}
+    await asyncio.gather(*(sync_periodically(dataset, interval) for dataset, interval in intervals.items()))
 
 
 def main():

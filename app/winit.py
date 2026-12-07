@@ -13,6 +13,7 @@ from . import core
 router = APIRouter(prefix="/api/winit")
 CONFIG_KEYS = ("APP_KEY", "TOKEN", "PLATFORM", "CLIENT_ID", "CLIENT_SECRET", "WAREHOUSES")
 AGE_BUCKETS = ((0, 30), (31, 60), (61, 90), (91, 180), (181, None))
+LAST_MILE_CHARGES = {"1000010", "1063247"}  # 最后一公里派送费及其旺季费用
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS winit_sync_state (
@@ -112,7 +113,7 @@ def fees_for_tracking(db, tracking):
         if not shared:
             amount = Decimal(row["amount"])
             totals[row["currency"]] += amount
-            if row["charge"] == "1000010":
+            if row["charge"] in LAST_MILE_CHARGES:
                 shipping[row["currency"]] += amount
         entries.append({"name": row["name"], "amount": row["amount"], "currency": row["currency"],
                         "chargedAt": row["charged_at"], "package": row["package"], "shared": shared,
@@ -166,7 +167,8 @@ def inventory(request: Request, response: Response, mode: Literal["stock", "age"
             terms.append("warehouse=?")
             args.append(warehouse)
         if q.strip():
-            terms.append("instr(lower(sku || ' ' || name),lower(?))>0")
+            search_text = "sku || ' ' || name || ' ' || barcode" if mode == "age" else "sku || ' ' || name"
+            terms.append(f"instr(lower({search_text}),lower(?))>0")
             args.append(q.strip())
         where = " AND ".join(terms)
         distribution = []
