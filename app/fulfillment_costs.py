@@ -1,0 +1,177 @@
+"""Fulfillment-cohort costs across channel and billing sources."""
+from decimal import Decimal
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Query, Request, Response
+import pandas as pd
+
+from . import channel_groups, core, winit
+from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, DateBasis
+from .pages_api import _cond
+from .winit_analysis import money, period_series
+
+
+router = APIRouter(prefix="/api/fulfillment-costs")
+Dimension = Literal["lastmile", "channel", "group", "provider"]
+CHANNEL_FIELDS = {"lastmile": "C端承运商", "channel": "当前渠道", "provider": "物流商"}
+
+
+def fee_scope(con, facts, condition, args, basis, dimension, groups):
+    group_join = ""
+    if dimension == "group":
+        memberships = [(name, group["name"]) for group in groups for name in group["channels"]]
+        con.register("fee_groups", pd.DataFrame(memberships, columns=["channel", "name"]).astype("string"))
+        group_join = "LEFT JOIN fee_groups g ON g.channel=trim(o.当前渠道)"
+        channel = "coalesce(g.name,'__ungrouped__')"
+    else:
+        channel = f"coalesce(nullif(trim(o.{CHANNEL_FIELDS[dimension]}),''),'__empty__')"
+    con.execute(f"""CREATE TEMP TABLE scoped_orders AS
+        SELECT o.履约单号 AS order_no, o.单号归一 AS tracking, o.快递单号 AS waybill,
+               o.仓库 AS warehouse, o.平台 AS platform, o.当前渠道 AS current_channel,
+               o.C端承运商 AS lastmile, o.物流商 AS provider, {channel} AS channel,
+               cast(o.{DATE_BASIS_FIELDS[basis]} AS DATE) AS order_day,
+               contains(upper(coalesce(o.仓库,'')), 'WINIT') AS winit
+        FROM {facts} o {group_join} WHERE 1=1{condition}""", args)
+
+
+def matched_ledger(con, facts):
+    con.execute(f"""CREATE TEMP TABLE fee_orders_by_tracking AS
+        SELECT o.* FROM scoped_orders o
+        JOIN (SELECT f.单号归一 AS tracking FROM {facts} f
+              SEMI JOIN scoped_orders s ON s.tracking=f.单号归一 WHERE f.单号归一<>''
+              GROUP BY 1 HAVING count(*)=1) k USING (tracking)""")
+    # Requests share the DuckDB catalog even when their connections are separate.
+    source = f"fees_{uuid4().hex}"
+    path = core.OPS_DB.as_posix().replace("'", "''")
+    con.execute(f"ATTACH '{path}' AS {source} (TYPE sqlite, READ_ONLY)")
+    try:
+        materialize_matched_fees(con, source)
+    finally:
+        con.execute(f"DETACH {source}")
+
+
+def materialize_matched_fees(con, source):
+    con.execute(f"""CREATE TEMP TABLE matched_fees AS
+        WITH packages AS (
+            SELECT outbound,package,min(tracking) AS tracking
+            FROM {source}.winit_package
+            GROUP BY GROUPING SETS ((outbound,package),(outbound))
+            HAVING count(DISTINCT tracking)=1 AND min(tracking)<>''
+               AND (grouping(package)=0 OR count(DISTINCT package)=1)
+        ), known_documents AS (
+            SELECT p.tracking,min(p.outbound) AS first,max(p.outbound) AS last
+            FROM {source}.winit_package p SEMI JOIN fee_orders_by_tracking k USING (tracking) GROUP BY 1
+        ), candidates AS (
+            SELECT f.*,k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
+            FROM {source}.winit_fee f JOIN fee_orders_by_tracking k USING (tracking)
+            WHERE k.winit
+            UNION ALL
+            SELECT f.* REPLACE (p.tracking AS tracking),k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
+            FROM {source}.winit_fee f JOIN packages p ON f.outbound=p.outbound AND nullif(f.package,'') IS NOT DISTINCT FROM p.package
+            JOIN fee_orders_by_tracking k ON k.tracking=p.tracking WHERE f.tracking='' AND k.winit
+        ), documents AS (
+            SELECT tracking,min(outbound) FILTER (WHERE outbound<>'') AS first,
+                   max(outbound) FILTER (WHERE outbound<>'') AS last FROM candidates GROUP BY 1
+        ), other AS (
+            SELECT f.*,o.order_no AS resolved_order,o.channel,o.order_day,o.waybill,o.warehouse,o.platform
+            FROM {source}.fulfillment_fee_ledger f JOIN scoped_orders o ON o.order_no=f.order_no
+            WHERE f.order_no<>'' AND f.source<>'winit'
+            UNION ALL
+            SELECT f.*,o.order_no AS resolved_order,o.channel,o.order_day,o.waybill,o.warehouse,o.platform
+            FROM {source}.fulfillment_fee_ledger f JOIN fee_orders_by_tracking o USING (tracking)
+            WHERE f.order_no='' AND f.source<>'winit'
+        )
+        SELECT 'winit' AS source,f.id,f.order_no,f.outbound,f.package,f.waybill,f.warehouse,f.platform,
+            f.charge,f.name,cast(f.amount AS DECIMAL(38,12)) AS amount,f.amount AS raw_amount,
+            f.currency,f.charged_at,f.adjustment,f.channel,f.order_day
+        FROM candidates f JOIN documents d USING (tracking) LEFT JOIN known_documents p USING (tracking)
+        WHERE d.first IS NOT DISTINCT FROM d.last AND (p.first IS NULL OR (p.first=p.last AND (d.first IS NULL OR d.first=p.first)))
+        UNION ALL
+        SELECT source,id,resolved_order,outbound,package,waybill,warehouse,platform,charge,name,
+            cast(amount AS DECIMAL(38,12)),amount,currency,charged_at,adjustment,channel,order_day FROM other""")
+
+
+def aligned_filters(currency, charge, channel_key):
+    terms, args = [], []
+    if currency:
+        terms.append("currency=?")
+        args.append(currency)
+    codes = core.filter_values(charge)
+    if codes:
+        terms.append("charge IN (SELECT unnest(?))")
+        args.append(codes)
+    if channel_key:
+        terms.append("channel=?")
+        args.append(channel_key)
+    return (" WHERE " + " AND ".join(terms) if terms else ""), args
+
+
+@router.get("")
+def analysis(request: Request, response: Response, month: str = "", wh: str = "", pf: str = "",
+             cr: str = "", cn: str = "", start: str = "", end: str = "", lastmile: str = "",
+             channel: str = "", week: str = "", date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "",
+             q: str = Query("", max_length=120), dimension: Dimension = "lastmile",
+             currency: str = Query("", max_length=8), charge: str = Query("", max_length=1500),
+             channel_key: str = Query("", max_length=400), ledger_only: bool = False,
+             page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100)):
+    if not winit.private_read(request, response):
+        return {"status": "restricted"}
+    with core.ops() as db:
+        groups = channel_groups.load(db)["groups"]
+    basis = date_basis or DEFAULT_DATE_BASIS
+    selection = channel_groups.filter_values(channel_group, groups)
+    condition, args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q,
+                            lastmile=lastmile, channel=channel, week=week, date_basis=basis,
+                            require_time=True, group_selection=selection)
+    with core.duck() as con:
+        facts = core.active_facts(core.order_facts(con))
+        fee_scope(con, facts, condition, args, basis, dimension, groups)
+        matched_ledger(con, facts)
+        currencies = [row[0] for row in con.execute("""SELECT currency FROM matched_fees
+            WHERE currency<>'' GROUP BY currency ORDER BY count(*) DESC,currency""").fetchall()]
+        currency = currency or (currencies[0] if currencies else "")
+        where, selected = aligned_filters(currency, charge, channel_key)
+        total = con.execute("SELECT count(*) FROM matched_fees" + where, selected).fetchone()[0]
+        page = min(page, max(1, (total + size - 1) // size))
+        ledger = con.execute(f"""SELECT source,order_no,outbound,package,waybill,warehouse,platform,charge,name,
+          raw_amount AS amount,currency,charged_at,adjustment,channel FROM matched_fees{where}
+              ORDER BY charged_at DESC,source,id LIMIT ? OFFSET ?""", [*selected, size, (page - 1) * size])
+        columns = [item[0] for item in ledger.description]
+        rows = [dict(zip(columns,row)) for row in ledger.fetchall()]
+        result = {"status": "ready", "rows": rows, "total": total, "page": page, "currency": currency, "now": core.now_iso()}
+        if ledger_only:
+            return result
+        scopes = con.execute("""SELECT channel,count(*) AS orders FROM scoped_orders
+            WHERE (?='' OR channel=?) GROUP BY 1 ORDER BY 2 DESC,1""", [channel_key, channel_key]).fetchall()
+        amounts = {row[0]: row[1:] for row in con.execute(f"""SELECT channel,count(DISTINCT order_no),sum(amount)
+            FROM matched_fees{where} GROUP BY 1""", selected).fetchall()}
+        last_mile = ",".join("?" for _ in winit.LAST_MILE_CHARGES)
+        paid, net, shipping = con.execute(f"""SELECT count(DISTINCT order_no),sum(amount),
+            sum(amount) FILTER (WHERE (source='winit' AND charge IN ({last_mile})) OR charge='last_mile')
+            FROM matched_fees{where}""", [*sorted(winit.LAST_MILE_CHARGES), *selected]).fetchone()
+        channels = []
+        for key, orders in scopes:
+            billed, amount = amounts.get(key, (0, None))
+            channels.append({"key":key, "orders":orders, "billed":billed, "amount": money(amount) if amount is not None else None,
+                             "average":money(amount / billed) if billed else None})
+        charge_where, charge_args = aligned_filters(currency, "", channel_key)
+        options = [{"charge":code, "name":name, "rows":count} for code,name,count in con.execute(
+            f"SELECT charge,max(name),count(*) FROM matched_fees{charge_where} GROUP BY 1 ORDER BY 2,1",charge_args).fetchall()]
+        breakdown = [{"code":code,"name":name or code,"amount":money(amount)} for code,name,amount in con.execute(
+            f"SELECT charge,max(name),sum(amount) FROM matched_fees{where} GROUP BY 1 ORDER BY abs(sum(amount)) DESC,1",selected).fetchall()]
+        series = {day: amount for day, amount in con.execute(
+            f"SELECT order_day,sum(amount) FROM matched_fees{where} GROUP BY 1",selected).fetchall() if day is not None}
+        coverage = con.execute("""SELECT order_day,count(*) FROM scoped_orders
+            WHERE order_day IS NOT NULL AND (?='' OR channel=?) GROUP BY 1""", [channel_key, channel_key]).fetchall()
+        billed_days = dict(con.execute(f"SELECT order_day,count(DISTINCT order_no) FROM matched_fees{where} GROUP BY 1", selected).fetchall())
+    # A date with only some costs available is plotted, but cannot support a complete-period comparison.
+    covered = {day for day, orders in coverage if billed_days.get(day) == orders}
+    first = min((day for day,_ in coverage), default=None)
+    last = max((day for day,_ in coverage), default=None)
+    return {**result, "start":str(first) if first else None, "end":str(last) if last else None,
+            "currencies":currencies, "channels":channels, "charges":options, "breakdown":breakdown,
+            "orders":sum(row["orders"] for row in channels), "billed":paid,
+            "net":money(net) if net is not None else None, "shipping":money(shipping) if shipping is not None else None,
+            "average":money(net / paid) if paid else None,
+            "schedule":period_series(first,last,series,covered) if first else {"day":[],"week":[],"month":[]}}

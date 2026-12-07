@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=winit-analysis">
+<link rel="stylesheet" href="/static/app.css?v=fulfillment-costs">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -638,8 +638,18 @@
         <div class="filters toolbar" id="winitFeeFilters" aria-label="履约费用筛选"></div>
         <p class="tip" id="winitFeeStatus" role="status"></p>
         <div class="kpis" id="winitFeeKpis" hidden></div>
+        <section class="card table-card" id="feeChannelReport" aria-labelledby="feeChannelTitle" hidden>
+          <div class="ct table-head"><div><h2 id="feeChannelTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg></span>渠道费用对比</h2>
+            <p class="tip">单均费用按已匹配费用的履约单计算。</p></div>
+            <button type="button" class="btn ghost sm" id="feeChannelClear" hidden>查看全部渠道</button>
+          </div>
+          <div class="tblwrap"><table class="tbl winit-table">
+            <thead><tr><th scope="col" id="feeChannelHeading">C 端渠道</th><th scope="col">履约单量</th><th scope="col">已匹配费用</th><th scope="col">费用覆盖率</th><th scope="col">费用净额</th><th scope="col">单均费用</th></tr></thead>
+            <tbody id="feeChannelRows"></tbody>
+          </table></div>
+        </section>
         <section class="card plot-card" id="winitFeeReport" aria-labelledby="winitFeeReportTitle" hidden>
-          <div class="ct"><h2 id="winitFeeReportTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>万邑通履约费用趋势</h2>
+          <div class="ct"><h2 id="winitFeeReportTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>履约费用趋势</h2>
             <div class="tabs segmented-switch period-tabs" id="winitFeePeriod" role="radiogroup" aria-label="履约费用统计粒度">
               <button type="button" data-winit-period="day" role="radio" aria-checked="false" tabindex="-1">按日</button>
               <button type="button" data-winit-period="week" role="radio" aria-checked="true" tabindex="0">按周</button>
@@ -651,15 +661,15 @@
             <div><h3>费用项净额</h3><div id="winitFeeBreakdown" class="winit-amount-rows"></div></div>
           </div>
           <div class="tblwrap winit-period-table"><table class="tbl">
-            <thead><tr><th scope="col">统计周期</th><th scope="col">账单天数 / 周期天数</th><th scope="col">履约费用净额</th><th scope="col">环比</th></tr></thead>
+            <thead><tr><th scope="col">履约单周期</th><th scope="col">有费用记录的天数 / 周期天数</th><th scope="col">履约费用净额</th><th scope="col">环比</th></tr></thead>
             <tbody id="winitFeeTrendRows"></tbody>
           </table></div>
-          <p class="tip">* 部分周期。环比按相邻完整周期计算。</p>
+          <p class="tip">* 期间未结束或费用尚未覆盖全部履约单。环比按相邻完整周期计算。</p>
         </section>
         <section class="card table-card" aria-labelledby="winitFeeLedgerTitle">
           <div class="ct table-head"><h2 id="winitFeeLedgerTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>履约费用明细</h2></div>
           <div class="tblwrap"><table class="tbl winit-table">
-            <thead><tr><th scope="col">扣费时间（北京时间）</th><th scope="col">万邑通出库单</th><th scope="col">运单号</th><th scope="col">包裹</th><th scope="col">费用项</th><th scope="col">原币金额</th></tr></thead>
+            <thead><tr><th scope="col">履约单号 / 运单号</th><th scope="col">渠道</th><th scope="col">仓库 / 平台</th><th scope="col">费用来源 / 账单单号</th><th scope="col">扣费时间（北京时间）</th><th scope="col">费用项</th><th scope="col">原币金额</th></tr></thead>
             <tbody id="winitFeeLedger"></tbody>
           </table></div>
         </section>
@@ -992,6 +1002,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=winit-analysis-2" defer></script>
+<script src="/static/app.js?v=fulfillment-costs" defer></script>
 </body>
 </html>

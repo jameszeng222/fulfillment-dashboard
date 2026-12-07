@@ -41,6 +41,15 @@ CREATE TABLE IF NOT EXISTS winit_fee (
 CREATE INDEX IF NOT EXISTS winit_fee_tracking ON winit_fee(tracking);
 CREATE INDEX IF NOT EXISTS winit_fee_outbound ON winit_fee(outbound);
 CREATE INDEX IF NOT EXISTS winit_fee_charged_at ON winit_fee(charged_at);
+CREATE TABLE IF NOT EXISTS fulfillment_fee_ledger (
+    source TEXT NOT NULL, id TEXT NOT NULL, order_no TEXT NOT NULL DEFAULT '',
+    outbound TEXT NOT NULL DEFAULT '', package TEXT NOT NULL DEFAULT '', tracking TEXT NOT NULL DEFAULT '',
+    charge TEXT NOT NULL, name TEXT NOT NULL, amount TEXT NOT NULL, currency TEXT NOT NULL,
+    charged_at TEXT NOT NULL, adjustment INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(source,id)
+);
+CREATE INDEX IF NOT EXISTS fulfillment_fee_order_no ON fulfillment_fee_ledger(order_no);
+CREATE INDEX IF NOT EXISTS fulfillment_fee_tracking ON fulfillment_fee_ledger(tracking);
 CREATE TABLE IF NOT EXISTS winit_package (
     outbound TEXT NOT NULL, package TEXT NOT NULL, tracking TEXT NOT NULL,
     PRIMARY KEY(outbound, package, tracking)
@@ -165,7 +174,7 @@ def fees_for_tracking(db, tracking):
             totals[row["currency"]] += amount
             if row["charge"] in LAST_MILE_CHARGES:
                 shipping[row["currency"]] += amount
-        entries.append({"name": row["name"], "amount": row["amount"], "currency": row["currency"],
+        entries.append({"source": "winit", "name": row["name"], "amount": row["amount"], "currency": row["currency"],
                         "chargedAt": row["charged_at"], "package": row["package"], "shared": shared,
                         "adjustment": bool(row["adjustment"])})
     status = "billed" if totals else "shared" if entries or unresolved else "unbilled" if document else "unmatched"
@@ -181,19 +190,45 @@ def order_fees(order_no: str, request: Request, response: Response):
     with core.duck() as db:
         facts = core.active_facts(core.order_facts(db))
         row = db.execute(f"SELECT 仓库, 单号归一 FROM {facts} WHERE 履约单号=?", (order_no,)).fetchone()
-        if not row or "WINIT" not in str(row[0] or "").upper():
+        if not row:
             return {"status": "not_applicable"}
+        winit_order = "WINIT" in str(row[0] or "").upper()
         tracking = row[1]
+        ambiguous = False
         if tracking:
             count = db.execute(f"SELECT count(*) FROM {facts} WHERE 单号归一=?", (tracking,)).fetchone()[0]
-            if count != 1:
-                return {"status": "ambiguous"}
+            ambiguous = count != 1
     with core.ops() as db:
         db.execute("BEGIN")
         state = sync_state(db, "fees")
-        if not state["syncedAt"]:
-            return {"status": "waiting" if configured() else "unconfigured", **state}
-        return {**(fees_for_tracking(db, tracking) if tracking else {"status": "unmatched"}), **state}
+        alternate = db.execute("""SELECT * FROM fulfillment_fee_ledger WHERE source<>'winit' AND
+            (order_no=? OR (order_no='' AND ?<>'' AND tracking=?)) ORDER BY charged_at DESC,id""",
+                               (order_no, "" if ambiguous else tracking or "", tracking or "")).fetchall()
+        if not winit_order:
+            result = {"status": "not_applicable"}
+        elif ambiguous:
+            result = {"status": "ambiguous"}
+        elif not state["syncedAt"]:
+            result = {"status": "waiting" if configured() else "unconfigured"}
+        else:
+            result = fees_for_tracking(db, tracking) if tracking else {"status": "unmatched"}
+    if not alternate:
+        return {**result, **state} if winit_order else result
+    totals = defaultdict(Decimal, {key: Decimal(value) for key, value in result.get("totals", {}).items()})
+    shipping = defaultdict(Decimal, {key: Decimal(value) for key, value in result.get("shipping", {}).items()})
+    entries = list(result.get("rows", []))
+    for fee in alternate:
+        amount = Decimal(fee["amount"])
+        totals[fee["currency"]] += amount
+        if fee["charge"] == "last_mile":
+            shipping[fee["currency"]] += amount
+        entries.append({"source": fee["source"], "name": fee["name"], "amount": fee["amount"],
+                        "currency": fee["currency"], "chargedAt": fee["charged_at"], "package": fee["package"],
+                        "adjustment": bool(fee["adjustment"])})
+    entries.sort(key=lambda entry: entry["chargedAt"], reverse=True)
+    return {**result, "status": "billed", "rows": entries,
+            "totals": {key: format(value, "f") for key, value in sorted(totals.items())},
+            "shipping": {key: format(value, "f") for key, value in sorted(shipping.items())}}
 
 
 @router.get("/inventory")

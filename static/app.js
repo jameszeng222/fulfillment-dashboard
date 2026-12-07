@@ -257,7 +257,7 @@ function applyMeta(data) {
   setTopMeta(META.range.end);
   const alerts = Object.values(alertFiltersByMode);
   const regions = Object.values(regionFiltersByMarket);
-  for (const filters of [DF, TF, CF, skuFilters, ...alerts, ...regions]) {
+  for (const filters of [DF, TF, CF, skuFilters, winitFeeFilters, ...alerts, ...regions]) {
     if (!filters) continue;
     for (const [key, options] of Object.entries(META.filterOptions)) {
       if (!filters[key]?.setOptions || ['month','week'].includes(key)) continue;
@@ -427,7 +427,7 @@ function routeView(route) {
 }
 
 function usesFilterMeta() {
-  return ['dash','track','us','channels','sku'].includes(VIEW) ||
+  return ['dash','track','us','channels','sku','fees'].includes(VIEW) ||
     (VIEW === 'rules' && !$('#rules-sla').hidden);
 }
 
@@ -1126,6 +1126,8 @@ let winitFeePage = 1;
 let winitFeePageSize = 40;
 let winitAgePeriod = 'week';
 let winitFeePeriod = 'week';
+let feeChannelKey = '';
+const feeChannelDimensions = {lastmile:'C 端渠道', channel:'当前渠道', group:'自定义渠道', provider:'后台物流商'};
 const winitAgeLabels = ['0–30 天', '31–60 天', '61–90 天', '91–180 天', '181 天及以上'];
 const winitStatusText = {
   restricted: '请在登录模式下查看万邑通数据',
@@ -1135,7 +1137,7 @@ const winitStatusText = {
   ambiguous: '运单匹配到多个记录，待核对',
   unbilled: '已匹配万邑通出库单，等待可归属的结算明细',
   shared: '存在待拆分的费用，暂未计入本单',
-  not_applicable: '暂无万邑通履约费用',
+  not_applicable: '暂无已关联的履约费用',
 };
 
 function setWinitMode(mode) {
@@ -1164,15 +1166,23 @@ function setupWinitControls(route) {
     {key:'returns', label:'库存类型', defaultLabel:'全部库存类型', options:[{v:'N',t:'正常库存'},{v:'Y',t:'退货库存'}]},
     {type:'text', key:'q', label:'搜索 SKU 或商品', w:192},
   ], () => run(refreshWinitInventory));
-  winitFeeFilters = makeFilters($('#winitFeeFilters'), [
-    ...dates('30'),
-    {key:'currency', label:'原币币种', defaultLabel:'自动币种'},
-    {type:'multi', key:'charge', label:'费用项', options:[], total:0},
-    {type:'text', key:'q', label:'搜索出库单、运单或费用项', w:264},
-  ], () => { winitFeePage = 1; run(loadWinitFeesReport); });
-  winitInventoryFilters.q.maxLength = winitFeeFilters.q.maxLength = 120;
+  winitInventoryFilters.q.maxLength = 120;
   setWinitMode(route === 'inventory-age' ? 'age' : 'stock');
   $('#winitRefresh').onclick = () => run(() => Promise.all([loadWinitInventory(), loadWinitAgeTrend()]));
+  const drillChannel = key => {
+    feeChannelKey = key;
+    winitFeePage = 1;
+    run(loadWinitFeesReport);
+  };
+  $('#feeChannelRows').onclick = event => {
+    const button = event.target.closest('[data-fee-channel]');
+    if (button) drillChannel(button.dataset.feeChannel);
+  };
+  $('#feeChannelClear').onclick = () => drillChannel('');
+  $('#winitFeeLedger').onclick = event => {
+    const button = event.target.closest('[data-fee-order]');
+    if (button) run(() => openOrder(button.dataset.feeOrder, button));
+  };
   $('#winitModes').onclick = event => {
     const button = event.target.closest('[data-mode]');
     if (!button || button.dataset.mode === winitMode) return;
@@ -1192,6 +1202,30 @@ function setupWinitControls(route) {
       select(button.dataset.winitPeriod);
     };
   }
+}
+
+async function loadFeeFilters() {
+  if (winitFeeFilters) return;
+  await loadMeta();
+  if (winitFeeFilters || VIEW !== 'fees') return;
+  const host = $('#winitFeeFilters');
+  const reload = () => {
+    feeChannelKey = '';
+    winitFeePage = 1;
+    updateDateOptions(winitFeeFilters, winitFeeFilters.date_basis.value);
+    run(loadWinitFeesReport);
+  };
+  winitFeeFilters = makeFilters(host, [
+    {type:'text', key:'q', label:'履约单 / 运单 / 订单 / 平台单', w:264},
+    ...commonDateFilters(quickDateFilter('range_days', '30')),
+    {key:'dimension', label:'比较渠道', defaultValue:'lastmile',
+      options:Object.entries(feeChannelDimensions).map(([v,t]) => ({v,t}))},
+    {key:'currency', label:'原币币种', defaultLabel:'自动币种'},
+    {type:'multi', key:'charge', label:'费用项', options:[], total:0},
+  ], reload);
+  winitFeeFilters.q.maxLength = 120;
+  updateDateOptions(winitFeeFilters, winitFeeFilters.date_basis.value);
+  attachFilterPresets('fulfillment-fees', '履约费用分析', host, winitFeeFilters, {onApply:reload});
 }
 
 function readWinitFilters(refs) {
@@ -1359,22 +1393,23 @@ async function loadWinitFeesReport(ledgerOnly = false) {
   winitFeeRead?.abort();
   const read = winitFeeRead = new AbortController();
   const status = $('#winitFeeStatus');
-  status.textContent = '正在读取万邑通费用…';
+  status.textContent = '正在关联履约单和费用…';
   try {
-    const filters = readWinitFilters(winitFeeFilters);
+    await loadFeeFilters();
+    if (read.signal.aborted || VIEW !== 'fees' || !winitFeeFilters) return;
+    const filters = {...readTimedFilters(winitFeeFilters), channel_key:feeChannelKey};
     if (ledgerOnly) filters.ledger_only = 'true';
-    const data = await api('/api/winit/fee-analysis?' + qs(filters, winitFeePage, winitFeePageSize),
+    const data = await api('/api/fulfillment-costs?' + qs(filters, winitFeePage, winitFeePageSize),
       {signal:read.signal, cache:'no-store'});
     if (read.signal.aborted || VIEW !== 'fees') return;
     if (data.status !== 'ready') {
       status.textContent = winitStatusText[data.status] || '暂无费用';
-      $('#winitFeeLedger').innerHTML = blankRow(6, '暂无费用明细');
-      $('#winitFeeKpis').hidden = $('#winitFeeReport').hidden = $('#winitFeePager').hidden = true;
+      $('#winitFeeLedger').innerHTML = blankRow(7, '暂无费用明细');
+      $('#feeChannelReport').hidden = $('#winitFeeKpis').hidden = $('#winitFeeReport').hidden = $('#winitFeePager').hidden = true;
       winitFeeReport = null;
       return;
     }
     if (ledgerOnly) {
-      if (data.syncedAt !== winitFeeReport?.syncedAt) return loadWinitFeesReport();
       status.textContent = winitFeeRangeText(winitFeeReport);
       renderWinitFeeLedger(data);
       return;
@@ -1384,12 +1419,13 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     fillWinitCurrencies(winitFeeFilters.currency, data.currencies);
     winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);
     $('#winitFeeKpis').innerHTML = [
+      ['履约单量',fmt(data.orders),'box','blue'],
+      ['已匹配费用',fmt(data.billed),'check','cyan'],
       ['履约费用净额',winitMoney(data.net,data.currency),'chart','green'],
-      ['尾程运费净额',winitMoney(data.shipping,data.currency),'truck','blue'],
-      ['计费出库单',fmt(data.orders),'box','cyan'],
       ['单均履约费用',winitMoney(data.average,data.currency),'chart','green'],
     ].map(([label,value,name,tone]) => metricCard(label,esc(value),'',name,tone)).join('');
-    $('#winitFeeKpis').hidden = !data.total;
+    $('#winitFeeKpis').hidden = !data.orders;
+    renderFeeChannels(data);
     renderWinitFeeLedger(data);
     renderWinitFeeTrends();
   } catch (error) {
@@ -1398,18 +1434,35 @@ async function loadWinitFeesReport(ledgerOnly = false) {
 }
 
 function winitFeeRangeText(data) {
+  if (!data) return '';
   return [
-    data.start <= data.end && `扣费日期 ${data.start} 至 ${data.end}（北京时间）`,
-    data.syncedAt && `最近入库 ${syncTime(data.syncedAt)}`,
-    data.syncFailed && '最近一次同步异常',
+    data.start && data.end && `${dateBasisLabel[winitFeeFilters.date_basis.value] || '出库时间'} ${data.start} 至 ${data.end}（北京时间）`,
+    !data.billed && data.orders && '当前筛选暂无可关联的费用',
   ].filter(Boolean).join(' · ');
+}
+
+function feeChannelName(key) {
+  return key === '__ungrouped__' ? '未归组' : key === '__empty__' ? '未记录' : key;
+}
+
+function renderFeeChannels(data) {
+  $('#feeChannelReport').hidden = false;
+  $('#feeChannelHeading').textContent = feeChannelDimensions[winitFeeFilters.dimension.value];
+  $('#feeChannelClear').hidden = !feeChannelKey;
+  $('#feeChannelRows').innerHTML = data.channels.map(row => `<tr>
+    <th scope="row"><button type="button" class="fee-analysis-link" data-fee-channel="${esc(row.key)}">${esc(feeChannelName(row.key))}</button></th>
+    <td>${fmt(row.orders)}</td><td>${fmt(row.billed)}</td><td>${fmt1(100 * row.billed / row.orders)}%</td>
+    <td>${esc(winitMoney(row.amount, data.currency))}</td><td>${esc(winitMoney(row.average, data.currency))}</td>
+  </tr>`).join('') || blankRow(6, '没有符合条件的履约单');
 }
 
 function renderWinitFeeLedger(data) {
   $('#winitFeeLedger').innerHTML = data.rows.map(row => `<tr>
-    <td>${esc(row.charged_at)}</td><td class="mono">${esc(row.outbound) || '—'}</td><td class="mono">${esc(row.tracking) || '—'}</td>
-    <td>${esc(row.package) || '—'}</td><td>${esc(row.name || row.charge)}${row.adjustment ? ' · 调整' : ''}</td>
-    <td>${esc(winitMoney(row.amount, row.currency, true))}</td></tr>`).join('') || blankRow(6, '没有符合条件的费用明细');
+    <td><button type="button" class="fee-analysis-link mono" data-fee-order="${esc(row.order_no)}">${esc(row.order_no)}</button><div class="cell-sub">${esc(row.waybill) || '—'}</div></td>
+    <td>${esc(feeChannelName(row.channel))}</td><td>${esc(row.warehouse) || '—'}<div class="cell-sub">${esc(platformName(row.platform))}</div></td>
+    <td>${esc(row.source === 'winit' ? '万邑通' : row.source)}<div class="cell-sub">${esc(row.outbound) || '—'}</div></td>
+    <td>${esc(row.charged_at)}</td><td>${esc(row.name || row.charge)}${row.adjustment ? ' · 调整' : ''}</td>
+    <td>${esc(winitMoney(row.amount, row.currency, true))}</td></tr>`).join('') || blankRow(7, '暂无已关联的费用明细');
   winitFeePage = data.page;
   $('#winitFeePager').hidden = !data.total;
   pager($('#winitFeePager'), data.total, winitFeePage, winitFeePageSize, page => {
@@ -1426,8 +1479,8 @@ function renderWinitFeeTrends() {
   if (VIEW !== 'fees') return;
   const data = winitFeeReport;
   const rows = data?.schedule[winitFeePeriod] || [];
-  $('#winitFeeReport').hidden = !rows.length;
-  if (!rows.length) return;
+  $('#winitFeeReport').hidden = !rows.length || !data.billed;
+  if (!rows.length || !data.billed) return;
   const peak = Math.max(1, ...data.breakdown.map(row => Math.abs(Number(row.amount))));
   $('#winitFeeBreakdown').innerHTML = data.breakdown.map(row => `<div>
     <span title="${esc(row.name)}">${esc(row.name)}</span>
@@ -5506,6 +5559,7 @@ async function loadWinitFees(no, host) {
       ${fees.rows?.length ? `<div class="tblwrap drawer-table"><table class="tbl">
         <thead><tr><th scope="col">费用项</th><th scope="col">包裹</th><th scope="col">扣费时间（北京时间）</th><th scope="col">原币金额</th></tr></thead>
         <tbody>${fees.rows.map(row => `<tr><td>${esc(row.name) || '—'}${row.adjustment ? ' · 调整' : ''}
+          ${row.source ? `<div class="cell-sub">${esc(row.source === 'winit' ? '万邑通' : row.source)}</div>` : ''}
           ${row.shared ? '<div class="cell-sub">待拆分，未计入本单</div>' : ''}</td><td>${esc(row.package) || '—'}</td>
           <td>${esc(row.chargedAt) || '—'}</td><td>${esc(row.currency)} ${esc(row.amount)}</td></tr>`).join('')}</tbody>
       </table></div>` : ''}

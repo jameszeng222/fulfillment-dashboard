@@ -1,12 +1,14 @@
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import duckdb
 from fastapi import Response
 
-from app import core, winit, winit_analysis, winit_sync
+from app import core, fulfillment_costs, winit, winit_analysis, winit_sync
 
 
 class WinitTest(unittest.TestCase):
@@ -167,6 +169,31 @@ class WinitTest(unittest.TestCase):
         week = report["schedule"]["week"][0]
         self.assertEqual((week["amount"], week["units"], week["bands"], week["snapshotDay"]),
                          ("0.250", 5, [0, 5, 0, 0, 0], "2026-11-09"))
+
+    def test_channel_costs_count_unconnected_orders_and_join_both_fee_sources(self):
+        facts = """(SELECT * FROM (VALUES
+            ('F1','T1','T1','USKY3-WINIT','P1','WF5','GOFO','WINIT', TIMESTAMP '2026-11-14'),
+            ('F2','T2','T2','XC01','P1','直邮','USPS','3PE', TIMESTAMP '2026-11-14'),
+            ('F3','T3','T3','XC01','P1','DHL','DHL','DHL', TIMESTAMP '2026-11-14'))
+            AS f(履约单号,单号归一,快递单号,仓库,平台,当前渠道,C端承运商,物流商,签出时间))"""
+        with core.ops() as db:
+            db.execute("INSERT INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       ("W1", "WO1", "", "T1", "1000010", "万邑通派送费", "3.12", "USD", "2026-11-15", 0))
+            db.execute("""INSERT INTO fulfillment_fee_ledger(source,id,order_no,charge,name,amount,currency,charged_at)
+                          VALUES ('3PE','R1','F2','last_mile','派送费','4.38','USD','2026-11-15')""")
+        with (
+            patch.object(core, "require_reader", return_value={"openTest": True}),
+            patch.object(core, "duck", side_effect=duckdb.connect),
+            patch.object(core, "order_facts", return_value=facts),
+            patch.object(core, "active_facts", side_effect=lambda source: source),
+        ):
+            data = fulfillment_costs.analysis(None, Response(), currency="USD", charge="", q="", channel_key="", page=1, size=40)
+            drawer = winit.order_fees("F2", None, Response())
+        self.assertEqual((data["orders"], data["billed"], Decimal(data["net"])), (3, 2, Decimal("7.50")))
+        channels = {row["key"]: row for row in data["channels"]}
+        self.assertEqual((channels["DHL"]["orders"], channels["DHL"]["billed"], channels["DHL"]["amount"]), (1, 0, None))
+        self.assertEqual({row["order_no"] for row in data["rows"]}, {"F1", "F2"})
+        self.assertEqual(drawer["totals"], {"USD": "4.38"})
 
 
 if __name__ == "__main__":
