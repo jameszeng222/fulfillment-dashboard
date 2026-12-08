@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=logistics-complaints">
+<link rel="stylesheet" href="/static/app.css?v=complaint-channel-mom">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -59,7 +59,7 @@
       <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>拆单分析</button>
       <button type="button" data-v="inventory"><svg class="ui-icon" aria-hidden="true"><use href="#i-warehouse"/></svg>库存与库龄</button>
       <button type="button" data-v="fees"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>履约费用分析</button>
-      <button type="button" data-v="complaints"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg>物流客诉分析</button>
+      <button type="button" data-v="complaints"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg>客诉分析</button>
       <button type="button" data-v="rules"><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders"/></svg>数据与规则</button>
     </nav>
     <div class="sidefoot">
@@ -697,19 +697,24 @@
       </section>
 
       <section class="view" id="v-complaints" aria-labelledby="complaintTitle">
-        <div class="page-head"><h1 id="complaintTitle">物流客诉分析</h1><span class="tip" id="complaintSource"></span></div>
-        <div class="filters" id="complaintFilters" aria-label="物流客诉筛选"></div>
+        <div class="page-head"><h1 id="complaintTitle">客诉分析</h1><span class="tip" id="complaintSource"></span></div>
+        <div class="filters" id="complaintFilters" aria-label="客诉筛选"></div>
         <p class="tip" id="complaintStatus" role="status">正在读取物流咨询数据…</p>
         <div class="workspace-stack" id="complaintResults" hidden>
           <div class="kpis" id="complaintKpis"></div>
           <p class="tip complaint-definition">按源表所属期统计。咨询含售前、售中、售后和主动联系。比率只纳入对应计数和发货量均已报告的渠道月份，缺值显示为「—」。</p>
           <div class="complaint-frequent" id="complaintFrequent" aria-label="高频问题" hidden></div>
-          <section class="card plot-card" id="complaintMonthlyPanel" aria-labelledby="complaintMonthlyTitle">
-            <div class="ct"><h2 id="complaintMonthlyTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>月度趋势</h2>
-              <span class="tip" id="complaintPartialNote" hidden></span></div>
-            <div class="complaint-plots">
-              <div id="complaintVolume" class="chart" role="img" aria-label="每月咨询量和负向反馈量"></div>
-              <div id="complaintRate" class="chart" role="img" aria-label="每月咨询率和负向反馈率"></div>
+          <section id="complaintMonthlyPanel" aria-label="月度趋势">
+            <div class="grid overview-mixes">
+              <section class="card plot-card" aria-labelledby="complaintVolumeTitle">
+                <div class="ct"><h2 id="complaintVolumeTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>月度咨询与负向反馈量</h2></div>
+                <div id="complaintVolume" class="chart" role="img" aria-label="每月咨询量和负向反馈量"></div>
+              </section>
+              <section class="card plot-card" aria-labelledby="complaintRateTitle">
+                <div class="ct"><h2 id="complaintRateTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>月度咨询率与负向反馈率</h2>
+                  <span class="tip" id="complaintPartialNote" hidden></span></div>
+                <div id="complaintRate" class="chart" role="img" aria-label="每月咨询率和负向反馈率"></div>
+              </section>
             </div>
             <details class="complaint-month-data"><summary>查看月度数据</summary>
               <div class="tblwrap"><table class="tbl complaint-table">
@@ -718,10 +723,16 @@
               </table></div>
             </details>
           </section>
-          <section class="card table-card" aria-labelledby="complaintChannelTitle">
+          <section class="card table-card" id="complaintChannelPanel" aria-labelledby="complaintChannelTitle">
             <div class="ct table-head"><h2 id="complaintChannelTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg></span>渠道对比</h2>
-              <button class="btn ghost sm" type="button" id="complaintClearChannel" hidden>查看全部渠道</button></div>
-            <div class="tblwrap complaint-scroll"><table class="tbl complaint-table">
+              <div class="toolbar">
+                <div class="tabs segmented-switch" id="complaintChannelMode" role="radiogroup" aria-label="渠道对比视图">
+                  <button type="button" role="radio" aria-checked="true" tabindex="0" data-mode="summary" aria-controls="complaintChannelSummary">渠道汇总</button>
+                  <button type="button" role="radio" aria-checked="false" tabindex="-1" data-mode="mom" aria-controls="complaintMom">负向反馈率环比</button>
+                </div>
+                <button class="btn ghost sm" type="button" id="complaintClearChannel" hidden>查看全部渠道</button>
+              </div></div>
+            <div class="tblwrap complaint-scroll" id="complaintChannelSummary"><table class="tbl complaint-table">
               <thead id="complaintSort"><tr><th scope="col">最终渠道</th>
                 <th scope="col"><button class="order-link" type="button" data-sort="shipped">发货单量</button></th>
                 <th scope="col"><button class="order-link" type="button" data-sort="consultations">咨询量</button></th>
@@ -730,6 +741,15 @@
                 <th scope="col"><button class="order-link" type="button" data-sort="negativeRate">负向反馈率</button></th>
               </tr></thead><tbody id="complaintChannelRows"></tbody>
             </table></div>
+            <div id="complaintMom" hidden>
+              <p class="tip complaint-mom-note" id="complaintMomNote" role="status"></p>
+              <div class="tblwrap complaint-scroll" id="complaintMomTable"><table class="tbl complaint-table">
+                <thead><tr><th scope="col">最终渠道</th>
+                  <th scope="col" id="complaintMomBefore">上月</th><th scope="col" id="complaintMomAfter">本月</th>
+                  <th scope="col" id="complaintMomSortHeader" aria-sort="descending"><button class="order-link" type="button" id="complaintMomSort">环比变化（百分点）</button></th>
+                </tr></thead><tbody id="complaintMomRows"></tbody>
+              </table></div>
+            </div>
           </section>
           <section class="card table-card" aria-labelledby="complaintProblemTitle">
             <div class="ct table-head"><div><h2 id="complaintProblemTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>问题标签分布</h2>
@@ -1070,6 +1090,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=logistics-complaints" defer></script>
+<script src="/static/app.js?v=complaint-channel-mom" defer></script>
 </body>
 </html>

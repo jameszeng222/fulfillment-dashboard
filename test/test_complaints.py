@@ -65,3 +65,29 @@ class ComplaintReportTest(unittest.TestCase):
         self.assertEqual(data["problems"]["total"], 12)
         self.assertEqual([point["key"] for point in data["monthly"]], ["2026-10", "2026-11"])
         self.assertEqual(report(db, {"2026-11"})["problems"]["options"], ["新标签"])
+
+    def test_channel_mom_uses_preceding_complete_month_even_when_unselected(self):
+        db = self.connection()
+        with db:
+            import_exports(db, {
+                ("2026-10", "A"): (100, 10, 2),
+                ("2026-11", "A"): (200, 10, 6),
+                ("2026-12", "A"): (100, 10, 10),
+                ("2026-10", "B"): (50, 0, 0),
+                ("2026-11", "B"): (50, None, None),
+                ("2026-10", "C"): (60, 6, 2),
+            }, {})
+            db.execute("UPDATE complaint_month SET imported_at='2026-12-08T00:00:00+00:00'")
+        compare = report(db, {"2026-11", "2026-12"}, current_month="2027-01")["negativeComparison"]
+        self.assertEqual((compare["previousMonth"], compare["month"]), ("2026-10", "2026-11"))
+        a, b, c = compare["rows"]
+        self.assertEqual(a["before"], {"rate": 2, "shipped": 100, "negative": 2})
+        self.assertEqual(a["after"], {"rate": 3, "shipped": 200, "negative": 6})
+        self.assertEqual(a["change"], 1)
+        self.assertEqual(b["before"]["rate"], 0)
+        self.assertIsNone(b["change"])
+        self.assertIsNone(c["after"]["shipped"])
+        single_month = report(db, {"2026-11"}, {"A"}, current_month="2027-01")["negativeComparison"]
+        self.assertEqual(single_month["rows"], [a])
+        self.assertFalse(report(db, {"2026-10"}, current_month="2027-01")["negativeComparison"]["previousReady"])
+        self.assertIsNone(report(db, {"2026-12"}, current_month="2027-01")["negativeComparison"]["month"])

@@ -127,20 +127,48 @@ def group_metrics(rows, key):
     return [{"key": key, **metrics(items)} for key, items in sorted(groups.items())]
 
 
+def previous_month(period):
+    year, month = map(int, period.split("-"))
+    return f"{year - 1:04d}-12" if month == 1 else f"{year:04d}-{month - 1:02d}"
+
+
 def month_comparison(series):
     complete = [point for point in series if not point["partial"]]
     if len(complete) < 2:
         return None
     previous, current = complete[-2:]
-    year, month = map(int, current["key"].split("-"))
-    preceding = f"{year - 1:04d}-12" if month == 1 else f"{year:04d}-{month - 1:02d}"
-    if preceding != previous["key"]:
+    if previous_month(current["key"]) != previous["key"]:
         return None
     result = {"month": current["key"]}
     for field in ("consultationsRate", "negativeRate"):
         if current[field] is not None and previous[field] is not None:
             result[field] = round(current[field] - previous[field], 4)
     return result
+
+
+def channel_negative_comparison(records, complete_months, months, channels):
+    month = max((period for period in complete_months if not months or period in months), default=None)
+    if not month:
+        return {"month": None, "rows": []}
+    previous = previous_month(month)
+    previous_ready = previous in complete_months
+    periods = {month, previous} if previous_ready else {month}
+    grouped = defaultdict(list)
+    for row in records:
+        if row["month"] in periods and (not channels or row["channel"] in channels):
+            grouped[row["channel"], row["month"]].append(row)
+    comparisons = []
+    for channel in sorted({channel for channel, _ in grouped}):
+        rates = []
+        for period in (previous, month):
+            items = grouped[channel, period]
+            measured = [row for row in items if row["negative"] is not None and row["shipped"]]
+            available = metrics(measured or items)
+            rates.append({"shipped": available["shipped"], "negative": available["negative"], "rate": available["negativeRate"]})
+        before, after = rates
+        change = None if before["rate"] is None or after["rate"] is None else round(after["rate"] - before["rate"], 4)
+        comparisons.append({"channel": channel, "before": before, "after": after, "change": change})
+    return {"month": month, "previousMonth": previous, "previousReady": previous_ready, "rows": comparisons}
 
 
 def problem_analysis(rows, series, selected_tag):
@@ -193,6 +221,7 @@ def report(db, months=(), channels=(), selected_tag="", *, current_month=None):
     current_month = current_month or datetime.now(BEIJING).strftime("%Y-%m")
     partial = {row["month"] for row in published if row["month"] >= min(
         current_month, datetime.fromisoformat(row["imported_at"]).astimezone(BEIJING).strftime("%Y-%m"))}
+    complete_months = {row["month"] for row in published} - partial
     monthly = group_metrics(selected, "month")
     for point in monthly:
         point["partial"] = point["key"] in partial
@@ -203,7 +232,9 @@ def report(db, months=(), channels=(), selected_tag="", *, current_month=None):
             "channels": [{"v": name, "n": counts_by_channel[name]} for name in sorted(counts_by_channel)],
             "totalConsultations": counts_by_channel.total(),
             "summary": metrics(selected), "monthly": monthly, "comparison": month_comparison(monthly),
-            "byChannel": group_metrics(selected, "channel"), "problems": problem_analysis(tags, monthly, selected_tag)}
+            "byChannel": group_metrics(selected, "channel"),
+            "negativeComparison": channel_negative_comparison(records, complete_months, months, channels),
+            "problems": problem_analysis(tags, monthly, selected_tag)}
 
 
 @router.get("/complaints")
