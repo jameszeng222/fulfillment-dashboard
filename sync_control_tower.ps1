@@ -11,6 +11,7 @@ if ($ImportArchive -and $TrackLimit) { throw '历史轨迹导入须和 17TRACK �
 $env:PYTHONUTF8 = '1'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $root = $PSScriptRoot
+$log = Join-Path $root 'rolling-sync.log'
 if ($CatchUp) {
     if (-not $TrackLimit) { throw '追赶模式需要指定 17TRACK 批量' }
     Push-Location -LiteralPath $root
@@ -22,21 +23,30 @@ if ($CatchUp) {
         }
 
         $remaining = Read-OverdueAttempts
-        $stalled = 0
-        for ($batch = 0; $batch -lt 6; $batch++) {
+        if (-not $remaining) {
             & $PSCommandPath -PythonPath $PythonPath -Port $Port -TrackLimit $TrackLimit
-            if (-not $remaining) { break }
+            return
+        }
+
+        Add-Content -LiteralPath $log -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] 17TRACK 开始补查，待核对 $remaining 单" -Encoding utf8
+        $stalled = 0
+        while ($remaining -gt 0) {
+            & $PSCommandPath -PythonPath $PythonPath -Port $Port -TrackLimit $TrackLimit
             $next = Read-OverdueAttempts
-            if (-not $next) { break }
             if ($next -ge $remaining) {
                 $stalled++
-                if ($stalled -ge 2) { break }
+                if ($stalled -ge 2) {
+                    $message = "17TRACK 连续两批未减少积压，仍有 $next 单待核对，下次任务继续补查"
+                    Add-Content -LiteralPath $log -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $message" -Encoding utf8
+                    throw $message
+                }
                 Start-Sleep -Seconds 10
             } else {
                 $stalled = 0
             }
             $remaining = $next
         }
+        Add-Content -LiteralPath $log -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] 17TRACK 补查完成，待核对积压已清零" -Encoding utf8
     } finally {
         Pop-Location
     }
@@ -44,7 +54,6 @@ if ($CatchUp) {
 }
 $facts = Join-Path $root '履约单.duckdb'
 $initialData = Join-Path $env:USERPROFILE 'Desktop\履约单和轨迹分析2026'
-$log = Join-Path $root 'rolling-sync.log'
 $stage = Join-Path $root ('.rolling-' + [guid]::NewGuid().ToString('N') + '.duckdb')
 $manifest = [System.IO.Path]::ChangeExtension($stage, '.json')
 $mutex = [System.Threading.Mutex]::new($false, 'Local\FulfillmentControlTowerRolling')

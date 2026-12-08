@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Origin','Tunnel','Login','Snapshot')][string]$Component,
+    [Parameter(Mandatory)][ValidateSet('Origin','Tunnel','Login','Snapshot','Import','Tracking')][string]$Component,
     [string]$PythonPath = (Get-Command python.exe).Source
 )
 
@@ -14,6 +14,14 @@ function Read-ProtectedValue([string]$Name) {
 
 Push-Location -LiteralPath $root
 try {
+    if ($Component -eq 'Import') {
+        & (Join-Path $root 'sync_control_tower.ps1') -PythonPath $PythonPath -TrackLimit 0
+        exit 0
+    }
+    if ($Component -eq 'Tracking') {
+        & (Join-Path $root 'sync_control_tower.ps1') -PythonPath $PythonPath -TrackLimit 4000 -CatchUp
+        exit 0
+    }
     if ($Component -eq 'Tunnel') {
         $env:TUNNEL_TOKEN = Read-ProtectedValue 'cloudflared.dpapi'
         & (Join-Path $state 'cloudflared.exe') tunnel --no-autoupdate run

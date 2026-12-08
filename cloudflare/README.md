@@ -1,4 +1,4 @@
-# 履约监控系统在 Cloudflare Pages 上的入口
+# HT履约及海外仓管理平台在 Cloudflare Pages 上的入口
 
 GitHub Actions 发布独立的 `fulfillment-monitor` Pages 项目，并将当前网页和脚本一起发布至边缘。
 访客页面、总览与标准时效统计、完整单号和轨迹时间线可从云端只读快照读取。原静态站点已下线，旧地址返回 410。
@@ -11,7 +11,7 @@ Windows 任务 `履约监控-Cloudflare-快照同步` 登录时检查快照，�
 
 发布脚本生成分片的单号索引、脱敏履约记录和物流事件，连同总览及三种时效口径的全量统计存入 KV。变化分片上传完成后才切换版本，保留前一份供回退。按计划运行时每次最多上传 193 个数据块和一份清单。可用 `python -m cloudflare.publish_snapshot --check` 在本机核对大小。
 
-开放测试时，线上请求优先使用本机数据。本机离线后，线上入口显示最后发布的只读快照与同步时间，访客可看全量统计并按完整单号查轨迹。组合筛选、完整订单详情和修改需要本机在线。
+开放测试时，线上请求优先使用本机数据。本机离线后，线上入口显示最后发布的只读快照与同步时间，访客可查看总览、标准时效统计并按完整单号查轨迹。组合筛选、完整履约单详情、履约费用分析、库存与库龄、海外仓同步状态和写入操作依赖本机源站。
 
 ## Windows 私有连接
 
@@ -38,7 +38,12 @@ GitHub 变量 `FULFILLMENT_PRIVATE_WORKER_BOUND` 设为 `true` 后 Actions 会�
    并用加密变量写入同一个 `FULFILLMENT_EDGE_KEY`。如果使用智能中枢登录，再配置
    `OPS_AUTHORIZE_URL`，在中枢登记实际线上地址及 `/ops/auth/callback`。
 4. 执行 `deploy-fulfillment-monitor.yml`。确认 `/__edge/health` 返回
-   `originConfigured: true`，随后按当前访问模式验证首页、订单详情、预警和规则。健康页只显示边缘配置，
-   浏览器联调才确认数据服务可用。
+   `originConfigured: true`，随后按当前访问模式验证首页、订单详情、预警和规则。健康页确认边缘配置，业务页面用于验收源站数据服务。
+
+## 更新后验收
+
+- 核对 Pages 部署记录和 Windows 运行工作区的提交。Python 改动需要重启 `履约监控-Cloudflare-Origin`，并核对任务状态和本机 8770 监听。
+- 费用或库存改动发布后，打开履约费用分析并选择单个渠道，验证周月趋势和覆盖率。再抽查订单费用及海外仓数据同步状态。[履约费用分析](https://fulfillment-monitor.pages.dev/#fees) · [海外仓数据同步](https://fulfillment-monitor.pages.dev/#rules-winit-sync)
+- 如果 Pages 已部署而业务请求失败，检查 Origin 和 Tunnel 两项任务、Origin 的最近运行结果和日志。万邑通、云途及历史回补随 Origin 启动运行。[运维交接文档](../交接文档.md)
 
 本地 Windows 更新任务仍负责导入履约单和接收轨迹。主库、管理操作库、原始轨迹描述和连接密钥由本机保管。
