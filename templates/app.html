@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=track-deadlines">
+<link rel="stylesheet" href="/static/app.css?v=channel-fee-trends">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -662,8 +662,9 @@
           </table></div>
         </section>
         <section class="card plot-card" id="winitFeeReport" aria-labelledby="winitFeeReportTitle" hidden>
-          <div class="ct"><h2 id="winitFeeReportTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>履约费用趋势</h2>
+          <div class="ct"><h2 id="winitFeeReportTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span><span id="winitFeeTrendTitle">履约费用趋势</span></h2>
             <div class="toolbar">
+              <div id="feeTrendChannel"></div>
               <div class="tabs segmented-switch period-tabs" id="winitFeePeriod" role="radiogroup" aria-label="履约费用统计粒度">
                 <button type="button" data-winit-period="day" role="radio" aria-checked="false" tabindex="-1">按日</button>
                 <button type="button" data-winit-period="week" role="radio" aria-checked="true" tabindex="0">按周</button>
@@ -671,15 +672,18 @@
               </div>
             </div>
           </div>
-          <div class="winit-plots">
-            <div><div id="winitFeeTrend" class="chart"></div></div>
-            <div><h3>费用项净额</h3><div id="winitFeeBreakdown" class="winit-amount-rows"></div></div>
+          <p class="empty" id="winitFeeTrendEmpty" hidden>当前筛选暂无可折算为美元的费用</p>
+          <div id="winitFeeTrendContent">
+            <div class="winit-plots">
+              <div><div id="winitFeeTrend" class="chart"></div></div>
+              <div><h3>费用项净额</h3><div id="winitFeeBreakdown" class="winit-amount-rows"></div></div>
+            </div>
+            <div class="tblwrap winit-period-table"><table class="tbl">
+              <thead><tr id="winitFeeTrendHead"></tr></thead>
+              <tbody id="winitFeeTrendRows"></tbody>
+            </table></div>
+            <p class="tip" id="winitFeeTrendNote"></p>
           </div>
-          <div class="tblwrap winit-period-table"><table class="tbl">
-            <thead><tr><th scope="col">履约单周期</th><th scope="col">有费用记录的天数 / 周期天数</th><th scope="col">履约费用净额</th><th scope="col">环比</th></tr></thead>
-            <tbody id="winitFeeTrendRows"></tbody>
-          </table></div>
-          <p class="tip">* 期间未结束或费用尚未覆盖全部履约单。环比按相邻完整周期计算。</p>
         </section>
         <section class="card table-card" aria-labelledby="winitFeeLedgerTitle">
           <div class="ct table-head"><h2 id="winitFeeLedgerTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>履约费用明细</h2></div>
@@ -1017,6 +1021,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=track-deadlines" defer></script>
+<script src="/static/app.js?v=channel-fee-trends" defer></script>
 </body>
 </html>

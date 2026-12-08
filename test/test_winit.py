@@ -202,6 +202,22 @@ class WinitTest(unittest.TestCase):
             refreshed = trend("")["schedule"]["day"][0]
             self.assertEqual((refreshed["amount"], refreshed["units"]), ("0.004", 2))
 
+    def test_channel_unit_price_compares_complete_adjacent_periods_with_billed_samples(self):
+        counts = {date(2025, 1, 5): 10, date(2025, 2, 12): 20, date(2025, 4, 1): 30,
+                  date(2025, 5, 1): 40}
+        amounts = dict(zip(counts, map(Decimal, ("20", "60", "30", "90"))))
+        billed = dict(zip(counts, (4, 10, 5, 9)))
+        schedule = winit_analysis.period_series(min(counts), max(counts), amounts, set())
+        fulfillment_costs.add_fee_prices(schedule, counts, billed, ("2025-01-01", "2025-05-15", "", ""))
+        january, february, march, april, may = schedule["month"]
+        self.assertEqual((january["orders"], january["billed"], january["average"]), (10, 4, "5"))
+        self.assertEqual((february["average"], february["averageDelta"], february["averageChange"]), ("6", "1", 20.0))
+        self.assertIsNone(march["average"])
+        self.assertIsNone(april["averageChange"])
+        self.assertTrue(may["pricePartial"])
+        self.assertEqual(may["average"], "10")
+        self.assertIsNone(may["averageChange"])
+
     def test_channel_costs_count_unconnected_orders_and_join_both_fee_sources(self):
         facts = """(SELECT * FROM (VALUES
             ('F1','T1','T1','USKY3-WINIT','P1','WF5','GOFO','WINIT', TIMESTAMP '2026-11-14'),

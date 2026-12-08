@@ -1,5 +1,6 @@
 """Fulfillment-cohort costs across channel and billing sources."""
 from collections import defaultdict
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Literal
 from uuid import uuid4
@@ -8,9 +9,10 @@ from fastapi import APIRouter, Query, Request, Response
 import pandas as pd
 
 from . import channel_groups, core, winit
-from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, DateBasis
+from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds
 from .pages_api import _cond
-from .winit_analysis import money, period_series
+from .winit_analysis import days_between, money, period_bounds, period_series
+from .winit_sync import BEIJING
 
 
 router = APIRouter(prefix="/api/fulfillment-costs")
@@ -149,7 +151,44 @@ def fee_currency_totals(con, where, args):
     return paid, paid_usd, by_channel
 
 
-def fee_trends(con, where, args, channel_key):
+def add_fee_prices(schedule, coverage, billed, price_filter):
+    start, end, month, week = price_filter
+    lower, upper = time_bounds(start, end)
+    if isinstance(lower, datetime):
+        lower = lower.date() + timedelta(days=int(lower.time() != time.min))
+    if isinstance(upper, datetime):
+        upper = upper.date()
+    lower = lower or min(coverage)
+    upper = upper or max(coverage) + timedelta(days=1)
+    months = set(core.filter_values(month))
+    weeks = [REPORTING_WEEKS[key] for key in core.filter_values(week)]
+    today = datetime.now(BEIJING).date()
+
+    for period, rows in schedule.items():
+        samples = defaultdict(lambda: [0, 0])
+        for day, count in coverage.items():
+            counts = samples[period_bounds(day, period)[0]]
+            counts[0] += count
+            counts[1] += billed.get(day, 0)
+        previous = None
+        for row in rows:
+            first, last = date.fromisoformat(row["start"]), date.fromisoformat(row["end"])
+            full = lower <= first and last < min(upper, today) and all(
+                (not months or day.strftime("%Y-%m") in months) and
+                (not weeks or any(begin <= day < finish for begin, finish in weeks))
+                for day in days_between(first, last)
+            )
+            orders, paid = samples[first]
+            average = Decimal(row["amount"]) / paid if paid else None
+            delta = average - previous if full and average is not None and previous is not None else None
+            change = round(float(delta * 100 / abs(previous)), 2) if delta is not None and previous else None
+            row.update(orders=orders, billed=paid, pricePartial=not full,
+                       average=money(average) if average is not None else None,
+                       averageDelta=money(delta) if delta is not None else None, averageChange=change)
+            previous = average if full else None
+
+
+def fee_trends(con, where, args, channel_key, price_filter):
     coverage = dict(con.execute("""SELECT order_day,count(*) FROM scoped_orders
         WHERE order_day IS NOT NULL AND (?='' OR channel=?) GROUP BY 1""", [channel_key, channel_key]).fetchall())
     if not coverage:
@@ -179,12 +218,14 @@ def fee_trends(con, where, args, channel_key):
     usd_report = None
     if usd_days:
         condition = " AND " if where else " WHERE "
-        billed_usd = con.execute(f"""SELECT order_day,count(DISTINCT order_no) FROM matched_fees{where}
-            {condition}currency IN ('CNY','USD') GROUP BY order_day""", args).fetchall()
-        covered_usd = {day for day, count in billed_usd if coverage.get(day) == count}
+        billed_usd = dict(con.execute(f"""SELECT order_day,count(DISTINCT order_no) FROM matched_fees{where}
+            {condition}currency IN ('CNY','USD') GROUP BY order_day""", args).fetchall())
+        covered_usd = {day for day, count in billed_usd.items() if coverage.get(day) == count}
         usd_report = {"schedule": period_series(first, last, usd_days, covered_usd),
                       "breakdown": [{"code": code, "name": charge_names[code], "amount": money(value)}
                                     for code, value in sorted(usd_charges.items(), key=lambda row: (-abs(row[1]), row[0]))]}
+        if channel_key:
+            add_fee_prices(usd_report["schedule"], coverage, billed_usd, price_filter)
     return first, last, trends, usd_report
 
 
@@ -228,10 +269,12 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
         if ledger_only:
             return result
         scopes = con.execute("""SELECT channel,count(*) AS orders FROM scoped_orders
-            WHERE (?='' OR channel=?) GROUP BY 1 ORDER BY 2 DESC,1""", [channel_key, channel_key]).fetchall()
+            GROUP BY 1 ORDER BY 2 DESC,1""").fetchall()
         paid, paid_usd, amounts = fee_currency_totals(con, where, selected)
         channels = []
         for key, orders in scopes:
+            if channel_key and key != channel_key:
+                continue
             by_currency = amounts.get(key, {})
             single = by_currency.get(selection_currency, {})
             channels.append({"key":key, "orders":orders, "billed":paid.get(key, 0),
@@ -240,12 +283,13 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
         charge_where, charge_args = aligned_filters(selection_currency, "", channel_key)
         options = [{"charge":code, "name":name, "rows":count} for code,name,count in con.execute(
             f"SELECT charge,max(name),count(*) FROM matched_fees{charge_where} GROUP BY 1 ORDER BY 2,1",charge_args).fetchall()]
-        first, last, trends, usd_trend = fee_trends(con, where, selected, channel_key)
+        first, last, trends, usd_trend = fee_trends(con, where, selected, channel_key, (start, end, month, week))
     totals = amounts.get(None, {})
     single = totals.get(selection_currency, {})
     only_trend = trends.get(selection_currency, {"breakdown": [], "schedule": {"day":[], "week":[], "month":[]}})
     return {**result, "start":str(first) if first else None, "end":str(last) if last else None,
-            "currencies":currencies, "channels":channels, "charges":options,
+            "currencies":currencies, "channels":channels, "channelKey":channel_key,
+            "channelOptions":[key for key, _ in scopes], "charges":options,
             "orders":sum(row["orders"] for row in channels), "billed":paid.get(None, 0),
             "net":single.get("net"), "shipping":single.get("shipping"), "average":single.get("average"),
             "byCurrency":totals, "trends":trends,
