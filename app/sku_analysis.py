@@ -131,10 +131,15 @@ def selection(data, category, mode, query, sort, ascending, page, size):
         ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:5]
     top_domestic = sorted((row for row in skus if row["domestic"] > 0),
                           key=lambda row: (-row["domestic"], row["sku"]))[:3]
+    weekly = [row for row in data["weekly"] if row["category"] == (category or None)]
+    if not category:
+        packaging = {row["week"]: row["domestic"] + row["overseas"] + row["unknown"]
+                     for row in data["weekly"] if row["category"] == "包材半成品"}
+        weekly = [{**row, "packaging": packaging[row["week"]]} if row["week"] in packaging else row for row in weekly]
     return {"start": data["start"], "end": data["end"], "stockAvailable": False,
             "summary": (categories[0] if categories else None) if category else data["summary"],
             "categories": [row["category"] for row in data["categories"]],
-            "weekly": [row for row in data["weekly"] if row["category"] == (category or None)],
+            "weekly": weekly,
             "compareSkus": [{"sku": row["sku"], "name": row["name"]} for row in top_domestic],
             "ranks": ranks, "rows": source[(page-1)*size:page*size], "total": total, "page": page, "size": size}
 

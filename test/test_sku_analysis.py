@@ -13,6 +13,19 @@ from app.sku_analysis import calculate, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
+    def test_weekly_totals_explain_packaging_within_the_all_category_scope(self):
+        week = "2026-09-27"
+        total = {"week": week, "category": None, "domestic": 238228, "overseas": 40039, "unknown": 0}
+        packaging = {"week": week, "category": "包材半成品", "domestic": 230000, "overseas": 0, "unknown": 0}
+        wigs = {"week": week, "category": "头套", "domestic": 8228, "overseas": 40039, "unknown": 0}
+        data = {"start": week, "end": "2026-10-03", "rows": [], "categories": [],
+                "summary": None, "weekly": [total, packaging, wigs]}
+        all_categories = selection(data, "", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual(all_categories["weekly"], [{**total, "packaging": 230000}])
+        selected = selection(data, "头套", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual(selected["weekly"], [wigs])
+        self.assertNotIn("packaging", total)
+
     def test_only_matching_default_report_reads_the_prepared_summary(self):
         with TemporaryDirectory() as folder, duckdb.connect() as con:
             con.execute("""

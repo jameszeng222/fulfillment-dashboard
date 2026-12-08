@@ -130,7 +130,8 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v3:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v4:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v3:' + (ME?.username || 'preview') + ':' + path;
   const version = path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
@@ -4600,7 +4601,19 @@ async function drawSkuTrend(report) {
   if (report.weekly.some(row => row.unknown)) fields.push(['未归类仓','unknown','#bbb']);
   chart.setOption({
     animation:chartMotion, grid:{left:8,right:12,top:34,bottom:8,containLabel:true},
-    legend:{top:0,textStyle:{color:chartTheme.muted}}, tooltip:{...chartTip,trigger:'axis',valueFormatter:value => fmt(value) + ' 件'},
+    legend:{top:0,textStyle:{color:chartTheme.muted}},
+    tooltip:{...chartTip,trigger:'axis',formatter:points => {
+      const row = report.weekly[points[0]?.dataIndex];
+      if (!row) return '';
+      const end = new Date(row.week + 'T00:00:00Z');
+      end.setUTCDate(end.getUTCDate() + 6);
+      return [
+        esc(row.week + ' 至 ' + end.toISOString().slice(0,10)),
+        ...points.map(point => point.marker + esc(point.seriesName) + '　<b>' + fmt(point.value) + ' 件</b>'),
+        '本周筛选合计　<b>' + fmt(row.domestic + row.overseas + row.unknown) + ' 件</b>',
+        ...(row.packaging ? ['其中包材半成品　<b>' + fmt(row.packaging) + ' 件</b>'] : []),
+      ].join('<br>');
+    }},
     xAxis:{type:'category',data:report.weekly.map(row => (row.week < report.start ? report.start : row.week).slice(5)),
       axisLabel:{color:chartTheme.muted},axisTick:{show:false}},
     yAxis:{type:'value',axisLabel:{formatter:compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
