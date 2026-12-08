@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=complaint-channel-mom">
+<link rel="stylesheet" href="/static/app.css?v=complaint-channel-mom-chart">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -743,6 +743,13 @@
             </table></div>
             <div id="complaintMom" hidden>
               <p class="tip complaint-mom-note" id="complaintMomNote" role="status"></p>
+              <div id="complaintMomFigure" class="complaint-mom-figure" hidden>
+                <div class="tip complaint-mom-legend">
+                  <span class="mom-down">下降</span><span class="mom-up">上升</span>
+                  <span>仅展示两月均可比较的渠道 · 点击条形筛选渠道</span>
+                </div>
+                <div class="chart" id="complaintMomChart" role="img" aria-label="各渠道负向反馈率环比变化，单位为百分点"></div>
+              </div>
               <div class="tblwrap complaint-scroll" id="complaintMomTable"><table class="tbl complaint-table">
                 <thead><tr><th scope="col">最终渠道</th>
                   <th scope="col" id="complaintMomBefore">上月</th><th scope="col" id="complaintMomAfter">本月</th>
@@ -1090,6 +1097,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=complaint-channel-mom" defer></script>
+<script src="/static/app.js?v=complaint-channel-mom-chart" defer></script>
 </body>
 </html>

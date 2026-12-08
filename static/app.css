@@ -673,6 +673,15 @@ button.rank-row:hover { background: var(--surface-muted); }
 .complaint-table [aria-sort="ascending"] button::after { content: " ↑"; }
 .complaint-table [aria-sort="descending"] button::after { content: " ↓"; }
 .complaint-mom-note { padding: 0 16px 10px; }
+.complaint-mom-figure { padding: 0 16px 10px; }
+.complaint-mom-figure .chart { min-width: 0; }
+.complaint-mom-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.complaint-mom-legend :is(.mom-up,.mom-down)::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 5px;
+  border-radius: 2px; background: currentColor;
+}
+.complaint-mom-legend .mom-up { color: var(--signal-rose); }
+.complaint-mom-legend .mom-down { color: var(--brand); }
 #complaintMomTable .cell-sub { font-variant-numeric: tabular-nums; }
 #complaintMomTable .mom-up { color: var(--signal-rose); font-weight: 650; }
 #complaintMomTable .mom-down { color: var(--brand); font-weight: 650; }

@@ -1128,6 +1128,13 @@ function setComplaintMode(mode) {
     setSwitchChoice(button, button.dataset.mode === mode));
   $('#complaintChannelSummary').hidden = mode === 'mom';
   $('#complaintMom').hidden = mode !== 'mom';
+  if (mode === 'mom') void drawComplaintMom();
+}
+
+function selectComplaintChannel(value) {
+  complaintFilters.channel.value = value ? [value] : [];
+  $('#complaintTag').value = '';
+  run(loadComplaints);
 }
 
 function setupComplaintControls() {
@@ -1141,15 +1148,10 @@ function setupComplaintControls() {
   });
   complaintFilters._info.hidden = true;
   tag.onchange = () => run(loadComplaints);
-  const selectChannel = value => {
-    complaintFilters.channel.value = value ? [value] : [];
-    tag.value = '';
-    run(loadComplaints);
-  };
-  $('#complaintClearChannel').onclick = () => selectChannel('');
+  $('#complaintClearChannel').onclick = () => selectComplaintChannel('');
   $('#complaintChannelPanel').onclick = event => {
     const button = event.target.closest('[data-channel]');
-    if (button) selectChannel(button.dataset.channel);
+    if (button) selectComplaintChannel(button.dataset.channel);
   };
   $('#complaintChannelMode').onclick = event => {
     const button = event.target.closest('[data-mode]');
@@ -1288,6 +1290,7 @@ function renderComplaintMom(comparison) {
   const table = $('#complaintMomTable');
   const {month, previousMonth, previousReady, rows = []} = comparison || {};
   table.hidden = !month || !rows.length;
+  if (table.hidden) $('#complaintMomFigure').hidden = true;
   if (!month) {
     note.textContent = '所选所属期没有完整月可比较。';
     return;
@@ -1301,19 +1304,76 @@ function renderComplaintMom(comparison) {
   $('#complaintMomBefore').textContent = previousMonth;
   $('#complaintMomAfter').textContent = month;
   $('#complaintMomSortHeader').setAttribute('aria-sort', complaintMomAscending ? 'ascending' : 'descending');
-  const sorted = [...rows].sort((a,b) =>
+  const metric = ({rate,negative,shipped}) => '<td>' + complaintRate(rate) +
+    (shipped != null || negative != null ? `<small class="cell-sub">${fmt(negative)} / ${fmt(shipped)}</small>` : '') + '</td>';
+  $('#complaintMomRows').innerHTML = sortComplaintMom(rows).map(row => {
+    const tone = row.change > 0 ? 'mom-up' : row.change < 0 ? 'mom-down' : '';
+    return `<tr><td><button type="button" class="order-link" data-channel="${esc(row.channel)}">${esc(row.channel)}</button></td>
+      ${metric(row.before)}${metric(row.after)}<td class="${tone}">${complaintMomChange(row.change)}</td></tr>`;
+  }).join('');
+  void drawComplaintMom();
+}
+
+function sortComplaintMom(rows) {
+  return [...rows].sort((a,b) =>
     Number(a.change == null) - Number(b.change == null) ||
     ((a.change ?? 0) - (b.change ?? 0)) * (complaintMomAscending ? 1 : -1) ||
     a.channel.localeCompare(b.channel, 'zh-CN'));
-  const metric = ({rate,negative,shipped}) => '<td>' + complaintRate(rate) +
-    (shipped != null || negative != null ? `<small class="cell-sub">${fmt(negative)} / ${fmt(shipped)}</small>` : '') + '</td>';
-  $('#complaintMomRows').innerHTML = sorted.map(row => {
-    const rounded = row.change == null ? null : Number(row.change.toFixed(2));
-    const delta = rounded == null ? '—' : (rounded > 0 ? '+' : '') + rounded.toFixed(2);
-    const tone = rounded > 0 ? 'mom-up' : rounded < 0 ? 'mom-down' : '';
-    return `<tr><td><button type="button" class="order-link" data-channel="${esc(row.channel)}">${esc(row.channel)}</button></td>
-      ${metric(row.before)}${metric(row.after)}<td class="${tone}">${delta}</td></tr>`;
-  }).join('');
+}
+
+function complaintMomChange(value) {
+  if (value == null) return '—';
+  const rounded = Number(value.toFixed(2));
+  return (rounded > 0 ? '+' : '') + rounded.toFixed(2);
+}
+
+async function drawComplaintMom() {
+  if (VIEW !== 'complaints' || complaintMode !== 'mom') return;
+  const figure = $('#complaintMomFigure');
+  const data = complaintReport?.negativeComparison;
+  const values = data?.rows.filter(row => row.change != null) || [];
+  if (!values.length) {
+    figure.hidden = true;
+    return;
+  }
+  try { await loadChartLibrary(); } catch { figure.hidden = true; return; }
+  if (data !== complaintReport?.negativeComparison || VIEW !== 'complaints' || complaintMode !== 'mom') return;
+  const rows = sortComplaintMom(values);
+  const limit = Math.max(...rows.map(row => Math.abs(row.change))) * 1.2 || 1;
+  const host = $('#complaintMomChart');
+  host.style.height = Math.max(156, rows.length * 24 + 68) + 'px';
+  figure.hidden = false;
+  const chart = initChart('complaintMomChart');
+  chart.resize();
+  const formatPeriod = (month, sample) =>
+    `${month}：${complaintRate(sample.rate)}（${fmt(sample.negative)} / ${fmt(sample.shipped)}）`;
+  chart.setOption({
+    animation: chartMotion, animationDuration: 220,
+    grid: {left: 8, right: 25, top: 8, bottom: 42, containLabel: true},
+    tooltip: {...chartTip, trigger: 'item', formatter: ({dataIndex}) => {
+      const row = rows[dataIndex];
+      if (!row) return '';
+      return `<strong>${esc(row.channel)}</strong><br>
+        ${formatPeriod(data.previousMonth, row.before)}<br>${formatPeriod(data.month, row.after)}<br>
+        环比 ${complaintMomChange(row.change)} 个百分点`;
+    }},
+    xAxis: {type: 'value', min: -limit, max: limit, name: '百分点', nameLocation: 'middle', nameGap: 28,
+      nameTextStyle: {color: chartTheme.muted},
+      axisLabel: {color: chartTheme.muted, showMinLabel: false, showMaxLabel: false},
+      splitLine: {lineStyle: {color: chartTheme.grid}}},
+    yAxis: {type: 'category', inverse: true, data: rows.map(row => row.channel),
+      axisTick: {show: false}, axisLine: {show: false},
+      axisLabel: {color: chartTheme.ink, width: 148, overflow: 'truncate', interval: 0}},
+    series: [{type: 'bar', barMaxWidth: 13, data: rows.map(row => ({
+      value: row.change,
+      itemStyle: {color: row.change > 0 ? themeColor('--signal-rose') : chartTheme.accent},
+      label: {show: true, position: row.change < 0 ? 'left' : 'right', color: chartTheme.ink,
+        formatter: complaintMomChange(row.change)},
+    })), markLine: {silent: true, symbol: 'none', label: {show: false},
+      lineStyle: {color: chartTheme.muted, type: 'solid'}, data: [{xAxis: 0}]}}],
+  }, true);
+  chart.off('click');
+  chart.on('click', 'series.bar', ({dataIndex}) => selectComplaintChannel(rows[dataIndex].channel));
 }
 
 function renderComplaintTags(problems, selectedTag) {
@@ -6156,7 +6216,10 @@ const themedCharts = {
   channels: renderChannelTrend,
   inventory: renderWinitAgeTrends,
   fees: renderWinitFeeTrends,
-  complaints: drawComplaintCharts,
+  complaints: () => {
+    void drawComplaintCharts();
+    void drawComplaintMom();
+  },
   us: () => {
     drawUsMap();
     if (attainmentReport) void drawAttainmentCurve(attainmentReport);
