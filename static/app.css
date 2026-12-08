@@ -1386,7 +1386,7 @@ button, input, select { accent-color: var(--brand); }
 .tabs.segmented-switch button:is(:hover,[aria-checked="true"]) { color: var(--ink); }
 .tabs.segmented-switch button[aria-checked="true"],
 .report-controls .channel-basis .tabs.segmented-switch button[aria-checked="true"] {
-  background: var(--selection); border-color: color-mix(in srgb, var(--brand) 26%, var(--line)); color: var(--brand);
+  background: var(--card); border-color: var(--line); color: var(--ink);
 }
 .tabs.segmented-switch button:focus-visible { outline-offset: -2px; }
 #dashTimingBasis, .toolbar .tabs.segmented-switch { padding: 4px; }
