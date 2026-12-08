@@ -268,21 +268,26 @@ class WinitTest(unittest.TestCase):
             rows = [{"id": number} for number in range(250)]
             result = {"status": "ready", "total": len(rows), "page": page, "currency": currency,
                       "rows": rows[(page - 1) * size:page * size]}
-            if not ledger_only and page == 1:
-                result["_prefetch"] = rows[:fulfillment_costs.LEDGER_PREFETCH]
+            if not ledger_only:
+                offset = ((page - 1) * size // fulfillment_costs.LEDGER_PREFETCH) * fulfillment_costs.LEDGER_PREFETCH
+                result.update(_prefetch=rows[offset:offset+fulfillment_costs.LEDGER_PREFETCH],
+                              _prefetch_offset=offset, _ledger_version=f"{len(scopes):032x}")
             return result
 
-        def request(page=1, currency="all", ledger_only=False):
+        def request(page=1, currency="all", ledger_only=False, ledger_version=""):
             return fulfillment_costs.analysis(None, Response(), currency=currency, charge="", q="",
-                                              channel_key="", page=page, size=40, ledger_only=ledger_only)
+                                              channel_key="", page=page, size=40, ledger_only=ledger_only,
+                                              ledger_version=ledger_version)
 
         with (
             patch.object(core, "require_reader", return_value={"openTest": True}),
             patch.object(fulfillment_costs, "fee_revision", side_effect=lambda: state["revision"]),
             patch.object(fulfillment_costs, "_report_cache", fulfillment_costs.FeeReportCache()),
+            patch.object(fulfillment_costs, "_ledger_batches", fulfillment_costs.FeeReportCache()),
             patch.object(fulfillment_costs, "fee_report", side_effect=build),
         ):
-            self.assertNotIn("_prefetch", request())
+            report = request()
+            self.assertNotIn("_prefetch", report)
             self.assertEqual(request(page=2, ledger_only=True)["rows"][0]["id"], 40)
             request()
             self.assertEqual(scopes, [(1, "all", False, 1)])
@@ -290,7 +295,15 @@ class WinitTest(unittest.TestCase):
             request(page=2, currency="USD", ledger_only=True)
             state["revision"] = 2
             request(page=2, ledger_only=True)
-        self.assertEqual(scopes[1:], [(1, "all", True, 6), (1, "USD", True, 2), (2, "all", True, 2)])
+            self.assertEqual(request(page=2, ledger_only=True, ledger_version=report["ledgerVersion"])["rows"][0]["id"], 40)
+            changed_batch = request(page=6, ledger_only=True, ledger_version=report["ledgerVersion"])
+            self.assertNotEqual(changed_batch["ledgerVersion"], report["ledgerVersion"])
+            self.assertEqual(changed_batch["rows"][0]["id"], 200)
+            self.assertEqual(request(page=7, ledger_only=True, ledger_version=changed_batch["ledgerVersion"])["rows"][0]["id"], 240)
+            changed_filter = request(page=2, currency="CAD", ledger_only=True, ledger_version=report["ledgerVersion"])
+            self.assertNotEqual(changed_filter["ledgerVersion"], report["ledgerVersion"])
+        self.assertEqual(scopes[1:], [(1, "all", True, 6), (1, "USD", True, 2), (2, "all", True, 2),
+                                      (2, "all", False, 6), (2, "CAD", False, 2)])
 
     def test_fee_snapshot_uses_the_same_associations_and_ignores_a_previous_revision(self):
         facts = """(SELECT 'F1' AS 履约单号,'T1' AS 单号归一,'T1' AS 快递单号,
@@ -304,8 +317,10 @@ class WinitTest(unittest.TestCase):
             ])
 
         def report():
-            return fulfillment_costs.fee_report(
+            result = fulfillment_costs.fee_report(
                 "", [], "shipped", "lastmile", [], "all", "", "", ("", "", "", ""), False, 1, 40)
+            result.pop("_ledger_version")
+            return result
 
         with (
             patch.object(core, "duck", side_effect=duckdb.connect),
@@ -316,19 +331,36 @@ class WinitTest(unittest.TestCase):
         ):
             original = report()
             fee_snapshot.refresh()
-            token = fee_snapshot.revision()
+            token = fee_snapshot.revisions()[0]
             self.assertTrue(fee_snapshot.snapshot_path(token).is_file())
             self.assertEqual(report(), original)
             self.assertEqual(len(materialize.call_args.args), 3)
             self.assertEqual(original["total"], 2)
             with core.ops() as db:
                 db.execute("UPDATE winit_package SET tracking='T2' WHERE outbound='WO1'")
-            self.assertNotEqual(fee_snapshot.revision(), token)
+            self.assertNotEqual(fee_snapshot.revisions()[0], token)
             self.assertEqual(report()["total"], 1)
             self.assertEqual(len(materialize.call_args.args), 2)
             fee_snapshot.refresh()
             self.assertEqual(report()["total"], 1)
             self.assertEqual(len(materialize.call_args.args), 3)
+
+    def test_fee_revision_changes_only_for_relevant_tables(self):
+        fee_snapshot.refresh()
+        with patch.object(core, "snapshot_key", return_value="orders"):
+            original = fulfillment_costs.fee_revision()
+            with core.ops() as db:
+                db.execute("INSERT INTO winit_sync_state VALUES ('stock','2026-12-08',NULL,NULL)")
+            self.assertEqual(fulfillment_costs.fee_revision(), original)
+            with core.ops() as db:
+                db.execute("""INSERT INTO fulfillment_fee_ledger(source,id,charge,name,amount,currency,charged_at)
+                    VALUES ('yunexpress','one','freight','运费','4.50','USD','2026-12-08')""")
+            billing = fulfillment_costs.fee_revision()
+            self.assertNotEqual(billing, original)
+            self.assertEqual(billing[2][0], original[2][0])
+            with core.ops() as db:
+                db.execute("INSERT INTO winit_package VALUES ('WO1','P1','T1')")
+            self.assertNotEqual(fulfillment_costs.fee_revision(), billing)
 
     def test_yunexpress_refresh_replaces_fee_details_and_preserves_deduction_currency(self):
         tracking = "YT0123456789"

@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from threading import Lock
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 import duckdb
@@ -76,6 +76,7 @@ class FeeReportCache:
 
 
 _report_cache = FeeReportCache()
+_ledger_batches = FeeReportCache(max_age=120)
 
 
 def fee_revision():
@@ -93,8 +94,10 @@ def fee_revision():
     except OSError:
         return None
     ops = core.OPS_DB.resolve()
-    return (snapshot, ops, stamp(ops), stamp(ops.with_name(ops.name + "-wal"), nonempty=True),
-            datetime.now(BEIJING).date())
+    billing = fee_snapshot.revisions()
+    if billing is None:
+        billing = stamp(ops), stamp(ops.with_name(ops.name + "-wal"), nonempty=True)
+    return snapshot, ops, billing, datetime.now(BEIJING).date()
 
 
 def usd_amount(amount, currency):
@@ -143,9 +146,9 @@ def matched_ledger(con, facts):
     path = core.OPS_DB.as_posix().replace("'", "''")
     con.execute(f"ATTACH '{path}' AS {source} (TYPE sqlite, READ_ONLY)")
     try:
-        token = fee_snapshot.revision()
-        if token:
-            snapshot = fee_snapshot.snapshot_path(token)
+        billing = fee_snapshot.revisions()
+        if billing:
+            snapshot = fee_snapshot.snapshot_path(billing[0])
             if snapshot.is_file():
                 name = source + "_snapshot"
                 filename = snapshot.as_posix().replace("'", "''")
@@ -314,7 +317,8 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
              q: str = Query("", max_length=120), dimension: Dimension = "lastmile",
              currency: str = Query("", max_length=8), charge: str = Query("", max_length=1500),
              channel_key: str = Query("", max_length=400), ledger_only: bool = False,
-             page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100)):
+             page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100),
+             ledger_version: Annotated[str, Query(pattern=r"^(?:[0-9a-f]{32})?$", max_length=32)] = ""):
     if not winit.private_read(request, response):
         return {"status": "restricted"}
     basis = date_basis or DEFAULT_DATE_BASIS
@@ -328,25 +332,39 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
                             lastmile=lastmile, channel=channel, week=week, date_basis=basis,
                             require_time=True, group_selection=selection)
     price_filter = (start, end, month, week)
+    group_key = tuple((group["name"], tuple(group["channels"])) for group in groups)
+    scope = (condition, tuple(args), basis, dimension, group_key, price_filter, currency, charge, channel_key)
 
     def compute():
         return fee_report(condition, args, basis, dimension, groups, currency, charge,
                           channel_key, price_filter, ledger_only, page, size)
 
-    if revision is None:
-        result = compute()
-    else:
-        group_key = tuple((group["name"], tuple(group["channels"])) for group in groups)
-        scope = (revision, condition, tuple(args), basis, dimension, group_key, price_filter,
-                 currency, charge, channel_key)
-        result = None
-        if ledger_only:
-            summary = _report_cache.peek((scope, False, 1, size))
-            if summary is not None:
-                result = prefetched_page(summary, page, size)
+    result = None
+    if ledger_only and ledger_version:
+        batch = _ledger_batches.peek((scope, size, ledger_version))
+        if batch is not None:
+            result = prefetched_page(batch, page, size)
         if result is None:
-            result = _report_cache.get((scope, ledger_only, page, size), compute)
-    return {**{name: value for name, value in result.items() if name != "_prefetch"}, "now": core.now_iso()}
+            # The next batch comes with its own totals when the displayed version has expired.
+            ledger_only = False
+    if result is None:
+        if revision is None:
+            result = compute()
+        else:
+            versioned = revision, scope
+            if ledger_only:
+                summary = _report_cache.peek((versioned, False, 1, size))
+                if summary is not None:
+                    result = prefetched_page(summary, page, size)
+            if result is None:
+                result = _report_cache.get((versioned, ledger_only, page, size), compute)
+    if not ledger_only and "_prefetch" in result:
+        ledger_version = result["_ledger_version"]
+        _ledger_batches.get((scope, size, ledger_version), lambda: result)
+    payload = {name: value for name, value in result.items() if not name.startswith("_")}
+    if ledger_version:
+        payload["ledgerVersion"] = ledger_version
+    return {**payload, "now": core.now_iso()}
 
 
 def prefetched_page(report, page, size):
@@ -354,9 +372,11 @@ def prefetched_page(report, page, size):
     page = min(page, max(1, (total + size - 1) // size))
     start, end = (page - 1) * size, min(page * size, total)
     rows = report.get("_prefetch", ())
-    if end > len(rows):
+    offset = report.get("_prefetch_offset", 0)
+    if start < offset or end > offset + len(rows):
         return None
-    return {"status": "ready", "rows": rows[start:end], "total": total, "page": page, "currency": report["currency"]}
+    return {"status": "ready", "rows": rows[start-offset:end-offset],
+            "total": total, "page": page, "currency": report["currency"]}
 
 
 def fee_report(condition, args, basis, dimension, groups, currency, charge, channel_key, price_filter,
@@ -372,21 +392,21 @@ def fee_report(condition, args, basis, dimension, groups, currency, charge, chan
         where, selected = aligned_filters(selection_currency, charge, channel_key)
         total = con.execute("SELECT count(*) FROM matched_fees" + where, selected).fetchone()[0]
         page = min(page, max(1, (total + size - 1) // size))
-        prefetch = not ledger_only and page == 1
-        limit = LEDGER_PREFETCH if prefetch else size
+        batch_pages = LEDGER_PREFETCH // size if not ledger_only else 1
+        offset = ((page - 1) // batch_pages) * batch_pages * size
+        start = (page - 1) * size - offset
         ledger = con.execute(f"""SELECT source,order_no,outbound,package,waybill,warehouse,platform,charge,name,
           raw_amount AS amount,currency,charged_at,adjustment,channel FROM matched_fees{where}
-              ORDER BY charged_at DESC,source,id LIMIT ? OFFSET ?""", [*selected, limit, (page - 1) * size])
+              ORDER BY charged_at DESC,source,id LIMIT ? OFFSET ?""", [*selected, batch_pages * size, offset])
         columns = [item[0] for item in ledger.description]
         rows = [dict(zip(columns,row)) for row in ledger.fetchall()]
         for row in rows:
             converted = usd_amount(row["amount"], row["currency"])
             row["amountUsd"] = money(converted) if converted is not None else None
-        result = {"status": "ready", "rows": rows[:size], "total": total, "page": page, "currency": currency}
-        if prefetch:
-            result["_prefetch"] = rows
+        result = {"status": "ready", "rows": rows[start:start+size], "total": total, "page": page, "currency": currency}
         if ledger_only:
             return result
+        result.update(_prefetch=rows, _prefetch_offset=offset, _ledger_version=uuid4().hex)
         scopes = con.execute("""SELECT channel,count(*) AS orders FROM scoped_orders
             GROUP BY 1 ORDER BY 2 DESC,1""").fetchall()
         paid, paid_usd, amounts = fee_currency_totals(con, where, selected)

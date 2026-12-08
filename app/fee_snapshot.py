@@ -11,29 +11,34 @@ from . import core
 
 
 LOG = logging.getLogger(__name__)
-BILLING_TABLES = ("winit_fee", "winit_package")
+BILLING_REVISIONS = {
+    "fee_snapshot_revision": ("winit_fee", "winit_package"),
+    "fee_ledger_revision": ("fulfillment_fee_ledger",),
+}
 
 
 def init_revision(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS fee_snapshot_revision (
-        id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL
-    )""")
-    db.execute("INSERT OR IGNORE INTO fee_snapshot_revision VALUES (1,lower(hex(randomblob(16))))")
-    for table in BILLING_TABLES:
-        for action in ("INSERT", "UPDATE", "DELETE"):
-            db.execute(f"""CREATE TRIGGER IF NOT EXISTS fee_version_{table}_{action}
-                AFTER {action} ON {table} BEGIN
-                    UPDATE fee_snapshot_revision SET token=lower(hex(randomblob(16))) WHERE id=1;
-                END""")
+    for version_table, tables in BILLING_REVISIONS.items():
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {version_table} (
+            id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL
+        )""")
+        db.execute(f"INSERT OR IGNORE INTO {version_table} VALUES (1,lower(hex(randomblob(16))))")
+        for table in tables:
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS fee_version_{table}_{action}
+                    AFTER {action} ON {table} BEGIN
+                        UPDATE {version_table} SET token=lower(hex(randomblob(16))) WHERE id=1;
+                    END""")
 
 
-def revision():
+def revisions():
     try:
         with core.ops() as db:
-            row = db.execute("SELECT token FROM fee_snapshot_revision WHERE id=1").fetchone()
+            row = db.execute("""SELECT w.token, l.token FROM fee_snapshot_revision w
+                JOIN fee_ledger_revision l USING (id) WHERE w.id=1""").fetchone()
     except sqlite3.Error:
         return None
-    return row[0] if row and re.fullmatch(r"[0-9a-f]{32}", row[0]) else None
+    return tuple(row) if row and all(re.fullmatch(r"[0-9a-f]{32}", token) for token in row) else None
 
 
 def snapshot_path(token):
@@ -72,13 +77,14 @@ def associate_winit(source, *, scoped=False):
 
 
 def refresh():
-    token = revision()
-    if token is None:
+    versions = revisions()
+    if versions is None:
         with core.ops() as db:
             init_revision(db)
-        token = revision()
-        if token is None:
+        versions = revisions()
+        if versions is None:
             return
+    token = versions[0]
     destination = snapshot_path(token)
     if not destination.is_file():
         temporary = destination.with_name(f".building-fees-{uuid4().hex}.duckdb")
@@ -87,7 +93,8 @@ def refresh():
             with duckdb.connect(str(temporary), config={"threads": 4}) as con:
                 con.execute(f"ATTACH '{source}' AS billing (TYPE sqlite, READ_ONLY)")
                 con.execute("CREATE TABLE winit_resolved AS " + associate_winit("billing"))
-            if token != revision():
+            current = revisions()
+            if not current or token != current[0]:
                 return
             temporary.replace(destination)
         finally:
@@ -102,8 +109,10 @@ def refresh():
 
 
 async def maintain():
+    delay = 5
     while True:
-        await asyncio.sleep(45)
+        await asyncio.sleep(delay)
+        delay = 45
         try:
             await asyncio.to_thread(refresh)
         except (duckdb.Error, OSError, sqlite3.Error) as error:

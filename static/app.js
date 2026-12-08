@@ -1760,7 +1760,10 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     $('#winitFeeReport').setAttribute('aria-busy', String(!ledgerOnly));
     if (ledgerOnly) status.textContent = '正在读取费用明细…';
     else if (winitFeeReport && scope !== winitFeeScope) status.textContent = '正在更新筛选 · 下方为上次结果';
-    if (ledgerOnly) filters.ledger_only = 'true';
+    if (ledgerOnly) {
+      filters.ledger_only = 'true';
+      filters.ledger_version = winitFeeReport.ledgerVersion;
+    }
     const path = feeReportPath(filters, winitFeePage, winitFeePageSize);
     const data = await (path === firstPath ? firstRead : readFees(path));
     if (read.signal.aborted || VIEW !== 'fees') return;
@@ -1772,7 +1775,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
       winitFeeScope = '';
       return;
     }
-    if (ledgerOnly) {
+    if (ledgerOnly && !Object.hasOwn(data, 'orders')) {
       status.textContent = winitFeeRangeText(winitFeeReport);
       renderWinitFeeLedger(data);
       return;
