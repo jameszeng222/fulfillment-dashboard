@@ -1744,19 +1744,25 @@ async function loadWinitFeesReport(ledgerOnly = false) {
   const status = $('#winitFeeStatus');
   if (!winitFeeReport) status.textContent = '正在读取履约费用…';
   $('#winitFeeReport').setAttribute('aria-busy', 'true');
+  const readFees = path => api(path, {signal:read.signal, cache:'no-store'});
+  const firstPath = !winitFeeFilters && !defaultFilterPreset('fulfillment-fees') ?
+    feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, winitFeePage, winitFeePageSize) : null;
+  const firstRead = firstPath ? readFees(firstPath) : null;
+  firstRead?.catch(() => {});
+  if (!winitFeeReport) loadChartLibrary().catch(() => {});
   try {
     await loadFeeFilters();
     if (read.signal.aborted || VIEW !== 'fees' || !winitFeeFilters) return;
     const filters = {...readTimedFilters(winitFeeFilters), channel_key:feeChannelKey};
     filters.currency ||= 'all';
-    const scope = qs(filters).toString();
+    const scope = feeReportPath(filters);
     ledgerOnly = ledgerOnly && scope === winitFeeScope;
     $('#winitFeeReport').setAttribute('aria-busy', String(!ledgerOnly));
     if (ledgerOnly) status.textContent = '正在读取费用明细…';
     else if (winitFeeReport && scope !== winitFeeScope) status.textContent = '正在更新筛选 · 下方为上次结果';
     if (ledgerOnly) filters.ledger_only = 'true';
-    const data = await api('/api/fulfillment-costs?' + qs(filters, winitFeePage, winitFeePageSize),
-      {signal:read.signal, cache:'no-store'});
+    const path = feeReportPath(filters, winitFeePage, winitFeePageSize);
+    const data = await (path === firstPath ? firstRead : readFees(path));
     if (read.signal.aborted || VIEW !== 'fees') return;
     if (data.status !== 'ready') {
       status.textContent = winitStatusText[data.status] || '暂无费用';
@@ -1792,6 +1798,10 @@ async function loadWinitFeesReport(ledgerOnly = false) {
   } finally {
     if (winitFeeRead === read) $('#winitFeeReport').setAttribute('aria-busy', 'false');
   }
+}
+
+function feeReportPath(filters, page, size) {
+  return reportPath('/api/fulfillment-costs?' + qs(filters, page, size));
 }
 
 function winitFeeRangeText(data) {
@@ -4277,10 +4287,21 @@ function syncSkuDateFilters() {
   updateDateOptions(skuFilters,skuFilters.date_basis.value);
 }
 
+function skuReportPath(filters) {
+  const {mode, page, sort, ascending} = skuView;
+  return reportPath('/api/sku-analysis?' + qs({
+    ...filters, mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page
+  }));
+}
+
 async function loadSku() {
   const status = $('#skuStatus');
   try {
     if (!skuFilters) {
+      if (!skuJump && !defaultFilterPreset('sku')) {
+        fetchReport(skuReportPath({days:'0', date_basis:DEFAULT_DATE_BASIS})).catch(() => {});
+      }
+      loadChartLibrary().catch(() => {});
       await loadMeta();
       if (VIEW !== 'sku') return;
       if (!skuFilters) {
@@ -4309,12 +4330,11 @@ async function loadSku() {
     }
     syncSkuDateFilters();
     if (!skuFilters.validate()) return;
-    const {mode, page, sort, ascending} = skuView;
+    const {mode} = skuView;
     const filters = readF(skuFilters);
     if (filters.days === 'custom') delete filters.days;
-    const query = qs({...filters, mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page});
     if (!skuReport) status.textContent = '正在读取 SKU 数据…';
-    return await presentReport('sku', '/api/sku-analysis?' + query, report => {
+    return await presentReport('sku', skuReportPath(filters), report => {
       if (VIEW === 'sku' && mode === skuView.mode) renderSku(report, mode, filters);
     }, {}, {oldVisible:Boolean(skuReport)});
   } catch {
@@ -4595,6 +4615,7 @@ let exceptionDateRange;
 let exceptionPageSize = 40;
 let exceptionSearchTimer;
 const trajectoryPath = '/api/channel-track-rules';
+let trajectorySettingsRead;
 const trajectoryWeekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const readTrackWords = value => value.split(/\r?\n/).map(word => word.trim()).filter(Boolean);
 const eventWallClock = value => value ? value.replace('T', ' ').slice(0, 16) + ' ' + value.slice(-6) : '—';
@@ -4606,6 +4627,18 @@ function renderTrackRuleOptions() {
     .map(rule => new Option(rule.name, rule.key)));
   select.value = current;
   if (select.selectedIndex < 0) select.value = '';
+}
+
+function loadTrajectorySettings() {
+  if (trajectorySettings) return Promise.resolve(trajectorySettings);
+  if (!trajectorySettingsRead) {
+    trajectorySettingsRead = api(trajectoryPath).then(settings => {
+      trajectorySettings ||= settings;
+      renderTrackRuleOptions();
+      return trajectorySettings;
+    }).finally(() => { trajectorySettingsRead = null; });
+  }
+  return trajectorySettingsRead;
 }
 
 function renderTrackRuleCards(counts) {
@@ -4637,10 +4670,6 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   status.textContent = '正在核对轨迹…';
   let data;
   try {
-    if (!trajectorySettings) {
-      trajectorySettings = await api(trajectoryPath);
-      renderTrackRuleOptions();
-    }
     if (!exceptionFilters) {
       exceptionFilters = {days:$('#trackExceptionDays'), rule:$('#trackExceptionRule'),
         state:$('#trackExceptionState'), q:$('#trackExceptionSearch'), ...exceptionDateRange.fields};
@@ -4651,8 +4680,10 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
     const exportPath = endpoint + qs(filters);
     if (exceptionDownloadPath !== exportPath) exceptionDownloadPath = null;
     const path = endpoint + qs(filters, page, size);
-    data = await latest('trackExceptions', path,
-      {signal: AbortSignal.timeout(20_000)});
+    [data] = await Promise.all([
+      latest('trackExceptions', path, {signal: AbortSignal.timeout(20_000)}),
+      loadTrajectorySettings(),
+    ]);
     if (data && VIEW === 'track' && trackMode === 'special-tracking') exceptionDownloadPath = exportPath;
   } catch (error) {
     if (VIEW === 'track' && trackMode === 'special-tracking') status.textContent = error.message;
@@ -5659,7 +5690,8 @@ function updateActivity(pending, importedAt, through) {
 }
 
 async function loadActivity() {
-  return presentReport('activity', '/api/activity', d => updateActivity(d.pendingOrders, d.lastImportAt, META?.range.end));
+  return presentReport('activity', '/api/activity', d => updateActivity(d.pendingOrders, d.lastImportAt, META?.range.end),
+    {priority:'low'});
 }
 
 let renderedHealth = null;

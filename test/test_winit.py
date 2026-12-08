@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import duckdb
 from fastapi import Response
 
-from app import core, fulfillment_costs, winit, winit_analysis, winit_sync, yunexpress
+from app import core, fee_snapshot, fulfillment_costs, winit, winit_analysis, winit_sync, yunexpress
 
 
 class WinitTest(unittest.TestCase):
@@ -291,6 +291,44 @@ class WinitTest(unittest.TestCase):
             state["revision"] = 2
             request(page=2, ledger_only=True)
         self.assertEqual(scopes[1:], [(1, "all", True, 6), (1, "USD", True, 2), (2, "all", True, 2)])
+
+    def test_fee_snapshot_uses_the_same_associations_and_ignores_a_previous_revision(self):
+        facts = """(SELECT 'F1' AS 履约单号,'T1' AS 单号归一,'T1' AS 快递单号,
+            'USKY3-WINIT' AS 仓库,'P1' AS 平台,'WF5' AS 当前渠道,'GOFO' AS C端承运商,
+            'WINIT' AS 物流商,TIMESTAMP '2026-11-14' AS 签出时间)"""
+        with core.ops() as db:
+            db.execute("INSERT INTO winit_package VALUES ('WO1','P1','T1')")
+            db.executemany("INSERT INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)", [
+                ("one", "WO1", "P1", "T1", "1000010", "尾程费用", "3.12", "USD", "2026-11-15", 0),
+                ("two", "WO1", "P1", "", "1000010", "尾程费用", "-0.12", "USD", "2026-11-15", 1),
+            ])
+
+        def report():
+            return fulfillment_costs.fee_report(
+                "", [], "shipped", "lastmile", [], "all", "", "", ("", "", "", ""), False, 1, 40)
+
+        with (
+            patch.object(core, "duck", side_effect=duckdb.connect),
+            patch.object(core, "order_facts", return_value=facts),
+            patch.object(core, "active_facts", side_effect=lambda source: source),
+            patch.object(fulfillment_costs, "materialize_matched_fees",
+                         wraps=fulfillment_costs.materialize_matched_fees) as materialize,
+        ):
+            original = report()
+            fee_snapshot.refresh()
+            token = fee_snapshot.revision()
+            self.assertTrue(fee_snapshot.snapshot_path(token).is_file())
+            self.assertEqual(report(), original)
+            self.assertEqual(len(materialize.call_args.args), 3)
+            self.assertEqual(original["total"], 2)
+            with core.ops() as db:
+                db.execute("UPDATE winit_package SET tracking='T2' WHERE outbound='WO1'")
+            self.assertNotEqual(fee_snapshot.revision(), token)
+            self.assertEqual(report()["total"], 1)
+            self.assertEqual(len(materialize.call_args.args), 2)
+            fee_snapshot.refresh()
+            self.assertEqual(report()["total"], 1)
+            self.assertEqual(len(materialize.call_args.args), 3)
 
     def test_yunexpress_refresh_replaces_fee_details_and_preserves_deduction_currency(self):
         tracking = "YT0123456789"

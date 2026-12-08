@@ -132,28 +132,33 @@ HUBS = (
     ("America/Chicago", ("hillside", "missouri city", "chicago", "dallas", "houston", "memphis")),
     ("America/Los_Angeles", ("los angeles", "lax", "ontario ca", "san francisco", "seattle")),
 )
+HUB_PATTERNS = tuple((ZoneInfo(name), re.compile(r"(?<!\w)(?:" + "|".join(cities) + r")(?!\w)"))
+                     for name, cities in HUBS)
+WALL_OFFSET = re.compile(r"\s+([+-]\d{2}:?\d{2})$")
 
 
 def _wall_time(value):
     if not value or len(value) < 16:
         return None
     try:
-        cleaned = re.sub(r"\s+([+-]\d{2}:?\d{2})$", r"\1", value.strip().replace("Z", "+00:00"))
+        cleaned = WALL_OFFSET.sub(r"\1", value.strip().replace("Z", "+00:00"))
         return datetime.fromisoformat(cleaned)
     except ValueError:
         return None
 
 
+@lru_cache(maxsize=512)
+def _location_zones(location):
+    return tuple(zone for zone, pattern in HUB_PATTERNS if pattern.search(location))
+
+
 def _local_anchor(event):
     wall = _wall_time(event.wall)
-    location = (event.location or "").casefold()
-    for name, cities in HUBS:
-        if any(re.search(rf"(?<!\w){city}(?!\w)", location) for city in cities):
-            zone = ZoneInfo(name)
-            candidate = event.at.astimezone(zone)
-            if wall is None or candidate.date() == wall.date():
-                if wall is None or wall.utcoffset() is None or candidate.utcoffset() == wall.utcoffset():
-                    return candidate
+    for zone in _location_zones((event.location or "").casefold()):
+        candidate = event.at.astimezone(zone)
+        if wall is None or candidate.date() == wall.date():
+            if wall is None or wall.utcoffset() is None or candidate.utcoffset() == wall.utcoffset():
+                return candidate
     if wall is None or wall.utcoffset() is None:
         return None
     return wall
@@ -170,19 +175,31 @@ def _completion_instant(event, rule):
 
 def evaluate(rule, shipped, warehouse, events, checked, now):
     """Evaluate the same local-day deadline for monitoring, follow-ups and attainment."""
+    return _evaluate(rule, _rule_fields(rule), shipped, warehouse, events, checked, now)
+
+
+def _rule_fields(rule):
+    sites = [(site.name, {code.strip().upper() for code in site.warehouses}, time.fromisoformat(site.cutoff))
+             for site in rule.sites]
+    return sites, [word.strip().casefold() for word in rule.start], [word.casefold() for word in rule.end]
+
+
+def _evaluate(rule, fields, shipped, warehouse, events, checked, now, detail_states=None):
+    if rule.anchor == "event" and not events:
+        return None
+    sites, starts, targets = fields
     shipment = shipped.replace(tzinfo=BEIJING)
     start = shipment.astimezone(UTC)
     anchor, site_name, start_text = shipment, "", "签出"
     if rule.anchor == "shipped":
-        site = next((site for site in rule.sites if not site.warehouses or warehouse.upper() in
-                     {code.strip().upper() for code in site.warehouses}), None)
+        warehouse = warehouse.upper()
+        site = next((site for site in sites if not site[1] or warehouse in site[1]), None)
         if site is None:
             return None
-        site_name = site.name
-        schedule = rule.before if shipment.time() < time.fromisoformat(site.cutoff) else rule.after
+        site_name, _, cutoff = site
+        schedule = rule.before if shipment.time() < cutoff else rule.after
     else:
-        terms = [word.strip().casefold() for word in rule.start]
-        found = next((event for event in events if event.at >= start and any(word in event.text for word in terms)), None)
+        found = next((event for event in events if event.at >= start and any(word in event.text for word in starts)), None)
         if found is None:
             return None
         anchor = _local_anchor(found)
@@ -195,7 +212,8 @@ def evaluate(rule, shipped, warehouse, events, checked, now):
         return None
     end_day = anchor.date() + timedelta(days=offset)
     expires = datetime.combine(end_day + timedelta(days=1), time.min, tzinfo=anchor.tzinfo)
-    targets = [word.casefold() for word in rule.end]
+    if now < expires and detail_states is not None and "pending" not in detail_states:
+        return {"state": "pending"}
     eligible = [(_completion_instant(event, rule), event) for event in events
                 if any(word in event.text for word in targets)]
     actual = min(((instant, event) for instant, event in eligible if start <= instant <= now),
@@ -206,6 +224,8 @@ def evaluate(rule, shipped, warehouse, events, checked, now):
         state = "on_time" if actual[0] < expires else "late"
     else:
         state = "unverified" if checked is None or checked < expires else "missing"
+    if detail_states is not None and state not in detail_states:
+        return {"state": state}
     deadline = datetime.combine(end_day, time(23, 59, 59), tzinfo=anchor.tzinfo)
     return {"state": state, "site": site_name, "anchor_at": anchor.isoformat(),
             "anchor_text": start_text, "due": end_day.isoformat(), "deadline": deadline.isoformat(),
@@ -284,7 +304,7 @@ def _events_and_checks(con, rule):
     return events, checks
 
 
-def evaluated_orders(con, config, groups, condition, filters, asof):
+def evaluated_orders(con, config, groups, condition, filters, asof, detail_states=None):
     facts = core.active_facts(core.order_facts(con))
     for rule in config.rules:
         if not rule.enabled:
@@ -306,12 +326,13 @@ def evaluated_orders(con, config, groups, condition, filters, asof):
         events, checks = _events_and_checks(con, rule)
         cursor = con.execute("SELECT * FROM track_rule_orders")
         columns = [item[0] for item in cursor.description]
+        fields = _rule_fields(rule)
         for order in cursor.fetchall():
-            item = dict(zip(columns, order))
-            hit = evaluate(rule, item["shipped_at"], item["warehouse"], events.get(item["number"], ()),
-                           checks.get(item["number"]), asof)
+            _, number, _, warehouse, _, _, shipped = order
+            hit = _evaluate(rule, fields, shipped, warehouse, events.get(number, ()), checks.get(number),
+                            asof, detail_states)
             if hit is not None:
-                yield rule, item, hit
+                yield rule, order, hit, columns
 
 
 def followup_numbers(con):
@@ -319,7 +340,7 @@ def followup_numbers(con):
         config = configuration(db)
         groups = channel_groups.load(db)["groups"]
     pending_rules = config.model_copy(update={"rules": [rule for rule in config.rules if rule.anchor == "event"]})
-    return sorted({item["number"] for _, item, hit in evaluated_orders(
+    return sorted({order[1] for _, order, hit, _ in evaluated_orders(
         con, pending_rules, groups, f"AND o.签出时间>={OLDEST_DISPATCH}", (), datetime.now(UTC))
         if hit["state"] in ("pending", "unverified", "missing") and hit["event_at"] is None})
 
@@ -332,9 +353,12 @@ def compute(_snapshot, payload, group_payload, condition, filters, asof, include
               for rule in config.rules if rule.enabled}
     rows = []
     with core.duck() as con:
-        for rule, item, hit in evaluated_orders(con, config, json.loads(group_payload), condition, filters, asof):
+        detail_states = ("late", "missing") if include_rows else ()
+        for rule, order, hit, columns in evaluated_orders(con, config, json.loads(group_payload), condition, filters,
+                                                          asof, detail_states):
             counts[rule.key][hit["state"]] += 1
             if include_rows and hit["state"] in ("late", "missing"):
+                item = dict(zip(columns, order))
                 item["shipped_at"] = item["shipped_at"].isoformat(sep=" ", timespec="minutes")
                 rows.append({"rule": rule.key, "name": rule.name, **item, **hit})
     rows.sort(key=lambda item: (item["shipped_at"], item["order_no"], item["rule"]), reverse=True)

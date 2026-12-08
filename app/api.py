@@ -33,10 +33,10 @@ def _revision():
         stamps = [core.snapshot_key()]
     except FileNotFoundError:
         return None
-    for path in (core.OPS_DB, core.OPS_DB.with_name(core.OPS_DB.name + "-wal")):
+    for path, journal in ((core.OPS_DB, False), (core.OPS_DB.with_name(core.OPS_DB.name + "-wal"), True)):
         try:
             stat = path.stat()
-            stamps.append((stat.st_size,stat.st_mtime_ns))
+            stamps.append(None if journal and not stat.st_size else (stat.st_size, stat.st_mtime_ns))
         except FileNotFoundError:
             stamps.append(None)
     stamps.append(product_lines.version())
@@ -788,13 +788,17 @@ def stats(request: Request, month: str = "", wh: str = "", pf: str = "",
 def _alert_activity():
     with core.ops() as o:
         a = o.execute(f"SELECT count(*) FROM alerts WHERE {visible_alerts()}").fetchone()[0]
-        pending = o.execute(f"""
-            SELECT count(DISTINCT a.order_no) FROM alerts a LEFT JOIN alert_state s
-            ON a.order_no=s.order_no AND a.rule=s.rule
-            WHERE {visible_alerts('a.carrier')} AND coalesce(s.status,'open') IN ('open','claimed','handling')
-        """).fetchone()[0]
+        pending = _pending_alert_orders(o)
         last = o.execute("SELECT job, started_at, status FROM job_runs ORDER BY id DESC LIMIT 1").fetchone()
     return a, pending, dict(last) if last else None
+
+
+def _pending_alert_orders(db):
+    return db.execute(f"""
+        SELECT count(DISTINCT a.order_no) FROM alerts a LEFT JOIN alert_state s
+        ON a.order_no=s.order_no AND a.rule=s.rule
+        WHERE {visible_alerts('a.carrier')} AND coalesce(s.status,'open') IN ('open','claimed','handling')
+    """).fetchone()[0]
 
 
 def _recent_imports(con, limit):
@@ -810,7 +814,8 @@ def _recent_imports(con, limit):
 def activity(request: Request):
     """Header indicators without scanning historical events."""
     core.require_user(request)
-    _, pending, _ = _alert_activity()
+    with core.ops() as db:
+        pending = _pending_alert_orders(db)
     with core.duck() as con:
         imports = _recent_imports(con, 1)
     return core.clean({"pendingOrders": pending, "lastImportAt": imports[0]["ingested_at"] if imports else None})

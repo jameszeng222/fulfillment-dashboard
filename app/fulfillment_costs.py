@@ -8,10 +8,11 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
+import duckdb
 from fastapi import APIRouter, Query, Request, Response
 import pandas as pd
 
-from . import channel_groups, core, winit
+from . import channel_groups, core, fee_snapshot, winit
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds
 from .pages_api import _cond
 from .winit_analysis import days_between, money, period_bounds, period_series
@@ -29,7 +30,7 @@ LEDGER_PREFETCH = 200
 class FeeReportCache:
     """Share completed and concurrent reads for the same data version and filters."""
 
-    def __init__(self, maxsize=32, max_age=45):
+    def __init__(self, maxsize=32, max_age=300):
         self.maxsize = maxsize
         self.max_age = max_age
         self.completed = OrderedDict()
@@ -142,37 +143,34 @@ def matched_ledger(con, facts):
     path = core.OPS_DB.as_posix().replace("'", "''")
     con.execute(f"ATTACH '{path}' AS {source} (TYPE sqlite, READ_ONLY)")
     try:
+        token = fee_snapshot.revision()
+        if token:
+            snapshot = fee_snapshot.snapshot_path(token)
+            if snapshot.is_file():
+                name = source + "_snapshot"
+                filename = snapshot.as_posix().replace("'", "''")
+                try:
+                    con.execute(f"ATTACH '{filename}' AS {name} (READ_ONLY)")
+                    try:
+                        materialize_matched_fees(con, source, name)
+                        return
+                    finally:
+                        con.execute(f"DETACH {name}")
+                except (duckdb.IOException, duckdb.CatalogException):
+                    # A new snapshot can replace this file while a request starts.
+                    pass
         materialize_matched_fees(con, source)
     finally:
         con.execute(f"DETACH {source}")
 
 
-def materialize_matched_fees(con, source):
+def materialize_matched_fees(con, source, snapshot=None):
+    association = fee_snapshot.associate_winit(source, scoped=True) if snapshot is None else f"""
+        SELECT f.*,k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
+        FROM {snapshot}.winit_resolved f JOIN fee_orders_by_tracking k USING (tracking)
+        WHERE k.winit"""
     con.execute(f"""CREATE TEMP TABLE matched_fees AS
-        WITH missing_tracking AS MATERIALIZED (
-            SELECT * FROM {source}.winit_fee WHERE tracking=''
-        ), packages AS (
-            SELECT outbound,package,min(tracking) AS tracking
-            FROM {source}.winit_package
-            SEMI JOIN missing_tracking USING (outbound)
-            GROUP BY GROUPING SETS ((outbound,package),(outbound))
-            HAVING count(DISTINCT tracking)=1 AND min(tracking)<>''
-               AND (grouping(package)=0 OR count(DISTINCT package)=1)
-        ), candidates AS (
-            SELECT f.*,k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
-            FROM {source}.winit_fee f JOIN fee_orders_by_tracking k USING (tracking)
-            WHERE k.winit
-            UNION ALL
-            SELECT f.* REPLACE (p.tracking AS tracking),k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
-            FROM missing_tracking f JOIN packages p ON f.outbound=p.outbound AND nullif(f.package,'') IS NOT DISTINCT FROM p.package
-            JOIN fee_orders_by_tracking k ON k.tracking=p.tracking WHERE k.winit
-        ), known_documents AS (
-            SELECT p.tracking,min(p.outbound) AS first,max(p.outbound) AS last
-            FROM {source}.winit_package p SEMI JOIN candidates c USING (tracking) GROUP BY 1
-        ), documents AS (
-            SELECT tracking,min(outbound) FILTER (WHERE outbound<>'') AS first,
-                   max(outbound) FILTER (WHERE outbound<>'') AS last FROM candidates GROUP BY 1
-        ), other AS (
+        WITH association AS ({association}), other AS (
             SELECT f.*,o.order_no AS resolved_order,o.channel,o.order_day,o.waybill,o.warehouse,o.platform
             FROM {source}.fulfillment_fee_ledger f JOIN scoped_orders o ON o.order_no=f.order_no
             WHERE f.order_no<>'' AND f.source<>'winit'
@@ -184,8 +182,7 @@ def materialize_matched_fees(con, source):
         SELECT 'winit' AS source,f.id,f.order_no,f.outbound,f.package,f.waybill,f.warehouse,f.platform,
             f.charge,f.name,cast(f.amount AS DECIMAL(38,12)) AS amount,f.amount AS raw_amount,
             f.currency,f.charged_at,f.adjustment,f.channel,f.order_day
-        FROM candidates f JOIN documents d USING (tracking) LEFT JOIN known_documents p USING (tracking)
-        WHERE d.first IS NOT DISTINCT FROM d.last AND (p.first IS NULL OR (p.first=p.last AND (d.first IS NULL OR d.first=p.first)))
+        FROM association f
         UNION ALL
         SELECT source,id,resolved_order,outbound,package,waybill,warehouse,platform,charge,name,
             cast(amount AS DECIMAL(38,12)),amount,currency,charged_at,adjustment,channel,order_day FROM other""")
@@ -210,10 +207,14 @@ def fee_currency_totals(con, where, args):
     paid, paid_usd = {}, {}
     by_channel = defaultdict(dict)
     last_mile = ",".join("?" for _ in winit.LAST_MILE_CHARGES)
-    rows = con.execute(f"""SELECT channel,currency,count(DISTINCT order_no),
-        count(DISTINCT order_no) FILTER (WHERE currency IN ('CNY','USD')),sum(amount),
-        sum(amount) FILTER (WHERE (source='winit' AND charge IN ({last_mile})) OR charge='last_mile')
-        FROM matched_fees{where}
+    rows = con.execute(f"""WITH per_order AS (
+            SELECT channel,currency,order_no,sum(amount) AS net,
+                sum(amount) FILTER (WHERE (source='winit' AND charge IN ({last_mile})) OR charge='last_mile') AS shipping
+            FROM matched_fees{where} GROUP BY channel,currency,order_no
+        )
+        SELECT channel,currency,count(DISTINCT order_no),
+            count(DISTINCT order_no) FILTER (WHERE currency IN ('CNY','USD')),sum(net),sum(shipping)
+        FROM per_order
         GROUP BY GROUPING SETS ((channel,currency),(channel),(currency),())
         ORDER BY currency""", [*sorted(winit.LAST_MILE_CHARGES), *args]).fetchall()
     for channel, currency, billed, billed_usd, net, shipping in rows:
