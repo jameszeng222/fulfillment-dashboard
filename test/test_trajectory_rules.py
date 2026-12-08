@@ -1,10 +1,13 @@
 from datetime import datetime, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import duckdb
 
-from app import tracking_freshness
+from app import core, tracking_freshness, trajectory_rules, trajectory_snapshot
 from app.trajectory_rules import DEFAULTS, Event, evaluate, outcome
 
 
@@ -17,6 +20,47 @@ def scan(value, text, location):
 
 
 class TrajectoryRulesTest(unittest.TestCase):
+    def test_prepared_states_match_live_queries_across_deadlines_and_incremental_updates(self):
+        config = DEFAULTS.model_copy(update={"rules": [DEFAULTS.rules[0]]})
+        with TemporaryDirectory() as folder, duckdb.connect() as con:
+            con.execute("""
+                CREATE TABLE fct_order(履约单号 VARCHAR, 单号归一 VARCHAR, 快递单号 VARCHAR,
+                    仓库 VARCHAR, 当前渠道 VARCHAR, C端承运商 VARCHAR, 签出时间 TIMESTAMP, 状态 VARCHAR);
+                INSERT INTO fct_order VALUES
+                    ('F1','T1','T1','JY01','3PE','3PE Express','2026-11-20 11:00','已完成'),
+                    ('F2','T2','T2','JY01','3PE','3PE Express','2026-11-20 11:00','已完成');
+                CREATE TABLE trk_status(单号 VARCHAR, carrier INTEGER, 查询时间 TIMESTAMP);
+                INSERT INTO trk_status VALUES ('T1',191376,'2026-11-22 08:30'), ('T2',191376,'2026-11-22 08:30');
+                CREATE TABLE trk_event(单号 VARCHAR, 运输商代码 INTEGER, 事件时间 TIMESTAMP,
+                    当地时间 VARCHAR, 描述 VARCHAR, 地点 VARCHAR);
+                INSERT INTO trk_event VALUES
+                    ('T2',191376,'2026-11-21 09:00','2026-11-21 17:00:00+08:00','Departed from origin airport','China');
+            """)
+            previous = Path(folder) / "previous.parquet"
+            trajectory_snapshot.build(con, config, [], previous)
+
+            def compare(file, asof):
+                with patch.object(core, "duck", side_effect=con.cursor):
+                    old = trajectory_rules.compute.__wrapped__(None, config.model_dump_json(), json.dumps([]),
+                                                               "", (), asof, True)
+                with duckdb.connect() as reader:
+                    self.assertEqual(trajectory_snapshot.evaluate(reader, file, config, None, None, asof), old)
+                return old
+
+            before = instant("2026-11-21T23:59:00+08:00")
+            deadline = instant("2026-11-22T00:00:00+08:00")
+            self.assertEqual(compare(previous, before)[0][0]["pending"], 2)
+            self.assertEqual(compare(previous, deadline)[1][0]["state"], "missing")
+
+            con.execute("""INSERT INTO trk_event VALUES
+                ('T1',191376,'2026-11-21 17:00','2026-11-22 01:00:00+08:00','Departed from origin airport','China')
+            """)
+            updated = Path(folder) / "updated.parquet"
+            trajectory_snapshot.build(con, config, [], updated, previous, ["T1"])
+            self.assertEqual(compare(updated, deadline)[1][0]["state"], "missing")
+            later = compare(updated, instant("2026-11-22T02:00:00+08:00"))
+            self.assertEqual((later[0][0]["on_time"], later[1][0]["state"]), (1, "late"))
+
     def test_regular_poll_rechecks_a_delivered_waybill_with_an_unresolved_special_rule(self):
         number = "3PE123456789"
         with duckdb.connect() as con:

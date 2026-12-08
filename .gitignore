@@ -2,6 +2,7 @@
 *.duckdb
 *.duckdb.wal
 *.parquet
+.prepared-reports/
 /reference/sku-product-lines.xlsx
 /tmp/
 

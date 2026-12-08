@@ -1,13 +1,41 @@
 from datetime import date, datetime
+import gzip
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import duckdb
 
-from app.sku_analysis import report, selection, trends
+from app import core, report_snapshots
+from app.sku_analysis import calculate, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
+    def test_only_matching_default_report_reads_the_prepared_summary(self):
+        with TemporaryDirectory() as folder, duckdb.connect() as con:
+            con.execute("""
+                CREATE TABLE fct_order AS SELECT 'F' AS 履约单号,'PC1' AS 平台,'SO1' AS 订单号,
+                    'XC01' AS 仓库,'已完成' AS 状态,TIMESTAMP '2026-11-30' AS 签出时间,
+                    TIMESTAMP '2026-11-29' AS 支付时间;
+                CREATE TABLE v_order_sku AS SELECT 'F' AS 履约单号,'X' AS sku,'名称' AS 商品名称,
+                    '头套' AS 类目,2 AS 数量;
+            """)
+            expected = calculate(con, 0)
+            with patch.object(core, "DUCK_DB", Path(folder) / "facts.duckdb"):
+                key = ("source", "v1")
+                cached = report_snapshots.path_for(key, report_snapshots.SKU)
+                cached.parent.mkdir()
+                with gzip.open(cached, "wt", encoding="utf-8") as handle:
+                    json.dump(expected, handle)
+                with patch.object(core, "duck", side_effect=con.cursor) as reader:
+                    self.assertEqual(report.__wrapped__(key, 0), expected)
+                    reader.assert_not_called()
+                    filtered = report.__wrapped__(key, 0, cond=" AND o.平台=?", args=("OTHER",))
+                    self.assertEqual(filtered["summary"]["shipped"], 0)
+                    reader.assert_called_once()
+
     def test_category_orders_are_deduplicated_and_full_order_determines_split(self):
         con = duckdb.connect()
         con.execute("""

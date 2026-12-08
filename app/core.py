@@ -38,9 +38,9 @@ def duck() -> duckdb.DuckDBPyConnection:
     return duckdb.connect(str(DUCK_DB), read_only=True, config={"threads": min(8, os.cpu_count() or 4)})
 
 
-def snapshot_key():
+def snapshot_key(path=None):
     """Invalidate read caches when the updater publishes a different facts file."""
-    filename = DUCK_DB.resolve()
+    filename = (path or DUCK_DB).resolve()
     info = filename.stat()
     try:
         wal = filename.with_name(filename.name + ".wal").stat()
