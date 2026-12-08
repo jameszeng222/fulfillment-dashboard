@@ -1,7 +1,10 @@
 """Fulfillment-cohort costs across channel and billing sources."""
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from concurrent.futures import Future
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from threading import Lock
+from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
@@ -20,6 +23,77 @@ Dimension = Literal["lastmile", "channel", "group", "provider"]
 CHANNEL_FIELDS = {"lastmile": "C端承运商", "channel": "当前渠道", "provider": "物流商"}
 USD_CNY = Decimal("6.55")
 USD_CURRENCIES = {"CNY", "USD"}
+LEDGER_PREFETCH = 200
+
+
+class FeeReportCache:
+    """Share completed and concurrent reads for the same data version and filters."""
+
+    def __init__(self, maxsize=32, max_age=45):
+        self.maxsize = maxsize
+        self.max_age = max_age
+        self.completed = OrderedDict()
+        self.running = {}
+        self.lock = Lock()
+
+    def get(self, key, build):
+        with self.lock:
+            saved = self._peek(key)
+            if saved is not None:
+                return saved
+            future = self.running.get(key)
+            owner = future is None
+            if owner:
+                future = self.running[key] = Future()
+        if not owner:
+            return future.result()
+        try:
+            result = build()
+        except BaseException as error:
+            with self.lock:
+                self.running.pop(key)
+                future.set_exception(error)
+            raise
+        with self.lock:
+            self.completed[key] = (monotonic(), result)
+            if len(self.completed) > self.maxsize:
+                self.completed.popitem(last=False)
+            self.running.pop(key)
+            future.set_result(result)
+        return result
+
+    def peek(self, key):
+        with self.lock:
+            return self._peek(key)
+
+    def _peek(self, key):
+        saved = self.completed.pop(key, None)
+        if saved is not None and monotonic() - saved[0] < self.max_age:
+            self.completed[key] = saved
+            return saved[1]
+        return None
+
+
+_report_cache = FeeReportCache()
+
+
+def fee_revision():
+    def stamp(path, *, nonempty=False):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        if nonempty and not info.st_size:
+            return None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    try:
+        snapshot = core.snapshot_key()
+    except OSError:
+        return None
+    ops = core.OPS_DB.resolve()
+    return (snapshot, ops, stamp(ops), stamp(ops.with_name(ops.name + "-wal"), nonempty=True),
+            datetime.now(BEIJING).date())
 
 
 def usd_amount(amount, currency):
@@ -75,23 +149,26 @@ def matched_ledger(con, facts):
 
 def materialize_matched_fees(con, source):
     con.execute(f"""CREATE TEMP TABLE matched_fees AS
-        WITH packages AS (
+        WITH missing_tracking AS MATERIALIZED (
+            SELECT * FROM {source}.winit_fee WHERE tracking=''
+        ), packages AS (
             SELECT outbound,package,min(tracking) AS tracking
             FROM {source}.winit_package
+            SEMI JOIN missing_tracking USING (outbound)
             GROUP BY GROUPING SETS ((outbound,package),(outbound))
             HAVING count(DISTINCT tracking)=1 AND min(tracking)<>''
                AND (grouping(package)=0 OR count(DISTINCT package)=1)
-        ), known_documents AS (
-            SELECT p.tracking,min(p.outbound) AS first,max(p.outbound) AS last
-            FROM {source}.winit_package p SEMI JOIN fee_orders_by_tracking k USING (tracking) GROUP BY 1
         ), candidates AS (
             SELECT f.*,k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
             FROM {source}.winit_fee f JOIN fee_orders_by_tracking k USING (tracking)
             WHERE k.winit
             UNION ALL
             SELECT f.* REPLACE (p.tracking AS tracking),k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
-            FROM {source}.winit_fee f JOIN packages p ON f.outbound=p.outbound AND nullif(f.package,'') IS NOT DISTINCT FROM p.package
-            JOIN fee_orders_by_tracking k ON k.tracking=p.tracking WHERE f.tracking='' AND k.winit
+            FROM missing_tracking f JOIN packages p ON f.outbound=p.outbound AND nullif(f.package,'') IS NOT DISTINCT FROM p.package
+            JOIN fee_orders_by_tracking k ON k.tracking=p.tracking WHERE k.winit
+        ), known_documents AS (
+            SELECT p.tracking,min(p.outbound) AS first,max(p.outbound) AS last
+            FROM {source}.winit_package p SEMI JOIN candidates c USING (tracking) GROUP BY 1
         ), documents AS (
             SELECT tracking,min(outbound) FILTER (WHERE outbound<>'') AS first,
                    max(outbound) FILTER (WHERE outbound<>'') AS last FROM candidates GROUP BY 1
@@ -239,13 +316,50 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
              page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100)):
     if not winit.private_read(request, response):
         return {"status": "restricted"}
-    with core.ops() as db:
-        groups = channel_groups.load(db)["groups"]
     basis = date_basis or DEFAULT_DATE_BASIS
+    revision = fee_revision()
+    groups = []
+    if channel_group or dimension == "group":
+        with core.ops() as db:
+            groups = channel_groups.load(db)["groups"]
     selection = channel_groups.filter_values(channel_group, groups)
     condition, args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q,
                             lastmile=lastmile, channel=channel, week=week, date_basis=basis,
                             require_time=True, group_selection=selection)
+    price_filter = (start, end, month, week)
+
+    def compute():
+        return fee_report(condition, args, basis, dimension, groups, currency, charge,
+                          channel_key, price_filter, ledger_only, page, size)
+
+    if revision is None:
+        result = compute()
+    else:
+        group_key = tuple((group["name"], tuple(group["channels"])) for group in groups)
+        scope = (revision, condition, tuple(args), basis, dimension, group_key, price_filter,
+                 currency, charge, channel_key)
+        result = None
+        if ledger_only:
+            summary = _report_cache.peek((scope, False, 1, size))
+            if summary is not None:
+                result = prefetched_page(summary, page, size)
+        if result is None:
+            result = _report_cache.get((scope, ledger_only, page, size), compute)
+    return {**{name: value for name, value in result.items() if name != "_prefetch"}, "now": core.now_iso()}
+
+
+def prefetched_page(report, page, size):
+    total = report["total"]
+    page = min(page, max(1, (total + size - 1) // size))
+    start, end = (page - 1) * size, min(page * size, total)
+    rows = report.get("_prefetch", ())
+    if end > len(rows):
+        return None
+    return {"status": "ready", "rows": rows[start:end], "total": total, "page": page, "currency": report["currency"]}
+
+
+def fee_report(condition, args, basis, dimension, groups, currency, charge, channel_key, price_filter,
+               ledger_only, page, size):
     with core.duck() as con:
         facts = core.active_facts(core.order_facts(con))
         fee_scope(con, facts, condition, args, basis, dimension, groups)
@@ -257,15 +371,19 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
         where, selected = aligned_filters(selection_currency, charge, channel_key)
         total = con.execute("SELECT count(*) FROM matched_fees" + where, selected).fetchone()[0]
         page = min(page, max(1, (total + size - 1) // size))
+        prefetch = not ledger_only and page == 1
+        limit = LEDGER_PREFETCH if prefetch else size
         ledger = con.execute(f"""SELECT source,order_no,outbound,package,waybill,warehouse,platform,charge,name,
           raw_amount AS amount,currency,charged_at,adjustment,channel FROM matched_fees{where}
-              ORDER BY charged_at DESC,source,id LIMIT ? OFFSET ?""", [*selected, size, (page - 1) * size])
+              ORDER BY charged_at DESC,source,id LIMIT ? OFFSET ?""", [*selected, limit, (page - 1) * size])
         columns = [item[0] for item in ledger.description]
         rows = [dict(zip(columns,row)) for row in ledger.fetchall()]
         for row in rows:
             converted = usd_amount(row["amount"], row["currency"])
             row["amountUsd"] = money(converted) if converted is not None else None
-        result = {"status": "ready", "rows": rows, "total": total, "page": page, "currency": currency, "now": core.now_iso()}
+        result = {"status": "ready", "rows": rows[:size], "total": total, "page": page, "currency": currency}
+        if prefetch:
+            result["_prefetch"] = rows
         if ledger_only:
             return result
         scopes = con.execute("""SELECT channel,count(*) AS orders FROM scoped_orders
@@ -283,7 +401,7 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
         charge_where, charge_args = aligned_filters(selection_currency, "", channel_key)
         options = [{"charge":code, "name":name, "rows":count} for code,name,count in con.execute(
             f"SELECT charge,max(name),count(*) FROM matched_fees{charge_where} GROUP BY 1 ORDER BY 2,1",charge_args).fetchall()]
-        first, last, trends, usd_trend = fee_trends(con, where, selected, channel_key, (start, end, month, week))
+        first, last, trends, usd_trend = fee_trends(con, where, selected, channel_key, price_filter)
     totals = amounts.get(None, {})
     single = totals.get(selection_currency, {})
     only_trend = trends.get(selection_currency, {"breakdown": [], "schedule": {"day":[], "week":[], "month":[]}})

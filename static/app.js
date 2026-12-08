@@ -1438,6 +1438,7 @@ let winitFeeFilters;
 let winitAgeReport;
 let winitAgePaintedQuery;
 let winitFeeReport;
+let winitFeeScope = '';
 let winitFeeRead;
 let winitFeePage = 1;
 let winitFeePageSize = 40;
@@ -1741,13 +1742,18 @@ async function loadWinitFeesReport(ledgerOnly = false) {
   winitFeeRead?.abort();
   const read = winitFeeRead = new AbortController();
   const status = $('#winitFeeStatus');
-  status.textContent = '正在关联履约单和费用…';
-  $('#winitFeeReport').setAttribute('aria-busy', String(!ledgerOnly));
+  if (!winitFeeReport) status.textContent = '正在读取履约费用…';
+  $('#winitFeeReport').setAttribute('aria-busy', 'true');
   try {
     await loadFeeFilters();
     if (read.signal.aborted || VIEW !== 'fees' || !winitFeeFilters) return;
     const filters = {...readTimedFilters(winitFeeFilters), channel_key:feeChannelKey};
     filters.currency ||= 'all';
+    const scope = qs(filters).toString();
+    ledgerOnly = ledgerOnly && scope === winitFeeScope;
+    $('#winitFeeReport').setAttribute('aria-busy', String(!ledgerOnly));
+    if (ledgerOnly) status.textContent = '正在读取费用明细…';
+    else if (winitFeeReport && scope !== winitFeeScope) status.textContent = '正在更新筛选 · 下方为上次结果';
     if (ledgerOnly) filters.ledger_only = 'true';
     const data = await api('/api/fulfillment-costs?' + qs(filters, winitFeePage, winitFeePageSize),
       {signal:read.signal, cache:'no-store'});
@@ -1757,6 +1763,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
       $('#winitFeeLedger').innerHTML = blankRow(7, '暂无费用明细');
       $('#feeChannelReport').hidden = $('#winitFeeKpis').hidden = $('#winitFeeReport').hidden = $('#winitFeePager').hidden = true;
       winitFeeReport = null;
+      winitFeeScope = '';
       return;
     }
     if (ledgerOnly) {
@@ -1765,6 +1772,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
       return;
     }
     winitFeeReport = data;
+    winitFeeScope = scope;
     status.textContent = winitFeeRangeText(data);
     fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
     winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);

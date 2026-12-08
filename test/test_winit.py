@@ -258,6 +258,40 @@ class WinitTest(unittest.TestCase):
         self.assertEqual(set(all_fees["trends"]), {"CNY", "USD"})
         self.assertEqual((yun["orders"], yun["billed"], yun["rows"][0]["source"]), (1, 1, "yunexpress"))
 
+    def test_fee_paging_reuses_prefetch_only_for_the_same_scope_and_data(self):
+        state = {"revision": 1}
+        scopes = []
+
+        def build(condition, args, basis, dimension, groups, currency, charge,
+                  channel_key, price_filter, ledger_only, page, size):
+            scopes.append((state["revision"], currency, ledger_only, page))
+            rows = [{"id": number} for number in range(250)]
+            result = {"status": "ready", "total": len(rows), "page": page, "currency": currency,
+                      "rows": rows[(page - 1) * size:page * size]}
+            if not ledger_only and page == 1:
+                result["_prefetch"] = rows[:fulfillment_costs.LEDGER_PREFETCH]
+            return result
+
+        def request(page=1, currency="all", ledger_only=False):
+            return fulfillment_costs.analysis(None, Response(), currency=currency, charge="", q="",
+                                              channel_key="", page=page, size=40, ledger_only=ledger_only)
+
+        with (
+            patch.object(core, "require_reader", return_value={"openTest": True}),
+            patch.object(fulfillment_costs, "fee_revision", side_effect=lambda: state["revision"]),
+            patch.object(fulfillment_costs, "_report_cache", fulfillment_costs.FeeReportCache()),
+            patch.object(fulfillment_costs, "fee_report", side_effect=build),
+        ):
+            self.assertNotIn("_prefetch", request())
+            self.assertEqual(request(page=2, ledger_only=True)["rows"][0]["id"], 40)
+            request()
+            self.assertEqual(scopes, [(1, "all", False, 1)])
+            request(page=6, ledger_only=True)
+            request(page=2, currency="USD", ledger_only=True)
+            state["revision"] = 2
+            request(page=2, ledger_only=True)
+        self.assertEqual(scopes[1:], [(1, "all", True, 6), (1, "USD", True, 2), (2, "all", True, 2)])
+
     def test_yunexpress_refresh_replaces_fee_details_and_preserves_deduction_currency(self):
         tracking = "YT0123456789"
         shipped = date(2026, 12, 6)
