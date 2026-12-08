@@ -130,8 +130,8 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v4:' + (ME?.username || 'preview') + ':' + path;
-  if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v3:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v5:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v4:' + (ME?.username || 'preview') + ':' + path;
   const version = path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :

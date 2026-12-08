@@ -32,7 +32,8 @@ def rules_key(config, groups):
 
 
 def path_for(snapshot, report, settings=""):
-    version = _digest((1, snapshot, settings))
+    report_version = 2 if report == SKU else 1
+    version = _digest((report_version, snapshot, settings))
     return directory() / f"v1-{version}-{report}"
 
 

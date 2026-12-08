@@ -9,6 +9,19 @@ from .carrier_delivery import warehouse_region
 from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
 
+def _exclude_mainland_packaging(con):
+    fields = core.columns(con, "fct_order")
+    country_fields = [f"nullif(lower(trim(o.{field})), '')"
+                      for field in ("目的国", "目的国中文") if field in fields]
+    if not country_fields:
+        return ""
+    destination = f"coalesce({', '.join(country_fields)}, '')"
+    return f"""AND NOT (
+        upper(trim(s.sku)) IN ('MU6044798189','MU4842041055')
+        AND {destination} IN ('china','cn','chn','mainland china','中国','中国大陆','中国内地')
+    )"""
+
+
 @lru_cache(maxsize=12)
 def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
     if _snapshot and not (days or date_basis != "shipped" or cond or date_scope or product_line):
@@ -59,7 +72,7 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
         {line_join}
         LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
         WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
-          {time_limit}{cond}
+          {_exclude_mainland_packaging(con)} {time_limit}{cond}
     """, [*line_args, *bounds, *args])
     con.execute("""
         CREATE OR REPLACE TEMP TABLE sku_labels AS
@@ -196,7 +209,8 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
             FROM {facts} o JOIN v_order_sku s USING (履约单号)
             {line_join}
             WHERE o.签出时间 IS NOT NULL AND o.{field}>=? AND o.{field}<?
-              AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[])){cond}
+              AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[]))
+              {_exclude_mainland_packaging(con)} {cond}
             GROUP BY 1,2
         """, [*line_args, max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
     values = {(sku, start): (total, domestic) for sku, start, total, domestic in rows}

@@ -13,6 +13,40 @@ from app.sku_analysis import calculate, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
+    def test_packaging_exclusion_uses_destination_and_applies_to_comparison_trends(self):
+        bags = "MU6044798189"
+        bands = "MU4842041055"
+        with duckdb.connect() as con:
+            con.execute("""
+                CREATE TABLE fct_order(履约单号 VARCHAR, 平台 VARCHAR, 订单号 VARCHAR, 仓库 VARCHAR, 状态 VARCHAR,
+                    签出时间 TIMESTAMP, 支付时间 TIMESTAMP, 目的国 VARCHAR, 目的国中文 VARCHAR);
+                INSERT INTO fct_order VALUES
+                    ('F1','A','SO1','JY01','已签出','2026-11-30','2026-11-30',' China ','中国'),
+                    ('F2','A','SO2','USKY3-WINIT','已签出','2026-11-30','2026-11-30','CN',NULL),
+                    ('F3','A','SO3','JY01','已签出','2026-11-30','2026-11-30','United States','美国'),
+                    ('F4','A','SO4','NF01','已签出','2026-11-30','2026-11-30',NULL,NULL),
+                    ('F5','A','SO5','JY01','已签出','2026-11-30','2026-11-30','China','中国'),
+                    ('F6','A','SO6','JY01','已签出','2026-11-30','2026-11-30',' ','中国'),
+                    ('F7','A','SO7','JY01','已签出','2026-11-30','2026-11-30','Hong Kong','中国香港');
+                CREATE TABLE v_order_sku(履约单号 VARCHAR, sku VARCHAR, 商品名称 VARCHAR, 类目 VARCHAR, 数量 INTEGER);
+                INSERT INTO v_order_sku VALUES
+                    ('F1',' mu6044798189 ','包装袋','包材半成品',10000),
+                    ('F2','MU4842041055','松紧带','包材半成品',5000),
+                    ('F3','MU4842041055','松紧带','包材半成品',2),
+                    ('F4','MU6044798189','包装袋','包材半成品',3),
+                    ('F5','WIG','头套','头套',5),
+                    ('F6','MU4842041055','松紧带','包材半成品',1000),
+                    ('F7','MU4842041055','松紧带','包材半成品',4);
+            """)
+            with patch.object(core, "duck", side_effect=con.cursor):
+                data = report.__wrapped__(None, 0)
+                compared = trends.__wrapped__(None, "shipped", None, "week", (bags,bands), "", ())
+        self.assertEqual(data["summary"]["shipped"], 14)
+        self.assertEqual({row["sku"]:row["shipped"] for row in data["rows"]}, {bags:3,bands:6,"WIG":5})
+        shown = selection(data, "", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual(shown["weekly"][-1]["packaging"], 9)
+        self.assertEqual([row["values"][-1]["total"] for row in compared["series"]], [3,6])
+
     def test_weekly_totals_explain_packaging_within_the_all_category_scope(self):
         week = "2026-09-27"
         total = {"week": week, "category": None, "domestic": 238228, "overseas": 40039, "unknown": 0}
