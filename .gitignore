@@ -2,6 +2,7 @@
 *.duckdb
 *.duckdb.wal
 *.parquet
+/reference/sku-product-lines.xlsx
 /tmp/
 
 # ---------- 构建产物（由 assemble.py 生成） ----------

@@ -130,7 +130,7 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v2:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v3:' + (ME?.username || 'preview') + ':' + path;
   const version = path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
@@ -491,6 +491,7 @@ const FILTER_VISUALS = {
   q:['search','blue'], date_basis:['clock','blue'], month:['calendar','blue'], week:['week','blue'],
   wh:['warehouse','sand'], pf:['store','violet'], cr:['truck','cyan'], channel:['route','cyan'],
   channel_group:['layers','green'], lastmile:['box','green'], cn:['globe','blue'],
+  product_line:['layers','violet'],
   tstat:['scan','cyan'], sub:['list','cyan'], rule:['bell','warn'], level:['alert','warn'],
   state:['check','green'], status:['check','green'], resolved_only:['check','green'],
   coverage:['layers','violet'], sort:['sort','blue'], main_only:['sliders','warn'], min_n:['chart','violet'],
@@ -3943,8 +3944,8 @@ function setupSkuComparePicker() {
   });
 }
 
-function setSkuCategory(name) {
-  const control = skuFilters.category;
+function setSkuClassification(key, name) {
+  const control = skuFilters[key];
   if (name && ![...control.options].some(option => option.value === name)) control.add(new Option(name,name));
   control.value = name || '';
 }
@@ -3964,12 +3965,16 @@ async function loadSku() {
         skuFilters = makeFilters(host, [
           ...commonDateFilters(quickDateFilter('days','30')),
           {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
+          {type:'select', key:'product_line', label:'品线', defaultLabel:'品线：全部', options:[]},
         ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
         skuFilters._info.hidden = true;
         attachFilterPresets('sku','拆单分析',host,skuFilters,{
           onApply:() => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); },
           readExtra:() => ({skuCategory:skuFilters.category.value}),
-          writeExtra:({skuCategory}) => setSkuCategory(skuCategory),
+          writeExtra:({filters,skuCategory}) => {
+            setSkuClassification('category',skuCategory);
+            setSkuClassification('product_line',filters.product_line);
+          },
         });
       }
     }
@@ -4003,11 +4008,15 @@ function renderSku(report, mode, filters) {
   skuView.page = report.page;
   const inCategory = mode === 'category';
   const category = skuFilters.category.value;
+  const productLine = skuFilters.product_line.value;
   skuFilters.category.replaceChildren(new Option('品类：全部', ''), ...report.categories.map(name => new Option(name,name)));
-  setSkuCategory(category);
+  skuFilters.product_line.replaceChildren(new Option('品线：全部', ''), ...(report.productLines || []).map(name => new Option(name,name)));
+  setSkuClassification('category',category);
+  setSkuClassification('product_line',productLine);
   $('#skuPageRange').textContent = report.start ? report.start + ' 至 ' + report.end : '';
-  $('#skuStatus').hidden = !category || Boolean(report.summary?.shipped);
-  $('#skuStatus').textContent = category && !report.summary?.shipped ? '当前筛选无该品类出库记录' : '';
+  const empty = Boolean(category || productLine) && !report.summary?.shipped;
+  $('#skuStatus').hidden = !empty;
+  $('#skuStatus').textContent = empty ? '当前筛选无符合条件的出库记录' : '';
   $('#skuResults').hidden = false;
   const stats = report.summary || {};
   $('#skuKpis').innerHTML = [

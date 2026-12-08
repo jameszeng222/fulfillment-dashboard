@@ -2,13 +2,13 @@
 from datetime import datetime, time, timedelta
 from functools import lru_cache
 
-from . import analytics_snapshot, core
+from . import analytics_snapshot, core, product_lines
 from .carrier_delivery import warehouse_region
 from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
 
 @lru_cache(maxsize=12)
-def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None):
+def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
     with core.duck() as con:
         facts = core.active_facts(core.order_facts(con))
         field = DATE_BASIS_FIELDS[date_basis]
@@ -31,6 +31,7 @@ def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scop
             groups = f"""(SELECT coalesce(trim(平台),'') AS platform,trim(订单号) AS order_no,
                                CASE WHEN count(*)>1 THEN 'split' ELSE 'single' END AS kind
                         FROM {facts} WHERE nullif(trim(订单号),'') IS NOT NULL GROUP BY 1,2)"""
+        line_join, line_args = product_lines.join(line_version, product_line)
         con.execute(f"""
             CREATE TEMP TABLE sku_items AS
             SELECT o.履约单号 AS fulfillment, upper(trim(s.sku)) AS sku,
@@ -39,10 +40,11 @@ def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scop
                    {warehouse_region('o.仓库')} AS region, coalesce(g.kind<>'single',false) AS split,
                    nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units
             FROM {facts} o JOIN v_order_sku s USING (履约单号)
+            {line_join}
             LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
             WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
               {time_limit}{cond}
-        """, [*bounds, *args])
+        """, [*line_args, *bounds, *args])
         con.execute("""
             CREATE TEMP TABLE sku_scoped AS
             WITH labels AS (
@@ -125,7 +127,7 @@ def _advance(start, period, count):
 
 @lru_cache(maxsize=48)
 def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_limit=None,
-           *, start_limit=None, months=(), weeks=()):
+           *, start_limit=None, months=(), weeks=(), product_line="", line_version=None):
     if not sku_list:
         return {"periods": [], "complete": [], "series": []}
     field = DATE_BASIS_FIELDS[date_basis]
@@ -160,15 +162,17 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
         if not slots:
             return {"periods": [], "complete": [], "series": []}
         bucket = f"time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02')" if period=="week" else f"date_trunc('month',o.{field})"
+        line_join, line_args = product_lines.join(line_version, product_line)
         rows = con.execute(f"""
             SELECT upper(trim(s.sku)), {bucket}::DATE,
                    sum(s.数量)::BIGINT,
                    coalesce(sum(s.数量) FILTER (WHERE {warehouse_region('o.仓库')}='domestic'),0)::BIGINT
             FROM {facts} o JOIN v_order_sku s USING (履约单号)
+            {line_join}
             WHERE o.签出时间 IS NOT NULL AND o.{field}>=? AND o.{field}<?
               AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[])){cond}
             GROUP BY 1,2
-        """, [max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
+        """, [*line_args, max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
     values = {(sku, start): (total, domestic) for sku, start, total, domestic in rows}
     series = []
     for sku in sku_list:

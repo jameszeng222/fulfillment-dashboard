@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from track17 import OFFICIAL_STATUS
 
-from . import alert_export, alert_history, channel_groups, cloud_login, core, ops_auth, ops_assistant, public_preview
+from . import alert_export, alert_history, channel_groups, cloud_login, core, ops_auth, ops_assistant, product_lines, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
 from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from . import track_lookup
@@ -39,6 +39,7 @@ def _revision():
             stamps.append((stat.st_size,stat.st_mtime_ns))
         except FileNotFoundError:
             stamps.append(None)
+    stamps.append(product_lines.version())
     return sha256(repr(stamps).encode()).hexdigest()
 
 

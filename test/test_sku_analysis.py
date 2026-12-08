@@ -37,6 +37,38 @@ class SkuAnalysisTest(unittest.TestCase):
         detail = selection(data, "品类 A", "sku", "x", "shipped", False, 5, 20)
         self.assertEqual((detail["page"], detail["total"], detail["rows"][0]["sku"]), (1, 1, "X"))
 
+    def test_product_line_scopes_totals_categories_and_trends_by_platform_and_sku(self):
+        with duckdb.connect() as con:
+            con.execute("""
+                CREATE TABLE fct_order(
+                    履约单号 VARCHAR, 平台 VARCHAR, 订单号 VARCHAR, 仓库 VARCHAR, 状态 VARCHAR,
+                    签出时间 TIMESTAMP, 支付时间 TIMESTAMP
+                );
+                INSERT INTO fct_order VALUES
+                    ('F1','PC1','SO1','XC01','已完成','2026-11-15','2026-11-14'),
+                    ('F2','PC1','SO1','NF01','已完成','2026-11-16','2026-11-14'),
+                    ('F3','PC2','SO1','NF01','已完成','2026-11-16','2026-11-14');
+                CREATE TABLE v_order_sku(履约单号 VARCHAR, sku VARCHAR, 商品名称 VARCHAR, 类目 VARCHAR, 数量 INTEGER);
+                INSERT INTO v_order_sku VALUES
+                    ('F1',' 00abc ','商品 A','品类 A',2),
+                    ('F2','OTHER','商品 B','品类 A',3),
+                    ('F3','00ABC','商品 A','品类 A',5);
+            """)
+            mapping = {"短款": [("PC1", "00ABC")]}
+            with patch("app.core.duck", side_effect=con.cursor), patch("app.product_lines.load", return_value=mapping):
+                all_data = report.__wrapped__(None, 30)
+                data = report.__wrapped__(None, 30, product_line="短款")
+                empty = report.__wrapped__(None, 30, product_line="未知品线")
+                trend = trends.__wrapped__(None, "shipped", None, "week", ("00ABC",), "", (), product_line="短款")
+        self.assertEqual(all_data["summary"]["shipped"], 10)
+        self.assertEqual(data["weekly"][-1]["domestic"], 2)
+        self.assertEqual(data["summary"]["splits"], 1)
+        self.assertEqual(data["summary"]["shipped"], 2)
+        self.assertEqual(data["categories"][0]["shipped"], 2)
+        self.assertEqual(data["rows"][0]["sku"], "00ABC")
+        self.assertEqual(empty["summary"]["shipped"], 0)
+        self.assertEqual(trend["series"][0]["values"][-1], {"total": 2, "domestic": 2, "share": 100.0})
+
     def test_trends_use_sunday_weeks_and_keep_partial_week_out_of_comparison(self):
         con = duckdb.connect()
         con.execute("""
