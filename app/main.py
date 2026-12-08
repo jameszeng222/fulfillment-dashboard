@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, core, fulfillment_costs, ops_auth, ops_assistant, tracking_full, winit, winit_analysis, winit_sync, yunexpress
+from . import cloud_login, cloud_sharing, complaints, core, fulfillment_costs, ops_auth, ops_assistant, tracking_full, winit, winit_analysis, winit_sync, yunexpress
 from .ops_gateway import GatewayError
 from .api import router
 from .pages_api import router as pages_router
@@ -52,6 +52,7 @@ app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_m
 app.include_router(tracking_sync_router)
 app.include_router(winit.router)
 app.include_router(fulfillment_costs.router)
+app.include_router(complaints.router)
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
 app.include_router(cloud_login.router)

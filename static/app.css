@@ -658,6 +658,27 @@ button.rank-row:hover { background: var(--surface-muted); }
 #winitFilters :is(input, select, button) { min-height: var(--density-control, 44px); }
 .winit-table { min-inline-size: 720px; }
 .winit-plots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr)); gap:24px; }
+#complaintKpis { grid-template-columns: repeat(auto-fit,minmax(min(172px,100%),1fr)); }
+.complaint-definition { margin-top: -8px; }
+.complaint-frequent {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  padding: 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+}
+.complaint-frequent button { min-height: 28px; text-align: left; font: inherit; }
+.complaint-frequent .tip { margin-inline-start: 6px; }
+.complaint-plots {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(320px,100%),1fr)); gap: 16px;
+}
+.complaint-plots .chart { height: 248px; min-width: 0; }
+.complaint-month-data { margin-top: 10px; }
+.complaint-month-data summary { cursor: pointer; padding-block: 6px; color: var(--brand); }
+.complaint-scroll { max-height: 440px; overflow: auto; }
+.complaint-table :is(th,td):not(:first-child) { text-align: right; white-space: nowrap; }
+.complaint-table [aria-sort="ascending"] button::after { content: " ↑"; }
+.complaint-table [aria-sort="descending"] button::after { content: " ↓"; }
+.complaint-problems td:first-child { min-width: 200px; }
+.complaint-tag-plot { height: 180px; margin-inline: 16px; }
+#complaintTag { max-width: min(100%, 280px); }
 .winit-plots > div { min-width:0; }
 .winit-plots h3 { margin:0 0 8px; font-size:16px; }
 #winitFeeKpis { grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); }
