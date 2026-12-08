@@ -688,6 +688,7 @@ function setupChannelSearch(root, label, onChange) {
   function updateCaption() {
     const selected = options.find(option => option.value === value);
     caption.textContent = selected?.label || '选择渠道';
+    root.classList.toggle('has-selection', Boolean(selected && value));
     trigger.title = caption.textContent;
     trigger.setAttribute('aria-label', `${label}：${caption.textContent}`);
     trigger.disabled = !options.length;
@@ -1012,11 +1013,12 @@ function makeFilters(host, defs, onChange) {
       }
       const control = el('span','filter-select tone-' + filterVisual(d.key)[1]);
       control.dataset.filterKey = d.key;
+      if (d.type === 'date-preset') control.classList.add('date-preset-filter');
       control.append(filterGlyph(d.key),s);
       host.appendChild(control); refs[d.key] = s;
     }
   });
-  const btn = el('button', 'btn ghost sm filter-reset', icon('sync') + '重置');
+  const btn = el('button', 'btn sm filter-reset', icon('sync') + '重置');
   btn.type = 'button';
   btn.onclick = () => {
     cancelSearches.forEach(cancel => cancel());
@@ -1160,9 +1162,8 @@ function setWinitMode(mode) {
 }
 
 function setupWinitControls(route) {
-  const dates = initial => [quickDateFilter('days', initial), {type:'time-range', dateOnly:true}];
   winitInventoryFilters = makeFilters($('#winitFilters'), [
-    ...dates('90'),
+    quickDateFilter('days'), {type:'time-range', dateOnly:true},
     {type:'multi', key:'warehouse', label:'仓库', options:[], total:0},
     {key:'bucket', label:'库龄', defaultLabel:'全部库龄', options:winitAgeLabels.map((t,i) => ({v:String(i),t}))},
     {key:'currency', label:'原币币种', defaultLabel:'自动币种'},
@@ -1227,7 +1228,7 @@ async function loadFeeFilters() {
   };
   winitFeeFilters = makeFilters(host, [
     {type:'text', key:'q', label:'履约单 / 运单 / 订单 / 平台单', w:264},
-    ...commonDateFilters(quickDateFilter('range_days', '30')),
+    ...commonDateFilters(),
     {key:'dimension', label:'比较渠道', defaultValue:'lastmile',
       options:Object.entries(feeChannelDimensions).map(([v,t]) => ({v,t}))},
     {key:'currency', label:'原币币种', defaultLabel:'全部币种'},
@@ -1240,7 +1241,7 @@ async function loadFeeFilters() {
 
 function readWinitFilters(refs) {
   const result = readF(refs);
-  if (result.days === 'custom') delete result.days;
+  if (result.days === 'custom') result.days = '0';
   return result;
 }
 
@@ -1738,10 +1739,11 @@ function updateDateOptions(filters, basis) {
   }
 }
 
-function quickDateFilter(key = 'range_days', defaultValue = '') {
-  return {type:'date-preset', key, label:'统计周期', defaultValue,
+function quickDateFilter(key = 'range_days') {
+  const allDates = key === 'days' ? '0' : '';
+  return {type:'date-preset', key, label:'统计周期', defaultValue:allDates,
     options:[...['7','14','30','60','90'].map(value => ({v:value,t:'近 ' + value + ' 天'})),
-      {v:key === 'days' ? '0' : '',t:'全部日期'},{v:'custom',t:'自定义日期'}]};
+      {v:allDates,t:'全部日期'},{v:'custom',t:'自定义日期'}]};
 }
 
 function commonDateFilters(datePreset = quickDateFilter()) {
@@ -3963,7 +3965,7 @@ async function loadSku() {
       if (!skuFilters) {
         const host = $('#skuFilters');
         skuFilters = makeFilters(host, [
-          ...commonDateFilters(quickDateFilter('days','30')),
+          ...commonDateFilters(quickDateFilter('days')),
           {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
           {type:'select', key:'product_line', label:'品线', defaultLabel:'品线：全部', options:[]},
         ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
@@ -4455,11 +4457,12 @@ function setupTrackExceptionControls() {
     if (target) run(() => openTrackRule(target.dataset.editTrackRule));
   };
   const preset = $('#trackExceptionDays');
+  const defaultPeriod = preset.value;
   const custom = preset.querySelector('option[value="custom"]');
   const syncCustom = () => {
     const {start, end} = exceptionDateRange.fields;
     custom.hidden = !start.value && !end.value;
-    preset.value = custom.hidden ? '30' : 'custom';
+    preset.value = custom.hidden ? defaultPeriod : 'custom';
     run(loadTrackExceptions);
   };
   exceptionDateRange = makeTimeRange(syncCustom, true);

@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=channel-fee-trends">
+<link rel="stylesheet" href="/static/app.css?v=filter-states">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -152,8 +152,8 @@
             <div class="ct"><div>
               <h2 id="countryTimingTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg></span>各国平均时效</h2>
             </div>
-              <div class="toolbar"><select id="countryTimingSort" aria-label="各国时效排序" hidden>
-                <option value="orders">按履约单量</option><option value="days">按平均时效（从慢到快）</option>
+              <div class="toolbar"><select id="countryTimingSort" class="report-filter-select" aria-label="各国时效排序" hidden>
+                <option value="orders" data-filter-default>按履约单量</option><option value="days">按平均时效（从慢到快）</option>
                 <option value="p90">按 P90（从慢到快）</option>
                 <option value="p95">按 P95（从慢到快）</option>
               </select></div>
@@ -257,13 +257,13 @@
               <p class="tip" id="trackExceptionStatus" role="status">正在核对轨迹…</p></div>
               <div class="toolbar track-exception-filters">
                 <span class="search-field inline-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="trackExceptionSearch" placeholder="履约单号或运单号" aria-label="搜索履约单号或运单号"></span>
-                <select id="trackExceptionRule" aria-label="特殊轨迹规则"><option value="">全部规则</option></select>
-                <select id="trackExceptionState" aria-label="异常类型"><option value="">全部命中</option>
+                <select id="trackExceptionRule" class="report-filter-select" aria-label="特殊轨迹规则"><option value="">全部规则</option></select>
+                <select id="trackExceptionState" class="report-filter-select" aria-label="异常类型"><option value="">全部命中</option>
                   <option value="late">节点超时</option><option value="missing">超时未见节点</option></select>
-                <select id="trackExceptionDays" aria-label="按出库日期回看"><option value="7">近 7 天出库</option>
-                  <option value="14">近 14 天出库</option><option value="30" selected>近 30 天出库</option>
+                <select id="trackExceptionDays" class="report-filter-select date-preset-filter" aria-label="按出库日期回看"><option value="7">近 7 天出库</option>
+                  <option value="14">近 14 天出库</option><option value="30">近 30 天出库</option>
                   <option value="60">近 60 天出库</option><option value="90">近 90 天出库</option>
-                  <option value="0">全部日期</option><option value="custom" hidden>自选出库日期</option></select>
+                  <option value="0" selected>全部日期</option><option value="custom" hidden>自选出库日期</option></select>
                 <div id="trackExceptionDates"></div>
                 <button type="button" class="btn ghost sm" id="refreshTrackExceptions">刷新</button>
                 <div id="trackExceptionExport" class="track-exception-export"></div>
@@ -410,7 +410,7 @@
         <div class="filters" id="otherRegionFilters" hidden></div>
         <div class="us-basis">
           <div><label for="usBasis">时效口径</label>
-            <select id="usBasis">
+            <select id="usBasis" class="report-filter-select">
               <optgroup label="全程及运输">
                 <option value="paid">支付到签收</option><option value="created">创建到签收</option>
                 <option value="shipped">出库到签收</option><option value="pickup_delivered">上网到签收</option>
@@ -422,7 +422,7 @@
             </select>
           </div>
           <div><label for="usDimension">比较渠道</label>
-            <select id="usDimension"><option value="lastmile">C 端渠道</option><option value="current">当前渠道</option><option value="group">自定义渠道</option></select>
+            <select id="usDimension" class="report-filter-select"><option value="lastmile">C 端渠道</option><option value="current">当前渠道</option><option value="group">自定义渠道</option></select>
           </div>
         </div>
         </section>
@@ -581,8 +581,8 @@
           <div class="sku-picker-content">
             <div class="toolbar">
               <span class="search-field inline-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="skuCompareQuery" maxlength="100" aria-label="搜索 SKU 或商品" placeholder="搜索 SKU 或商品" autofocus></span>
-              <select id="skuCompareCategory" aria-label="筛选对比 SKU 品类"></select>
-              <select id="skuCompareSort" aria-label="SKU 排序"><option value="domestic">按国内发货件数</option><option value="domesticRate">按国内发货占比</option></select>
+              <select id="skuCompareCategory" class="report-filter-select" aria-label="筛选对比 SKU 品类"></select>
+              <select id="skuCompareSort" class="report-filter-select" aria-label="SKU 排序"><option value="domestic" data-filter-default>按国内发货件数</option><option value="domesticRate">按国内发货占比</option></select>
             </div>
             <div class="tblwrap sku-picker-results">
               <table class="tbl sku-picker-table">
@@ -1021,6 +1021,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=sku-product-lines" defer></script>
+<script src="/static/app.js?v=filter-states" defer></script>
 </body>
 </html>
