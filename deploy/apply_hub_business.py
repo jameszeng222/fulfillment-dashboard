@@ -181,9 +181,18 @@ def apply_snapshot(staged: Path, *, expected_sha: str | None = None, target: Pat
     return {"mode": mode, "applied_datasets": datasets, "counts": counts, "meta": meta}
 
 
-def main():
+def bind_runtime_paths():
+    """Load the managed site environment, then resolve databases under it (never the repo root)."""
     from deploy.run_site import configure
+    from app import core, datapaths
     configure()
+    core.DUCK_DB = datapaths.fact_database()
+    core.OPS_DB = datapaths.operations_database()
+    return core
+
+
+def main():
+    bind_runtime_paths()
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("inspect")
