@@ -1,5 +1,7 @@
 const prefix = "preview/v1/";
 const activeKey = prefix + "active.json";
+const feeSummaryKey = "fees/v1/initial.json";
+const feeSummaryTtl = 12 * 60 * 60;
 const blockPrefix = prefix + "blocks/";
 const slots = 1024;
 const groupSize = 16;
@@ -37,6 +39,19 @@ async function active(bucket) {
 export async function snapshotStatus(bucket) {
   const record = bucket && await active(bucket);
   return {snapshotConfigured: Boolean(bucket), snapshotAt: record?.current?.at || null};
+}
+
+function validFeeSummary(summary) {
+  return summary && Number.isFinite(Date.parse(summary.feeSnapshotAt)) &&
+    Number.isSafeInteger(summary.orders) && Number.isSafeInteger(summary.total) &&
+    Array.isArray(summary.channels) && Array.isArray(summary.charges) && Array.isArray(summary.currencies) &&
+    !["rows", "_prefetch", "ledgerVersion"].some(key => Object.hasOwn(summary, key));
+}
+
+export async function readFeeSummary(bucket) {
+  const summary = bucket && await bucket.get(feeSummaryKey, {type: "json", cacheTtl: 30});
+  if (!validFeeSummary(summary) || Date.now() - Date.parse(summary.feeSnapshotAt) >= feeSummaryTtl * 1000) return null;
+  return json({...summary, status: "ready"}, 200, {"X-Fulfillment-Source": "fee-snapshot"});
 }
 
 function content(bucket, hash) {
@@ -242,6 +257,7 @@ export async function manageSnapshot(request, env, path) {
   if (!await canPublish(request, env.FULFILLMENT_EDGE_KEY)) return json({detail: "未授权"}, 403);
   const bucket = env.FULFILLMENT_SNAPSHOT;
   if (!bucket) return json({detail: "尚未绑定 Cloudflare Workers KV"}, 503);
+  const fees = path === "fees" && env.FULFILLMENT_EDGE_OPEN_TEST === "true" && env.FULFILLMENT_EDGE_PREVIEW === "true";
   const manifest = path === "manifest";
   const block = path.match(/^blocks\/([0-9a-f]{64})$/);
   if (manifest && request.method === "GET") {
@@ -263,9 +279,9 @@ export async function manageSnapshot(request, env, path) {
     }
     return json({cursor: listing.list_complete ? null : listing.cursor, removed: unused.length});
   }
-  if (request.method !== "PUT" || (!manifest && !block)) return json({detail: "未知的快照操作"}, 404);
+  if (request.method !== "PUT" || (!manifest && !block && !fees)) return json({detail: "未知的快照操作"}, 404);
   const length = Number(request.headers.get("content-length"));
-  if (!Number.isInteger(length) || length < 1 || length > (manifest ? 50_000 : 6_000_000)) {
+  if (!Number.isInteger(length) || length < 1 || length > (manifest ? 50_000 : fees ? 350_000 : 6_000_000)) {
     return json({detail: "快照块超出大小限制"}, 413);
   }
   const bytes = await request.arrayBuffer();
@@ -278,6 +294,13 @@ export async function manageSnapshot(request, env, path) {
   let next;
   try { next = JSON.parse(new TextDecoder().decode(bytes)); }
   catch { return json({detail: "快照清单格式无效"}, 422); }
+  if (fees) {
+    if (!validFeeSummary(next)) return json({detail: "费用汇总格式无效"}, 422);
+    const age = Date.now() - Date.parse(next.feeSnapshotAt);
+    if (age < -300_000 || age >= feeSummaryTtl * 1000) return json({detail: "费用汇总时间无效"}, 422);
+    await bucket.put(feeSummaryKey, JSON.stringify(next), {expirationTtl: feeSummaryTtl});
+    return json({ok: true, feeSnapshotAt: next.feeSnapshotAt}, 201);
+  }
   if (!validManifest(next) || !await content(bucket, next.stats)) {
     return json({detail: "快照清单不完整"}, 422);
   }

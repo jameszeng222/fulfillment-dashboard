@@ -356,6 +356,10 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
                 summary = _report_cache.peek((versioned, False, 1, size))
                 if summary is not None:
                     result = prefetched_page(summary, page, size)
+            elif (page, size) != (1, 40):
+                summary = _report_cache.peek((versioned, False, 1, 40))
+                if summary is not None and (page_result := prefetched_page(summary, page, size)) is not None:
+                    result = {**summary, **page_result}
             if result is None:
                 result = _report_cache.get((versioned, ledger_only, page, size), compute)
     if not ledger_only and "_prefetch" in result:
@@ -377,6 +381,16 @@ def prefetched_page(report, page, size):
         return None
     return {"status": "ready", "rows": rows[start-offset:end-offset],
             "total": total, "page": page, "currency": report["currency"]}
+
+
+def warm_default_report(revision):
+    """Use the same cache entry as the initial unfiltered page."""
+    basis = DEFAULT_DATE_BASIS
+    condition, args = _cond("", "", "", "", "", date_basis=basis, require_time=True)
+    price_filter = ("", "", "", "")
+    scope = (condition, tuple(args), basis, "lastmile", (), price_filter, "all", "", "")
+    return _report_cache.get(((revision, scope), False, 1, 40), lambda: fee_report(
+        condition, args, basis, "lastmile", [], "all", "", "", price_filter, False, 1, 40))
 
 
 def fee_report(condition, args, basis, dimension, groups, currency, charge, channel_key, price_filter,

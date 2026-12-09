@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, complaints, core, fee_snapshot, fulfillment_costs, ops_auth, ops_assistant, report_snapshots, tracking_full, winit, winit_analysis, winit_sync, yunexpress
+from . import cloud_login, cloud_sharing, complaints, core, fee_initial, fee_snapshot, fulfillment_costs, ops_auth, ops_assistant, report_snapshots, tracking_full, winit, winit_analysis, winit_sync, yunexpress
 from .ops_gateway import GatewayError
 from .api import router
 from .pages_api import router as pages_router
@@ -29,7 +29,7 @@ async def lifespan(_app):
     await asyncio.to_thread(winit.warm_age_daily)
     workers = [asyncio.create_task(dispatch()) for dispatch in
                (tracking_full.dispatch, winit_sync.dispatch, yunexpress.dispatch, fee_snapshot.maintain,
-                report_snapshots.maintain)]
+                fee_initial.maintain, report_snapshots.maintain)]
     try:
         yield
     finally:

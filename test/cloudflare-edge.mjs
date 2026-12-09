@@ -72,6 +72,39 @@ test("Pages reaches the local port only via its private Worker binding", async (
   assert.equal((await response.json()).username, "test-operator");
 });
 
+test("the initial fee summary is available without the origin only in open-test mode", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("origin unavailable"); });
+  const values = new Map();
+  const store = {
+    async get(key, options) {
+      return values.has(key) ? (options?.type === "json" ? JSON.parse(values.get(key)) : values.get(key)) : null;
+    },
+    async put(key, value) { values.set(key, value); },
+  };
+  const pages = {...settings, FULFILLMENT_EDGE_OPEN_TEST: "true", FULFILLMENT_EDGE_PREVIEW: "true", FULFILLMENT_SNAPSHOT: store};
+  const read = (env = pages, search = "") => worker.fetch(new Request(site + "/api/fulfillment-costs/initial" + search), env);
+  const auth = "Bearer " + createHash("sha256").update("fulfillment-snapshot-v1:" + shared).digest("hex");
+  const summary = {feeSnapshotAt: new Date().toISOString(), orders: 20, total: 15, channels: [], charges: [], currencies: ["USD"]};
+  function publish(record, authorized = true) {
+    const body = JSON.stringify(record);
+    const headers = {"content-length": String(Buffer.byteLength(body))};
+    if (authorized) headers.authorization = auth;
+    return worker.fetch(new Request(site + "/__edge/snapshot/fees", {method: "PUT", body, headers}), pages);
+  }
+  assert.equal((await read()).status, 404);
+  assert.equal((await publish(summary, false)).status, 403);
+  assert.equal((await publish({...summary, rows: []})).status, 422);
+  assert.equal((await publish(summary)).status, 201);
+  const response = await read();
+  assert.equal(response.headers.get("X-Fulfillment-Source"), "fee-snapshot");
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await response.json(), {...summary, status: "ready"});
+  assert.equal((await read(pages, "?channel_key=GOFO")).status, 404);
+  assert.equal((await read({...pages, FULFILLMENT_EDGE_OPEN_TEST: "false"})).status, 404);
+  for (const key of values.keys()) values.set(key, JSON.stringify({...summary, feeSnapshotAt: new Date(0).toISOString()}));
+  assert.equal((await read()).status, 404);
+});
+
 test("a visitor can open Pages and look up a complete reference without the tunnel", async () => {
   const now = "2026-11-20T08:00:00+00:00";
   const id = "P10001";

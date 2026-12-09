@@ -1,4 +1,4 @@
-import {manageSnapshot, readSnapshot, snapshotStatus} from "./snapshot.js";
+import {manageSnapshot, readFeeSummary, readSnapshot, snapshotStatus} from "./snapshot.js";
 
 const HEALTH = "/__edge/health";
 const SNAPSHOT = "/__edge/snapshot/";
@@ -79,6 +79,13 @@ export default {
         .catch(() => ({snapshotConfigured: true, snapshotAt: null})) : {};
       return Response.json({ status: "edge_ready", originConfigured: configured, ...snapshot },
         { headers: privateHeaders() });
+    }
+    if (url.pathname === "/api/fulfillment-costs/initial") {
+      if (request.method === "GET" && !url.search && configured && publicPreview && openTest) {
+        const summary = await readFeeSummary(env.FULFILLMENT_SNAPSHOT).catch(() => null);
+        if (summary) return summary;
+      }
+      return unavailable("fee_summary_unavailable", "暂无可用的费用汇总快照。", 404);
     }
     if (!METHODS.has(request.method)) return unavailable("method", "请求方法不受支持。", 405);
     if (!knownPath(url.pathname)) return unavailable("not_found", "没有找到这个页面。", 404);

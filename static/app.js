@@ -1773,6 +1773,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
   winitFeeRead?.abort();
   const read = winitFeeRead = new AbortController();
   const status = $('#winitFeeStatus');
+  let liveFailure;
   if (!winitFeeReport) status.textContent = '正在读取履约费用…';
   $('#winitFeeReport').setAttribute('aria-busy', 'true');
   if (!winitFeeReport) loadChartLibrary().catch(() => {});
@@ -1799,24 +1800,31 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     }
     const path = feeReportPath(filters, winitFeePage, winitFeePageSize);
     const cached = !ledgerOnly && !filters.q ? reportRecord(scope) : null;
+    const preload = initialFeeRead;
+    initialFeeRead = null;
+    const matchingPreload = preload?.path === path;
+    if (matchingPreload) read.signal.addEventListener('abort', () => preload.controller.abort(), {once:true});
+    else preload?.controller.abort();
+    let acceptInitialSummary = true;
     if (ledgerOnly) {
       status.textContent = '正在读取费用明细…';
     } else if (winitFeeScope !== scope && cached && Date.now() - cached.at < feeSummaryTtl) {
-      renderWinitFeeSummary({...cached.data, cachedAt:cached.at}, scope);
-      $('#winitFeePager').hidden = true;
-      $('#winitFeeLedger').innerHTML = blankRow(7, '正在读取实时费用明细…');
-      status.textContent = `${winitFeeRangeText(cached.data)} · 汇总缓存 ${syncTime(new Date(cached.at).toISOString())} · 正在更新`;
+      renderWinitFeeCachedSummary(cached.data, scope, cached.at, '汇总缓存');
     } else if (winitFeeReport) {
       status.textContent = '正在更新费用 · 下方为上次结果';
     }
-    const preload = initialFeeRead;
-    initialFeeRead = null;
-    if (preload?.path !== path) preload?.controller.abort();
-    else read.signal.addEventListener('abort', () => preload.controller.abort(), {once:true});
-    const prefetched = preload?.path === path ? await preload.response : null;
-    if (read.signal.aborted || VIEW !== 'fees') return;
+    if (!winitFeeReport && ME.openTest && scope === defaultFeePath()) {
+      const summary = matchingPreload ? preload.summary : requestInitialFeeSummary(read.signal);
+      void summary.then(data => {
+        if (data?.status === 'ready' && !winitFeeReport && acceptInitialSummary && !read.signal.aborted && VIEW === 'fees') {
+          renderWinitFeeCachedSummary(data, scope, Date.parse(data.feeSnapshotAt), '汇总快照');
+          if (liveFailure) renderWinitFeeFailure(liveFailure, ledgerOnly);
+        }
+      }).catch(() => {});
+    }
     const signal = AbortSignal.any([read.signal, AbortSignal.timeout(22_000)]);
-    const data = await (prefetched ? readApiResponse(prefetched) : api(path, {signal, cache:'no-store'}));
+    const data = await (matchingPreload ? preload.response.then(readApiResponse) : api(path, {signal, cache:'no-store'}));
+    acceptInitialSummary = false;
     if (read.signal.aborted || VIEW !== 'fees') return;
     if (data.status !== 'ready') {
       status.textContent = winitStatusText[data.status] || '暂无费用';
@@ -1843,18 +1851,36 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     }
   } catch (error) {
     if (!read.signal.aborted && VIEW === 'fees') {
-      const message = error.name === 'TimeoutError' ? '读取费用超时。' : '费用暂时无法读取。';
-      const previous = winitFeeReport?.cachedAt
-        ? ` 下方为 ${syncTime(new Date(winitFeeReport.cachedAt).toISOString())} 的汇总缓存。`
-        : winitFeeReport ? ' 下方为上次成功读取的结果。' : '';
-      feeRetry(status, message + previous, () => loadWinitFeesReport(ledgerOnly));
-      if (winitFeeReport && !winitFeeReport.ledgerVersion) {
-        $('#winitFeeLedger').innerHTML = blankRow(7, '实时费用明细暂时无法读取');
-      }
+      liveFailure = error;
+      renderWinitFeeFailure(error, ledgerOnly);
     }
   } finally {
     if (winitFeeRead === read) $('#winitFeeReport').setAttribute('aria-busy', 'false');
   }
+}
+
+function renderWinitFeeFailure(error, ledgerOnly) {
+  const message = error.name === 'TimeoutError' ? '读取实时费用超时。' : '实时费用暂时无法读取。';
+  const previous = winitFeeReport?.cachedAt
+    ? ` 下方为 ${syncTime(new Date(winitFeeReport.cachedAt).toISOString())} 的${winitFeeReport.cacheSource}。`
+    : winitFeeReport ? ' 下方为上次成功读取的结果。' : '';
+  feeRetry($('#winitFeeStatus'), message + previous, () => loadWinitFeesReport(ledgerOnly));
+  if (winitFeeReport && !winitFeeReport.ledgerVersion) {
+    $('#winitFeeLedger').innerHTML = blankRow(7, '实时费用明细暂时无法读取');
+  }
+}
+
+function requestInitialFeeSummary(signal) {
+  return fetch('/api/fulfillment-costs/initial', {
+    credentials:'same-origin', cache:'no-store', signal:AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+  }).then(response => response.ok ? response.json() : null).catch(() => null);
+}
+
+function renderWinitFeeCachedSummary(data, scope, at, source) {
+  renderWinitFeeSummary({...data, cachedAt:at, cacheSource:source}, scope);
+  $('#winitFeePager').hidden = true;
+  $('#winitFeeLedger').innerHTML = blankRow(7, '正在读取实时费用明细…');
+  $('#winitFeeStatus').textContent = `${winitFeeRangeText(data)} · ${source} ${syncTime(new Date(at).toISOString())} · 正在更新`;
 }
 
 function feeRetry(host, message, retry) {
@@ -1883,6 +1909,10 @@ function renderWinitFeeSummary(data, scope) {
 
 function feeReportPath(filters, page, size) {
   return reportPath('/api/fulfillment-costs?' + qs(filters, page, size));
+}
+
+function defaultFeePath(page, size) {
+  return feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, page, size);
 }
 
 function winitFeeRangeText(data) {
@@ -6465,10 +6495,12 @@ run(async function boot() {
     setChannelDimension(channelTabOverride);
   }
   if (v === 'fees' && !defaultFilterPreset('fulfillment-fees')) {
-    const path = feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, winitFeePage, winitFeePageSize);
+    const path = defaultFeePath(winitFeePage, winitFeePageSize);
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(22_000)]);
-    initialFeeRead = {path, controller, response:fetch(path, {credentials:'same-origin', cache:'no-store', signal}).catch(() => null)};
+    const response = fetch(path, {credentials:'same-origin', cache:'no-store', signal});
+    response.catch(() => {});
+    initialFeeRead = {path, controller, response, summary:requestInitialFeeSummary(controller.signal)};
   }
   ME = await api('/api/me');
   if (ME.preview) {
