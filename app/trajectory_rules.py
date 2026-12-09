@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 import json
 import re
@@ -14,8 +14,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from . import channel_groups, core, rules
+from .filter_time import time_bounds
 from .tracking_archive import EVENT_TABLE, TABLE
 from .tracking_clock import carrier_wall_time
+from .tracking_freshness import OLDEST_DISPATCH, TABLE as VERIFICATION_TABLE
 
 router = APIRouter(prefix="/api")
 UTC = timezone.utc
@@ -124,34 +126,51 @@ class Event:
     location: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class Deadline:
+    anchor: datetime
+    start: datetime
+    start_text: str
+    site: str
+    expires: datetime
+
+
+UNKNOWN_CLOCK = object()
+
+
 # Recognized destination scan locations use their IANA zone across daylight saving changes.
 HUBS = (
     ("America/New_York", ("jamaica", "jfk", "duluth", "upper marlboro", "atlanta", "new york", "miami", "newark")),
     ("America/Chicago", ("hillside", "missouri city", "chicago", "dallas", "houston", "memphis")),
     ("America/Los_Angeles", ("los angeles", "lax", "ontario ca", "san francisco", "seattle")),
 )
+HUB_PATTERNS = tuple((ZoneInfo(name), re.compile(r"(?<!\w)(?:" + "|".join(cities) + r")(?!\w)"))
+                     for name, cities in HUBS)
+WALL_OFFSET = re.compile(r"\s+([+-]\d{2}:?\d{2})$")
 
 
 def _wall_time(value):
     if not value or len(value) < 16:
         return None
     try:
-        cleaned = re.sub(r"\s+([+-]\d{2}:?\d{2})$", r"\1", value.strip().replace("Z", "+00:00"))
+        cleaned = WALL_OFFSET.sub(r"\1", value.strip().replace("Z", "+00:00"))
         return datetime.fromisoformat(cleaned)
     except ValueError:
         return None
 
 
+@lru_cache(maxsize=512)
+def _location_zones(location):
+    return tuple(zone for zone, pattern in HUB_PATTERNS if pattern.search(location))
+
+
 def _local_anchor(event):
     wall = _wall_time(event.wall)
-    location = (event.location or "").casefold()
-    for name, cities in HUBS:
-        if any(re.search(rf"(?<!\w){city}(?!\w)", location) for city in cities):
-            zone = ZoneInfo(name)
-            candidate = event.at.astimezone(zone)
-            if wall is None or candidate.date() == wall.date():
-                if wall is None or wall.utcoffset() is None or candidate.utcoffset() == wall.utcoffset():
-                    return candidate
+    for zone in _location_zones((event.location or "").casefold()):
+        candidate = event.at.astimezone(zone)
+        if wall is None or candidate.date() == wall.date():
+            if wall is None or wall.utcoffset() is None or candidate.utcoffset() == wall.utcoffset():
+                return candidate
     if wall is None or wall.utcoffset() is None:
         return None
     return wall
@@ -166,48 +185,90 @@ def _completion_instant(event, rule):
     return event.at
 
 
-def outcome(rule, shipped, warehouse, events, checked, now):
-    """Return late evidence, a missing-scan exception, or an unaudited deadline."""
+def evaluate(rule, shipped, warehouse, events, checked, now):
+    """Evaluate the same local-day deadline for monitoring, follow-ups and attainment."""
+    return _evaluate(rule, _rule_fields(rule), shipped, warehouse, events, checked, now)
+
+
+def _rule_fields(rule):
+    sites = [(site.name, {code.strip().upper() for code in site.warehouses}, time.fromisoformat(site.cutoff))
+             for site in rule.sites]
+    return sites, [word.strip().casefold() for word in rule.start], [word.casefold() for word in rule.end]
+
+
+def prepare_deadline(rule, fields, shipped, warehouse, events):
+    if rule.anchor == "event" and not events:
+        return None
+    sites, starts, _ = fields
     shipment = shipped.replace(tzinfo=BEIJING)
     start = shipment.astimezone(UTC)
     anchor, site_name, start_text = shipment, "", "签出"
     if rule.anchor == "shipped":
-        site = next((site for site in rule.sites if not site.warehouses or warehouse.upper() in
-                     {code.strip().upper() for code in site.warehouses}), None)
+        warehouse = warehouse.upper()
+        site = next((site for site in sites if not site[1] or warehouse in site[1]), None)
         if site is None:
             return None
-        site_name = site.name
-        schedule = rule.before if shipment.time() < time.fromisoformat(site.cutoff) else rule.after
+        site_name, _, cutoff = site
+        schedule = rule.before if shipment.time() < cutoff else rule.after
     else:
-        terms = [word.strip().casefold() for word in rule.start]
-        found = next((event for event in events if event.at >= start and any(word in event.text for word in terms)), None)
+        found = next((event for event in events if event.at >= start and any(word in event.text for word in starts)), None)
         if found is None:
             return None
         anchor = _local_anchor(found)
         if anchor is None:
-            return {"state": "unknown_clock"}
+            return UNKNOWN_CLOCK
         start, start_text = found.at, found.text
         schedule = rule.before
     offset = schedule[anchor.weekday()]
     if offset is None:
         return None
     end_day = anchor.date() + timedelta(days=offset)
-    deadline = datetime.combine(end_day + timedelta(days=1), time.min, tzinfo=anchor.tzinfo)
-    if now < deadline:
-        return None
-    targets = [word.casefold() for word in rule.end]
-    eligible = [(_completion_instant(event, rule), event) for event in events
-                if any(word in event.text for word in targets)]
-    actual = min(((instant, event) for instant, event in eligible if start <= instant <= now),
-                 default=None, key=lambda pair: pair[0])
-    if actual and actual[0] < deadline:
-        return None
-    if not actual and (checked is None or checked < deadline):
-        return {"state": "unverified"}
-    return {"state": "late" if actual else "missing", "site": site_name, "anchor_at": anchor.isoformat(),
-            "anchor_text": start_text, "due": end_day.isoformat(), "deadline": deadline.isoformat(),
+    expires = datetime.combine(end_day + timedelta(days=1), time.min, tzinfo=anchor.tzinfo)
+    return Deadline(anchor, start, start_text, site_name, expires)
+
+
+def first_completion(rule, targets, start, events):
+    matches = ((_completion_instant(event, rule), event) for event in events
+               if any(word in event.text for word in targets))
+    return min((pair for pair in matches if pair[0] >= start), default=None, key=lambda pair: pair[0])
+
+
+def describe_deadline(prepared, actual, checked):
+    anchor = prepared.anchor
+    end_day = prepared.expires.date() - timedelta(days=1)
+    deadline = datetime.combine(end_day, time(23, 59, 59), tzinfo=anchor.tzinfo)
+    return {"site": prepared.site, "anchor_at": anchor.isoformat(),
+            "anchor_text": prepared.start_text, "due": end_day.isoformat(), "deadline": deadline.isoformat(),
             "event_at": actual[0].astimezone(anchor.tzinfo).isoformat() if actual else None,
             "event_text": actual[1].text if actual else None, "checked_at": checked.isoformat() if checked else None}
+
+
+def _evaluate(rule, fields, shipped, warehouse, events, checked, now, detail_states=None):
+    prepared = prepare_deadline(rule, fields, shipped, warehouse, events)
+    if prepared is None:
+        return None
+    if prepared is UNKNOWN_CLOCK:
+        return {"state": "unknown_clock"}
+    expires = prepared.expires
+    if now < expires and detail_states is not None and "pending" not in detail_states:
+        return {"state": "pending"}
+    actual = first_completion(rule, fields[2], prepared.start, events)
+    if actual and actual[0] > now:
+        actual = None
+    if now < expires:
+        state = "pending"
+    elif actual:
+        state = "on_time" if actual[0] < expires else "late"
+    else:
+        state = "unverified" if checked is None or checked < expires else "missing"
+    if detail_states is not None and state not in detail_states:
+        return {"state": state}
+    return {"state": state, **describe_deadline(prepared, actual, checked)}
+
+
+def outcome(rule, shipped, warehouse, events, checked, now):
+    result = evaluate(rule, shipped, warehouse, events, checked, now)
+    return result if result and result["state"] not in ("on_time", "pending") else None
 
 
 def _scope(rule, groups):
@@ -263,68 +324,119 @@ def _events_and_checks(con, rule):
                            WHERE t.查询时间 IS NOT NULL {match}""")
         if rule.carrier:
             args.append(rule.carrier)
+    if core.columns(con, VERIFICATION_TABLE):
+        match = " AND t.carrier=?" if rule.carrier else ""
+        timestamps.append(f"""SELECT t.number, t.verified_at AS checked
+            FROM {VERIFICATION_TABLE} t SEMI JOIN track_rule_orders o ON o.number=t.number
+            WHERE t.verified_at IS NOT NULL {match}""")
+        if rule.carrier:
+            args.append(rule.carrier)
     if timestamps:
         checks = {number: checked.replace(tzinfo=BEIJING).astimezone(UTC) for number, checked in con.execute(
             f"SELECT number,max(checked) FROM ({' UNION ALL '.join(timestamps)}) GROUP BY number", args).fetchall()}
     return events, checks
 
 
-@lru_cache(maxsize=6)
-def _compute(_snapshot, payload, group_payload, start_day, asof):
+def rule_orders(con, config, groups, condition, filters, asof=None):
+    facts = core.active_facts(core.order_facts(con))
+    time_filter = "AND o.签出时间<=?" if asof is not None else ""
+    time_args = [asof.astimezone(BEIJING).replace(tzinfo=None)] if asof is not None else []
+    for rule in config.rules:
+        if not rule.enabled:
+            continue
+        scope, args = _scope(rule, groups)
+        warehouses = sorted({code.upper().strip() for site in rule.sites for code in site.warehouses})
+        location_filter = ""
+        location_args = []
+        if rule.anchor == "shipped" and warehouses:
+            location_filter = "AND upper(trim(o.仓库)) IN (SELECT unnest(CAST(?::JSON AS VARCHAR[])))"
+            location_args = [json.dumps(warehouses, ensure_ascii=False)]
+        con.execute(f"""
+            CREATE OR REPLACE TEMP TABLE track_rule_orders AS
+            SELECT o.履约单号 AS order_no, o.单号归一 AS number, o.快递单号 AS waybill, coalesce(o.仓库,'') AS warehouse,
+                   o.当前渠道 AS channel, o.C端承运商 AS lastmile, o.签出时间 AS shipped_at
+            FROM {facts} o
+            WHERE o.签出时间 IS NOT NULL AND nullif(o.单号归一,'') IS NOT NULL
+              AND ({scope or 'TRUE'}) {time_filter} {location_filter} {condition}
+        """, [*args, *time_args, *location_args, *filters])
+        events, checks = _events_and_checks(con, rule)
+        cursor = con.execute("SELECT * FROM track_rule_orders")
+        columns = [item[0] for item in cursor.description]
+        yield rule, cursor.fetchall(), columns, events, checks
+
+
+def evaluated_orders(con, config, groups, condition, filters, asof, detail_states=None):
+    for rule, orders, columns, events, checks in rule_orders(con, config, groups, condition, filters, asof):
+        fields = _rule_fields(rule)
+        for order in orders:
+            _, number, _, warehouse, _, _, shipped = order
+            hit = _evaluate(rule, fields, shipped, warehouse, events.get(number, ()), checks.get(number),
+                            asof, detail_states)
+            if hit is not None:
+                yield rule, order, hit, columns
+
+
+def followup_numbers(con):
+    with core.ops() as db:
+        config = configuration(db)
+        groups = channel_groups.load(db)["groups"]
+    pending_rules = config.model_copy(update={"rules": [rule for rule in config.rules if rule.anchor == "event"]})
+    return sorted({order[1] for _, order, hit, _ in evaluated_orders(
+        con, pending_rules, groups, f"AND o.签出时间>={OLDEST_DISPATCH}", (), datetime.now(UTC))
+        if hit["state"] in ("pending", "unverified", "missing") and hit["event_at"] is None})
+
+
+@lru_cache(maxsize=10)
+def compute(_snapshot, payload, group_payload, condition, filters, asof, include_rows=False):
     config = Configuration.model_validate_json(payload)
-    groups = json.loads(group_payload)
-    counts, rows = [], []
+    counts = rule_counts(config)
+    rows = []
     with core.duck() as con:
-        facts = core.active_facts(core.order_facts(con))
-        for rule in config.rules:
-            if not rule.enabled:
-                continue
-            scope, args = _scope(rule, groups)
-            warehouses = sorted({code.upper().strip() for site in rule.sites for code in site.warehouses})
-            location_filter = ""
-            if rule.anchor == "shipped" and warehouses:
-                location_filter = "AND upper(trim(o.仓库)) IN (SELECT unnest(CAST(?::JSON AS VARCHAR[])))"
-                args.append(json.dumps(warehouses, ensure_ascii=False))
-            con.execute(f"""
-                CREATE OR REPLACE TEMP TABLE track_rule_orders AS
-                SELECT o.履约单号 AS order_no, o.单号归一 AS number, o.快递单号 AS waybill, coalesce(o.仓库,'') AS warehouse,
-                       o.当前渠道 AS channel, o.C端承运商 AS lastmile, o.签出时间 AS shipped_at
-                FROM {facts} o
-                WHERE o.签出时间>=? AND o.签出时间<=?
-                  AND nullif(o.单号归一,'') IS NOT NULL AND ({scope or 'TRUE'}) {location_filter}
-            """, [start_day, asof.astimezone(BEIJING).replace(tzinfo=None), *args])
-            events, checks = _events_and_checks(con, rule)
-            tally = {"rule": rule.key, "name": rule.name, "late": 0, "missing": 0, "unverified": 0, "unknown_clock": 0}
-            columns = ("order_no", "number", "waybill", "warehouse", "channel", "lastmile", "shipped_at")
-            for order in con.execute("SELECT " + ",".join(columns) + " FROM track_rule_orders").fetchall():
+        detail_states = ("late", "missing") if include_rows else ()
+        for rule, order, hit, columns in evaluated_orders(con, config, json.loads(group_payload), condition, filters,
+                                                          asof, detail_states):
+            counts[rule.key][hit["state"]] += 1
+            if include_rows and hit["state"] in ("late", "missing"):
                 item = dict(zip(columns, order))
-                hit = outcome(rule, item["shipped_at"], item["warehouse"], events.get(item["number"], ()),
-                              checks.get(item["number"]), asof)
-                if hit is None:
-                    continue
-                tally[hit["state"]] += 1
-                if hit["state"] in ("late", "missing"):
-                    item["shipped_at"] = item["shipped_at"].isoformat(sep=" ", timespec="minutes")
-                    rows.append({"rule": rule.key, "name": rule.name, **item, **hit})
-            counts.append(tally)
+                item["shipped_at"] = item["shipped_at"].isoformat(sep=" ", timespec="minutes")
+                rows.append({"rule": rule.key, "name": rule.name, **item, **hit})
     rows.sort(key=lambda item: (item["shipped_at"], item["order_no"], item["rule"]), reverse=True)
-    return counts, rows
+    return list(counts.values()), rows
+
+
+def rule_counts(config):
+    return {rule.key: {"rule": rule.key, "name": rule.name, "late": 0, "missing": 0, "unverified": 0,
+                       "unknown_clock": 0, "on_time": 0, "pending": 0}
+            for rule in config.rules if rule.enabled}
 
 
 @router.get("/channel-track-exceptions")
-def exceptions(request: Request, days: int = Query(30, ge=1, le=90), rule: str = "", q: str = "",
+def exceptions(request: Request, days: int = Query(30, ge=0, le=90), rule: str = "", q: str = "",
+               start: date | None = None, end: date | None = None,
                state: Literal["", "late", "missing"] = "",
                page: int = Query(1, ge=1), size: int = Query(40, ge=1, le=100)):
+    from . import trajectory_snapshot
+
     core.require_user(request)
     with core.ops() as db:
         settings = configuration(db)
         groups = channel_groups.load(db)["groups"]
     asof = datetime.now(UTC).replace(second=0, microsecond=0)
-    start_day = asof.astimezone(BEIJING).date() - timedelta(days=days - 1)
-    counts, rows = _compute(core.snapshot_key(), settings.model_dump_json(), json.dumps(groups), start_day, asof)
+    start_day = start
+    if start is None and end is None and days:
+        start_day = asof.astimezone(BEIJING).date() - timedelta(days=days - 1)
+    lower, upper = time_bounds(str(start_day) if start_day else "", str(end) if end else "")
+    revision = core.snapshot_key()
+    prepared = trajectory_snapshot.read(revision, settings, groups, lower, upper, asof)
+    if prepared is None:
+        filters = [(f"AND o.签出时间{op}?", bound) for op, bound in ((">=", lower), ("<", upper)) if bound is not None]
+        prepared = compute(revision, settings.model_dump_json(), json.dumps(groups),
+                           " ".join(term for term, _ in filters), tuple(bound for _, bound in filters), asof, True)
+    counts, rows = prepared
     key = q.strip().casefold()
     matches = [item for item in rows if (not rule or item["rule"] == rule) and (not state or item["state"] == state) and
                (not key or key in item["order_no"].casefold() or key in (item["waybill"] or "").casefold())]
     offset = (page - 1) * size
     return {"rows": matches[offset:offset+size], "counts": counts, "total": len(matches),
-            "page": page, "size": size, "from": start_day.isoformat(), "asof": asof.isoformat()}
+            "page": page, "size": size, "from": start_day.isoformat() if start_day else None,
+            "through": end.isoformat() if end else None, "asof": asof.isoformat()}

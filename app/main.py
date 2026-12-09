@@ -12,8 +12,25 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, core, hub_business, ops_auth, ops_assistant, permissions, tracking_full
+from . import cloud_login, cloud_sharing, complaints, core, hub_business, permissions, fee_initial, fee_snapshot, fulfillment_costs, ops_auth, ops_assistant, report_snapshots, tracking_full, winit, winit_analysis, winit_sync, yunexpress
 from .ops_gateway import GatewayError
+
+
+def report_gate(key):
+    def gate(request: Request):
+        if core.managed_hub_site():
+            hub_business.require_role(request, key)
+    return gate
+
+
+def tracked(dispatch):
+    """Hub runs local report maintenance only; source-side pullers stay off unless configured."""
+    import os
+    if dispatch is tracking_full.dispatch:
+        return True
+    if dispatch.__module__.endswith("winit_sync") or dispatch.__module__.endswith("yunexpress"):
+        return False
+    return True
 from .api import router
 from .pages_api import router as pages_router
 from .tracking_sync import router as tracking_sync_router
@@ -25,17 +42,22 @@ STATIC = ROOT / "static"
 
 @asynccontextmanager
 async def lifespan(_app):
-    _startup()
-    worker = asyncio.create_task(tracking_full.dispatch())
+    await asyncio.to_thread(winit.init_store)
+    await asyncio.to_thread(winit.warm_age_daily)
+    workers = [asyncio.create_task(dispatch()) for dispatch in
+               (tracking_full.dispatch, fee_snapshot.maintain, fee_initial.maintain, report_snapshots.maintain)
+               if tracked(dispatch)]
     try:
         yield
     finally:
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
+        for worker in workers:
+            worker.cancel()
+        for worker in workers:
+            with suppress(asyncio.CancelledError):
+                await worker
 
 
-app = FastAPI(title="履约监控系统", version="0.2.0", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="HT履约及海外仓管理平台", version="0.2.0", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
 
 
 def protect_site_mutations(request: Request):
@@ -47,7 +69,10 @@ app.include_router(router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(pages_router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(tracking_sync_router)
-app.include_router(hub_business.router)
+app.include_router(winit.router, dependencies=[Depends(report_gate('inventory'))])
+app.include_router(fulfillment_costs.router, dependencies=[Depends(report_gate('fees'))])
+app.include_router(complaints.router, dependencies=[Depends(report_gate('complaints'))])
+
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
 app.include_router(permissions.router)

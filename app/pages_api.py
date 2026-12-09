@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from typing import Literal
 from unicodedata import normalize
@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 import pandas as pd
 
 from . import alert_history, analytics_snapshot, channel_groups, core, exports, hub_business, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
-from . import sku_analysis
+from . import product_lines, sku_analysis, trajectory_rules
 from .carrier_delivery import (
     DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK,
     elapsed_minutes, reporting_facts, transport_minutes, warehouse_region,
@@ -388,7 +388,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
 def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = "", wh: str = "",
                month: str = "", week: str = "", start: str = "", end: str = "", date_basis: DateBasis = DEFAULT_DATE_BASIS,
                cr: str = "", cn: str = "", lastmile: str = "", channel: str = "", channel_group: str = "",
-               category: str = "", product_line: str = Query("",max_length=120), mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
+               category: str = "", product_line: str = "", mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
                sort: Literal["shipped", "paidShipped", "domestic", "domesticRate", "splitRate", "orders", "skus"] = "shipped",
                ascending: bool = False, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
     core.require_user(request)
@@ -398,11 +398,12 @@ def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = 
     if month or week or start or end:
         clause, values = _cond(month=month,week=week,start=start,end=end,date_basis=date_basis)
         date_scope = (clause,tuple(values))
-    version = hub_business.mapping_version()
+    line_version = product_lines.version()
     data = sku_analysis.report(core.snapshot_key(), days, date_basis=date_basis, cond=cond, args=tuple(args),
-                               date_scope=date_scope, product_line=product_line, line_version=version if product_line else None)
-    return {**sku_analysis.selection(data, category, mode, q.strip().casefold(), sort, ascending, page, size),
-            "productLines": sorted(hub_business.mapping(version))}
+                               date_scope=date_scope, product_line=product_line,
+                               line_version=line_version if product_line else None)
+    result = sku_analysis.selection(data, category, mode, q.strip().casefold(), sort, ascending, page, size)
+    return {**result, "productLines": sorted(product_lines.load(line_version))}
 
 
 def _sku_conditions(wh, pf, cr, cn, lastmile, channel, channel_group, date_basis, month="", week="", start="", end=""):
@@ -419,7 +420,7 @@ def sku_trends(request: Request, sku: str = Query("", max_length=900), through: 
                period: Literal["week","month"] = "week", date_basis: DateBasis = DEFAULT_DATE_BASIS,
                start: str = "", month: str = "", week: str = "",
                wh: str = "", pf: str = "", cr: str = "", cn: str = "", lastmile: str = "",
-               channel: str = "", channel_group: str = "", product_line: str = Query("",max_length=120)):
+               channel: str = "", channel_group: str = "", product_line: str = ""):
     core.require_user(request)
     date_basis = date_basis or DEFAULT_DATE_BASIS
     scope = tuple(dict.fromkeys(item.strip().upper() for item in core.filter_values(sku) if item.strip()))[:5]
@@ -428,7 +429,7 @@ def sku_trends(request: Request, sku: str = Query("", max_length=900), through: 
     return sku_analysis.trends(core.snapshot_key(), date_basis, through, period, scope, cond, tuple(args), upper,
                                start_limit=lower, months=tuple(core.filter_values(month)),
                                weeks=tuple(core.filter_values(week)), product_line=product_line,
-                               line_version=hub_business.mapping_version() if product_line else None)
+                               line_version=product_lines.version() if product_line else None)
 
 
 # ---------------------------------------------------------------- 区域分析
@@ -917,15 +918,13 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
         _, saved = rules.load_settings(ops)
         groups = channel_groups.load(ops)["groups"] if channel_group or dimension == "group" else []
         selection = channel_groups.filter_values(channel_group, groups)
-    archive = transport_archive_version() if basis == "online" or any(
-        item.get("basis") == "online" for item in saved.values()
-    ) else None
+    archive = transport_archive_version()
     date_basis = date_basis or DEFAULT_DATE_BASIS
     cond, args = _cond(month, wh, pf, cr, cn, start=start, end=end, lastmile=lastmile, channel=channel, week=week,
                        date_basis=date_basis, require_time=True, group_selection=selection)
     grouping = json.dumps(groups, ensure_ascii=False, sort_keys=True) if dimension == "group" else ""
     report = _channel_report(core.snapshot_key(), archive, json.dumps(saved, sort_keys=True), basis, cond, tuple(args),
-                             date_basis, dimension, grouping)
+                             date_basis, dimension, grouping, _online_bucket=online_bucket())
     result = {**report, "dateBasis": date_basis, "rows": [row for row in report["rows"] if row["orders"] >= min_n]}
     if dimension == "group" and not actor:
         selected = core.filter_values(channel_group)
@@ -936,6 +935,43 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
             key=lambda group: (-group["orders"], group["key"]),
         )
     return exports.channels_download(actor, result, day_mode, DELIVERY_WINDOWS) if actor else result
+
+
+@router.get("/channel-track-attainment")
+def channel_track_attainment(request: Request, month: str = "", wh: str = "", pf: str = "", cr: str = "",
+                             cn: str = "", start: str = "", end: str = "", lastmile: str = "",
+                             channel: str = "", week: str = "", date_basis: DateBasis = DEFAULT_DATE_BASIS,
+                             channel_group: str = ""):
+    core.require_reader(request)
+    with core.ops() as db:
+        config = trajectory_rules.configuration(db)
+        groups = channel_groups.load(db)["groups"]
+    settings = config.model_copy(update={"rules": [
+        rule for rule in config.rules if rule.key in ("3pe_export", "3pe_lastmile")
+    ]})
+    condition, args = _cond(month, wh, pf, cr, cn, start=start, end=end, lastmile=lastmile, channel=channel,
+                            week=week, date_basis=date_basis, require_time=True,
+                            group_selection=channel_groups.filter_values(channel_group, groups))
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    counts, _ = trajectory_rules.compute(core.snapshot_key(), settings.model_dump_json(), json.dumps(groups),
+                                         condition, tuple(args), now)
+    return {"rules": [{**row, "eligible": row["on_time"] + row["late"] + row["missing"],
+                       "pendingVerification": row["unverified"] + row["unknown_clock"]} for row in counts]}
+
+
+def online_bucket():
+    return datetime.now(timezone.utc).replace(second=0, microsecond=0)
+
+
+def online_24h_fields(online_start):
+    return f"""o.签出时间 <= (current_timestamp AT TIME ZONE 'Asia/Shanghai') - INTERVAL '24 hours' AS online_due,
+               ({online_start}) BETWEEN o.签出时间 AND o.签出时间 + INTERVAL '24 hours' AS online_in_24h"""
+
+
+ONLINE_24H_COUNTS = """
+    count(*) FILTER (WHERE online_due) AS "online24hSamples",
+    count(*) FILTER (WHERE online_due AND online_in_24h) AS "online24hCount"
+"""
 
 
 @router.get("/channel-members")
@@ -954,23 +990,24 @@ def channel_members(request: Request, key: str = Query(..., min_length=1, max_le
                        week=week, date_basis=date_basis, require_time=True,
                        group_selection=channel_groups.filter_values(channel_group, groups))
     members = tuple(group["channels"])
-    result = _channel_members(core.snapshot_key(), transport_archive_version() if basis == "online" else None,
-                              basis, members, cond, tuple(args))
+    result = _channel_members(core.snapshot_key(), transport_archive_version(), basis, members, cond, tuple(args),
+                              _online_bucket=online_bucket())
     return {**result, "group": key}
 
 
 @lru_cache(maxsize=48)
-def _channel_members(_snapshot, archive, basis, members, cond, args):
+def _channel_members(_snapshot, archive, basis, members, cond, args, _online_bucket=None):
     with core.duck() as con:
         facts = analytics_snapshot.facts(con)
-        join, online_start = analytics_snapshot.scan_source(con, archive) if basis == "online" else ("", ONLINE_START)
+        join, online_start = analytics_snapshot.scan_source(con, archive)
         timing_start_at, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
             WITH scoped AS (
                 SELECT trim(o.当前渠道) AS channel,coalesce(nullif(o.C端承运商,''),'__empty__') AS lastmile,
                        {minutes} AS duration_min,
                        {delivery_days(timing_start_at)} AS calendar_days,
-                       {delivery_days(timing_start_at, workdays=True)} AS weekday_days
+                       {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
+                       {online_24h_fields(online_start)}
                 FROM {facts} o {join}
                 WHERE trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
             )
@@ -978,7 +1015,8 @@ def _channel_members(_snapshot, archive, basis, members, cond, args):
                    round(avg(duration_min) FILTER(WHERE duration_min>0)/1440.0,2) AS "avgDays",
                    round(quantile_cont(duration_min,0.90) FILTER(WHERE duration_min>0)/1440.0,2) AS "p90Days",
                    {delivery_window_counts("calendar_days")},
-                   {delivery_window_counts("weekday_days", prefix="w")}
+                   {delivery_window_counts("weekday_days", prefix="w")},
+                   {ONLINE_24H_COUNTS}
             FROM scoped GROUP BY GROUPING SETS ((channel),(lastmile),(channel,lastmile))
         """, [list(members), *args])
         names = [column[0] for column in cursor.description]
@@ -1010,7 +1048,8 @@ def _channel_members(_snapshot, archive, basis, members, cond, args):
 
 
 @lru_cache(maxsize=32)
-def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, dimension="lastmile", grouping=""):
+def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, dimension="lastmile", grouping="",
+                    _online_bucket=None):
     con = core.duck()
     try:
         raw_facts = core.active_facts(core.order_facts(con))
@@ -1021,7 +1060,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         slas = rules.current_channel_slas(con, raw_facts, json.loads(saved))
         sla_sql, sla_values = rules.sla_table(slas)
         sla_scans = any(config["basis"] == "online" for config in slas.values())
-        scan_join, online_start = analytics_snapshot.scan_source(con, _archive) if basis == "online" or sla_scans else ("", ONLINE_START)
+        scan_join, online_start = analytics_snapshot.scan_source(con, _archive)
         timing_start_at, minutes = _channel_duration(basis, online_start)
         sla_start = timing_start("tgt.basis", sla_scans, online_start)
         active = f"o.已签收=0 AND o.{DELIVERED_UTC} IS NULL AND (o.状态 IS DISTINCT FROM '已完成' OR o.签收时间 IS NOT NULL) AND o.签出时间 IS NOT NULL"
@@ -1039,7 +1078,8 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                             {delivery_days(timing_start_at)} AS calendar_days,
                             {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
                             coalesce(tgt.days,{rules.DEFAULT_SLA_DAYS}) AS sla_days,
-                            {active} AS in_transit
+                            {active} AS in_transit,
+                            {online_24h_fields(online_start)}
                      FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
                      {group_join} {scan_join} WHERE 1=1{cond}"""
         usable = "o.duration_min>0"
@@ -1055,6 +1095,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                    round(quantile_cont(o.duration_min, 0.9) FILTER (WHERE {usable}) / 1440.0, 2) AS p90Days,
                    {delivery_window_counts("o.calendar_days")},
                    {delivery_window_counts("o.weekday_days", prefix="w")},
+                   {ONLINE_24H_COUNTS},
                    count(*) FILTER (WHERE {sla_usable}) AS sla_samples,
                    count(*) FILTER (WHERE {sla_usable} AND {sla_minutes}<=o.sla_days*1440) AS within_sla,
                    count(*) FILTER (WHERE o.in_transit) AS inTransit,
