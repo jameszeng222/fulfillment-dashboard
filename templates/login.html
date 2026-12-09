@@ -3,28 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>登录 · 履约监控系统</title>
+<title>登录 · HT履约及海外仓管理平台</title>
+<link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=six-day-address">
+<link rel="stylesheet" href="/static/app.css?v=ht-brand">
 </head>
 <body>
 <div class="login-wrap">
   <div class="login-card">
-    <div class="logo">履</div>
-    <h1>履约监控系统</h1>
+    <img class="brand-mark" src="/static/ht-company-mark.png?v=1" alt="" width="60" height="60">
+    <h1 class="brand-name"><strong>HT</strong>履约及海外仓管理平台</h1>
     <!--OPS_LOGIN-->
     <!--CLOUD_LOGIN-->
     <p class="err" role="status"><!--LOGIN_MESSAGE--></p>
     <form id="form" <!--LOCAL_LOGIN_STATE-->>
     <div class="field">
-      <label>用户名</label>
-      <input id="u" autocomplete="username" autofocus>
+      <label for="u">用户名</label>
+      <input id="u" autocomplete="username" placeholder="请输入用户名" autofocus>
     </div>
     <div class="field">
-      <label>密码</label>
-      <input id="p" type="password" autocomplete="current-password">
+      <label for="p">密码</label>
+      <input id="p" type="password" autocomplete="current-password" placeholder="请输入密码">
     </div>
-    <button class="btn" style="width:100%;margin-top:6px" id="go">登 录</button>
+    <button class="btn" id="go">登录</button>
     <div class="err" id="err"></div>
     </form>
   </div>

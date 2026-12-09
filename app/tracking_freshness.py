@@ -8,12 +8,14 @@ TABLE = "trk_verification"
 OLDEST_DISPATCH = "date_trunc('day', current_timestamp AT TIME ZONE 'Asia/Shanghai') - INTERVAL '5 months'"
 
 
-def scope(con):
+def scope(con, with_followups=False):
     status, _, archive = tracking_archive.sources(con)
     checks = TABLE if core.columns(con, TABLE) else """(
         SELECT NULL::VARCHAR AS number, NULL::TIMESTAMP AS checked_at,
         NULL::TIMESTAMP AS verified_at, NULL::VARCHAR AS outcome WHERE FALSE
     )"""
+    followup_join = "LEFT JOIN track_rule_followups f ON f.number=o.单号归一" if with_followups else ""
+    followup = "f.number IS NOT NULL" if with_followups else "false"
     return f"""
         WITH clock AS (SELECT current_timestamp AT TIME ZONE 'Asia/Shanghai' AS now),
         scope AS (
@@ -21,18 +23,20 @@ def scope(con):
                    o.物流商, o.C端承运商, o.签出时间 AS shipped_at,
                    t.carrier, t.最新事件时间 AS last_event, t.状态 AS last_status,
                    c.checked_at, c.verified_at, c.outcome, now,
+                   {followup} AS followup,
                    o.签出时间 < date_trunc('day', now) - INTERVAL '3 months' AS older
             FROM fct_order o
             CROSS JOIN clock
             LEFT JOIN {status} t ON t.单号=o.单号归一
             LEFT JOIN {archive} h ON h.履约单号=o.履约单号 AND h.单号=o.单号归一
             LEFT JOIN {checks} c ON c.number=o.单号归一
+            {followup_join}
             WHERE {core.active_order()} AND length(o.单号归一) BETWEEN 8 AND 50
               AND lower(coalesce(trim(o.物流商),''))<>'postnet'
               AND lower(coalesce(trim(o.C端承运商),''))<>'postnet'
               AND o.签出时间 BETWEEN {OLDEST_DISPATCH} AND now
-              AND (o.签出时间>=date_trunc('day', now)-INTERVAL '3 months' OR o.已签收=0)
-              AND (coalesce(t.状态,'')<>'Delivered' OR (
+              AND (o.签出时间>=date_trunc('day', now)-INTERVAL '3 months' OR o.已签收=0 OR {followup})
+              AND ({followup} OR coalesce(t.状态,'')<>'Delivered' OR (
                    NOT (coalesce(h.事件数,0)>0 AND h.carrier IS NOT DISTINCT FROM t.carrier)
                    AND NOT EXISTS (
                        SELECT 1 FROM trk_event e WHERE e.单号=o.单号归一
@@ -54,19 +58,35 @@ def full_numbers(con):
 
 
 def candidates(con, limit, *, repair=False, numbers=None):
-    due = "outcome='carrier_conflict'" if repair else """checked_at IS NULL OR checked_at <= now - CASE WHEN outcome='read_error'
-              THEN INTERVAL '6 hours' ELSE INTERVAL '12 hours' END"""
+    with_followups = not repair and numbers is None
+    if with_followups:
+        from .trajectory_rules import followup_numbers
+        con.execute("CREATE OR REPLACE TEMP TABLE track_rule_followups AS SELECT unnest(?::VARCHAR[]) AS number",
+                    [followup_numbers(con)])
+    due = "outcome='carrier_conflict'" if repair else """checked_at IS NULL OR checked_at <= now - CASE
+              WHEN followup AND last_status='Delivered' AND last_event < now - INTERVAL '7 days 8 hours'
+                  THEN INTERVAL '7 days'
+              WHEN followup AND last_status='Delivered' THEN INTERVAL '12 hours'
+              WHEN followup THEN INTERVAL '110 minutes' WHEN outcome='read_error' THEN INTERVAL '6 hours'
+              ELSE INTERVAL '12 hours' END"""
     args = []
     if numbers is not None:
         due = "number IN (SELECT unnest(?::VARCHAR[]))"
         args.append(numbers)
-    return con.execute(scope(con) + f"""
-        SELECT number, 物流商, C端承运商, carrier, last_event, last_status,
-               count(DISTINCT nullif(lower(trim(C端承运商)),'')) OVER (PARTITION BY number)>1 AS conflict
-        FROM scope
-        WHERE {due}
-        QUALIFY row_number() OVER (PARTITION BY number ORDER BY shipped_at DESC, order_no)=1
-        ORDER BY checked_at NULLS FIRST, shipped_at DESC, number LIMIT ?
+    return con.execute(scope(con, with_followups) + f""",
+        due_orders AS (
+            SELECT *, followup AND coalesce(last_status,'')='Delivered' AS delivered_followup,
+                   count(DISTINCT nullif(lower(trim(C端承运商)),'')) OVER (PARTITION BY number)>1 AS conflict
+            FROM scope WHERE {due}
+            QUALIFY row_number() OVER (PARTITION BY number ORDER BY shipped_at DESC, order_no)=1
+        ), ranked AS (
+            SELECT *, row_number() OVER (PARTITION BY delivered_followup
+                ORDER BY followup DESC, checked_at NULLS FIRST, shipped_at DESC, number) AS lane_rank
+            FROM due_orders
+        )
+        SELECT number, 物流商, C端承运商, carrier, last_event, last_status, conflict FROM ranked
+        ORDER BY lane_rank / (CASE WHEN delivered_followup THEN 1.0 ELSE 3.0 END),
+                 delivered_followup, number LIMIT ?
     """, [*args, limit]).fetchall()
 
 

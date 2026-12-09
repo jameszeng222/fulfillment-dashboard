@@ -59,11 +59,11 @@ class HubDeploymentTest(unittest.TestCase):
             self.assertIn("--no-access-log", args)
             self.assertEqual(args[-4:], ["--ssl-certfile", str(cert), "--ssl-keyfile", str(key)])
 
-    def test_lifespan_runs_startup_hook(self):
+    def test_lifespan_initialises_local_stores_without_source_pullers(self):
         async def enter():
             async with main.lifespan(main.app):
                 pass
 
-        with patch.object(main, "_startup") as startup:
+        with patch.object(main.winit, "init_store") as init_store,                 patch.object(main.winit, "warm_age_daily"),                 patch.object(main, "tracked", return_value=False):
             asyncio.run(enter())
-            startup.assert_called_once_with()
+            init_store.assert_called_once_with()

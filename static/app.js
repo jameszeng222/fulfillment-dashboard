@@ -1,4 +1,11 @@
 /* 履约监控系统 · 前端 */
+let signingIn = false;
+function resumeSignIn() {
+  if (signingIn) return;
+  signingIn = true;
+  location.replace('/login');
+}
+
 const $ = s => document.querySelector(s);
 const el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -101,19 +108,16 @@ function toast(msg, undo) {
   }, undo ? 10000 : 2200);
 }
 
-let signingIn = false;
-function resumeSignIn() {
-  if (signingIn) return;
-  signingIn = true;
-  location.replace('/login');
-}
-
 async function api(path, opts = {}) {
   const headers = new Headers(opts.headers);
   if (ME?.csrf && !['GET', 'HEAD'].includes((opts.method || 'GET').toUpperCase())) {
     headers.set('X-CSRF-Token', ME.csrf);
   }
   const r = await fetch(path, { credentials: 'same-origin', ...opts, headers });
+  return readApiResponse(r);
+}
+
+async function readApiResponse(r) {
   if (r.status === 401) { resumeSignIn(); throw new Error('未登录'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(Array.isArray(d.detail) ? d.detail.map(item => item.msg).join('；') :
@@ -138,11 +142,13 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  const version = path === metaPath ? 'quick-dates:' :
-    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis-hub-v1:' :
-    /^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path) ? 'sku-product-line-v1:' :
+  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v7:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v4:' + (ME?.username || 'preview') + ':' + path;
+  const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
+    path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
+    /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -267,7 +273,7 @@ function applyMeta(data) {
   setTopMeta(META.range.end);
   const alerts = Object.values(alertFiltersByMode);
   const regions = Object.values(regionFiltersByMarket);
-  for (const filters of [DF, TF, CF, skuFilters, ...alerts, ...regions]) {
+  for (const filters of [DF, TF, CF, skuFilters, winitFeeFilters, ...alerts, ...regions]) {
     if (!filters) continue;
     for (const [key, options] of Object.entries(META.filterOptions)) {
       if (!filters[key]?.setOptions || ['month','week'].includes(key)) continue;
@@ -365,7 +371,7 @@ async function refreshDataRevision() {
       if (usesFilterMeta()) revalidateMeta().catch(() => {});
       const refresh = {dash: loadDash, channels: loadChannels,
         track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
-        us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, fees: loadHubFees, rules: loadRules}[VIEW];
+        us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: refreshWinitInventory, fees: loadWinitFeesReport, rules: loadRules}[VIEW];
       if (refresh) run(refresh);
       run(loadActivity);
       if (VIEW === 'us') loadVisibleRegionSegments();
@@ -428,520 +434,7 @@ async function downloadReport(button, kind, params = '') {
   }
 }
 
-/* ================= 客诉分析 ================= */
-let complaintFilters, complaintRead, complaintReport;
-let complaintSortKey = 'consultations', complaintSortAscending = false;
-let complaintMode = 'summary', complaintMomAscending = false, jumpToComplaintMom = false;
-const complaintRate = value => value == null ? '—' : value.toFixed(2) + '%';
-
-function setComplaintMode(mode) {
-  complaintMode = mode;
-  $('#complaintChannelMode').querySelectorAll('[data-mode]').forEach(button =>
-    setSwitchChoice(button, button.dataset.mode === mode));
-  $('#complaintChannelSummary').hidden = mode === 'mom';
-  $('#complaintMom').hidden = mode !== 'mom';
-  if (mode === 'mom') void drawComplaintMom();
-}
-
-function selectComplaintChannel(value) {
-  complaintFilters.channel.value = value ? [value] : [];
-  $('#complaintTag').value = '';
-  run(loadComplaints);
-}
-
-function setupComplaintControls() {
-  const tag = $('#complaintTag');
-  complaintFilters = makeFilters($('#complaintFilters'), [
-    {type:'multi', key:'month', label:'所属期', options:[], total:0},
-    {type:'multi', key:'channel', label:'最终渠道', options:[], total:0},
-  ], (_, action) => {
-    if (!complaintFilters.month.value.length && !complaintFilters.channel.value.length) tag.value = '';
-    run(loadComplaints);
-  });
-  complaintFilters._info.hidden = true;
-  tag.onchange = () => run(loadComplaints);
-  $('#complaintClearChannel').onclick = () => selectComplaintChannel('');
-  $('#complaintChannelPanel').onclick = event => {
-    const button = event.target.closest('[data-channel]');
-    if (button) selectComplaintChannel(button.dataset.channel);
-  };
-  $('#complaintChannelMode').onclick = event => {
-    const button = event.target.closest('[data-mode]');
-    if (!button) return;
-    setComplaintMode(button.dataset.mode);
-    history.replaceState(null, '', complaintMode === 'mom' ? '#complaints-mom' : '#complaints');
-  };
-  $('#complaintMomSort').onclick = () => {
-    if (!complaintReport) return;
-    complaintMomAscending = !complaintMomAscending;
-    renderComplaintMom(complaintReport.negativeComparison);
-  };
-  setComplaintMode(complaintMode);
-  $('#complaintTagRows').onclick = event => {
-    const button = event.target.closest('[data-tag]');
-    if (button) {
-      tag.value = button.dataset.tag;
-      run(loadComplaints);
-    }
-  };
-  $('#complaintFrequent').onclick = event => {
-    const button = event.target.closest('[data-tag]');
-    if (!button) return;
-    tag.value = button.dataset.tag;
-    run(loadComplaints);
-    tag.focus();
-  };
-  $('#complaintSort').onclick = event => {
-    const button = event.target.closest('[data-sort]');
-    if (!button || !complaintReport) return;
-    const key = button.dataset.sort;
-    complaintSortAscending = complaintSortKey === key && !complaintSortAscending;
-    complaintSortKey = key;
-    renderComplaintChannels(complaintReport.byChannel);
-  };
-}
-
-async function loadComplaints() {
-  if (!complaintFilters) setupComplaintControls();
-  complaintRead?.abort();
-  const read = complaintRead = new AbortController();
-  const tag = $('#complaintTag').value;
-  const status = $('#complaintStatus');
-  const results = $('#complaintResults');
-  status.hidden = false;
-  status.textContent = complaintReport ? '正在更新筛选结果…' : '正在读取物流咨询数据…';
-  results.setAttribute('aria-busy','true');
-  try {
-    const report = await api('/api/complaints?' + qs({...readF(complaintFilters),tag}), {signal:read.signal, cache:'no-store'});
-    if (read.signal.aborted || VIEW !== 'complaints') return;
-    complaintReport = report.status === 'ready' ? report : null;
-    results.hidden = !complaintReport || (!report.monthly.length && !report.negativeComparison?.rows.length);
-    if (!complaintReport) {
-      $('#complaintSource').textContent = '';
-      status.textContent = '暂未导入物流咨询数据。';
-      return;
-    }
-    renderComplaints(report, tag);
-    status.hidden = report.monthly.length > 0;
-    status.textContent = status.hidden ? '' : '当前所属期和渠道没有匹配记录。';
-    if (jumpToComplaintMom && !results.hidden) {
-      jumpToComplaintMom = false;
-      const panel = $('#complaintChannelPanel');
-      panel.style.scrollMarginTop = $('.masthead').offsetHeight + 12 + 'px';
-      panel.scrollIntoView({block:'start'});
-    }
-  } catch {
-    if (read.signal.aborted || VIEW !== 'complaints') return;
-    results.hidden = true;
-    const retry = el('button','btn ghost sm','重试');
-    retry.onclick = () => run(loadComplaints);
-    status.replaceChildren('物流咨询数据暂时无法读取。 ', retry);
-  } finally {
-    if (complaintRead === read) results.removeAttribute('aria-busy');
-  }
-}
-
-function complaintCells(row) {
-  return [fmt(row.shipped), fmt(row.consultations), complaintRate(row.consultationsRate),
-    fmt(row.negative), complaintRate(row.negativeRate)].map(value => '<td>' + value + '</td>').join('');
-}
-
-function renderComplaints(report, selectedTag) {
-  const total = report.totalConsultations;
-  complaintFilters.month.setOptions(report.months.map(row => ({...row,t:row.v + (row.partial ? '（非完整月）' : '')})), total);
-  complaintFilters.channel.setOptions(report.channels.map(row => ({...row,t:row.v})), total);
-  $('#complaintSource').textContent = '数据至 ' + report.through + ' · 导入 ' + syncTime(report.importedAt);
-  $('#complaintClearChannel').hidden = !complaintFilters.channel.value.length;
-  const {summary, monthly, comparison} = report;
-  const comparisonNote = field => {
-    const delta = comparison?.[field];
-    return delta == null ? '' : `${comparison.month} 环比 ${delta > 0 ? '+' : ''}${delta.toFixed(2)} 个百分点`;
-  };
-  $('#complaintKpis').innerHTML = [
-    ['发货单量',fmt(summary.shipped),'','box','blue'],
-    ['咨询量',fmt(summary.consultations),'','list','blue'],
-    ['咨询率',complaintRate(summary.consultationsRate),comparisonNote('consultationsRate'),'chart','green'],
-    ['负向反馈量',fmt(summary.negative),'','alert','warn'],
-    ['负向反馈率',complaintRate(summary.negativeRate),comparisonNote('negativeRate'),'chart','warn'],
-  ].map(row => metricCard(...row)).join('');
-  const unfinished = monthly.filter(row => row.partial).map(row => row.key);
-  $('#complaintMonthlyPanel').hidden = !monthly.length;
-  $('#complaintPartialNote').hidden = !unfinished.length;
-  $('#complaintPartialNote').textContent = unfinished.join('、') + ' 非完整月';
-  const frequent = $('#complaintFrequent');
-  frequent.hidden = !report.problems.top.length;
-  frequent.innerHTML = '<strong>高频问题</strong>' + report.problems.top.map(row =>
-    `<button type="button" class="order-link" data-tag="${esc(row.label)}">${esc(row.label)}
-      <span class="tip">${fmt(row.consultations)} 条 · ${complaintRate(100 * row.consultations / report.problems.total)}</span></button>`).join('');
-  $('#complaintMonthRows').innerHTML = monthly.map(row =>
-    `<tr><th scope="row">${esc(row.key)}${row.partial ? '（非完整月）' : ''}</th>${complaintCells(row)}</tr>`).join('');
-  renderComplaintChannels(report.byChannel);
-  renderComplaintMom(report.negativeComparison);
-  renderComplaintTags(report.problems, selectedTag);
-  void drawComplaintCharts();
-}
-
-function renderComplaintChannels(rows) {
-  const key = complaintSortKey;
-  const ordered = [...rows].sort((a,b) => {
-    const missing = Number(a[key] == null) - Number(b[key] == null);
-    return missing || ((a[key] ?? 0) - (b[key] ?? 0)) * (complaintSortAscending ? 1 : -1) ||
-      a.key.localeCompare(b.key, 'zh-CN');
-  });
-  $('#complaintSort').querySelectorAll('[data-sort]').forEach(button => {
-    const th = button.closest('th');
-    if (button.dataset.sort === key) th.setAttribute('aria-sort', complaintSortAscending ? 'ascending' : 'descending');
-    else th.removeAttribute('aria-sort');
-  });
-  $('#complaintChannelRows').innerHTML = ordered.map(row =>
-    `<tr><td><button type="button" class="order-link" data-channel="${esc(row.key)}">${esc(row.key)}</button></td>${complaintCells(row)}</tr>`).join('');
-}
-
-function renderComplaintMom(comparison) {
-  const note = $('#complaintMomNote');
-  const table = $('#complaintMomTable');
-  const {month, previousMonth, previousReady, rows = []} = comparison || {};
-  table.hidden = !month || !rows.length;
-  if (table.hidden) $('#complaintMomFigure').hidden = true;
-  if (!month) {
-    note.textContent = '所选所属期没有完整月可比较。';
-    return;
-  }
-  if (!rows.length) {
-    note.textContent = '当前渠道在比较月份没有可用记录。';
-    return;
-  }
-  note.textContent = previousReady ? month + ' 对比 ' + previousMonth + ' · 比率下方为负向反馈量 / 发货单量' :
-    previousMonth + ' 暂无完整数据，先显示 ' + month + ' 的结果。';
-  $('#complaintMomBefore').textContent = previousMonth;
-  $('#complaintMomAfter').textContent = month;
-  $('#complaintMomSortHeader').setAttribute('aria-sort', complaintMomAscending ? 'ascending' : 'descending');
-  const metric = ({rate,negative,shipped}) => '<td>' + complaintRate(rate) +
-    (shipped != null || negative != null ? `<small class="cell-sub">${fmt(negative)} / ${fmt(shipped)}</small>` : '') + '</td>';
-  $('#complaintMomRows').innerHTML = sortComplaintMom(rows).map(row => {
-    const tone = row.change > 0 ? 'mom-up' : row.change < 0 ? 'mom-down' : '';
-    return `<tr><td><button type="button" class="order-link" data-channel="${esc(row.channel)}">${esc(row.channel)}</button></td>
-      ${metric(row.before)}${metric(row.after)}<td class="${tone}">${complaintMomChange(row.change)}</td></tr>`;
-  }).join('');
-  void drawComplaintMom();
-}
-
-function sortComplaintMom(rows) {
-  return [...rows].sort((a,b) =>
-    Number(a.change == null) - Number(b.change == null) ||
-    ((a.change ?? 0) - (b.change ?? 0)) * (complaintMomAscending ? 1 : -1) ||
-    a.channel.localeCompare(b.channel, 'zh-CN'));
-}
-
-function complaintMomChange(value) {
-  if (value == null) return '—';
-  const rounded = Number(value.toFixed(2));
-  return (rounded > 0 ? '+' : '') + rounded.toFixed(2);
-}
-
-async function drawComplaintMom() {
-  if (VIEW !== 'complaints' || complaintMode !== 'mom') return;
-  const figure = $('#complaintMomFigure');
-  const data = complaintReport?.negativeComparison;
-  const values = data?.rows.filter(row => row.change != null) || [];
-  if (!values.length) {
-    figure.hidden = true;
-    return;
-  }
-  try { await loadChartLibrary(); } catch { figure.hidden = true; return; }
-  if (data !== complaintReport?.negativeComparison || VIEW !== 'complaints' || complaintMode !== 'mom') return;
-  const rows = sortComplaintMom(values);
-  const limit = Math.max(...rows.map(row => Math.abs(row.change))) * 1.2 || 1;
-  const host = $('#complaintMomChart');
-  host.style.height = Math.max(156, rows.length * 24 + 68) + 'px';
-  figure.hidden = false;
-  const chart = initChart('complaintMomChart');
-  chart.resize();
-  const formatPeriod = (month, sample) =>
-    `${month}：${complaintRate(sample.rate)}（${fmt(sample.negative)} / ${fmt(sample.shipped)}）`;
-  chart.setOption({
-    animation: chartMotion, animationDuration: 220,
-    grid: {left: 8, right: 25, top: 8, bottom: 42, containLabel: true},
-    tooltip: {...chartTip, trigger: 'item', formatter: ({dataIndex}) => {
-      const row = rows[dataIndex];
-      if (!row) return '';
-      return `<strong>${esc(row.channel)}</strong><br>
-        ${formatPeriod(data.previousMonth, row.before)}<br>${formatPeriod(data.month, row.after)}<br>
-        环比 ${complaintMomChange(row.change)} 个百分点`;
-    }},
-    xAxis: {type: 'value', min: -limit, max: limit, name: '百分点', nameLocation: 'middle', nameGap: 28,
-      nameTextStyle: {color: chartTheme.muted},
-      axisLabel: {color: chartTheme.muted, showMinLabel: false, showMaxLabel: false},
-      splitLine: {lineStyle: {color: chartTheme.grid}}},
-    yAxis: {type: 'category', inverse: true, data: rows.map(row => row.channel),
-      axisTick: {show: false}, axisLine: {show: false},
-      axisLabel: {color: chartTheme.ink, width: 148, overflow: 'truncate', interval: 0}},
-    series: [{type: 'bar', barMaxWidth: 13, data: rows.map(row => ({
-      value: row.change,
-      itemStyle: {color: row.change > 0 ? themeColor('--signal-rose') : chartTheme.accent},
-      label: {show: true, position: row.change < 0 ? 'left' : 'right', color: chartTheme.ink,
-        formatter: complaintMomChange(row.change)},
-    })), markLine: {silent: true, symbol: 'none', label: {show: false},
-      lineStyle: {color: chartTheme.muted, type: 'solid'}, data: [{xAxis: 0}]}}],
-  }, true);
-  chart.off('click');
-  chart.on('click', 'series.bar', ({dataIndex}) => selectComplaintChannel(rows[dataIndex].channel));
-}
-
-function renderComplaintTags(problems, selectedTag) {
-  const select = $('#complaintTag');
-  const options = [...problems.options];
-  if (selectedTag && !options.includes(selectedTag)) options.push(selectedTag);
-  select.replaceChildren(new Option('全部问题标签',''), ...options.map(tag => new Option(tag, tag)));
-  select.value = selectedTag;
-  const hasOther = problems.rows.some(row => row.other > 0);
-  const columns = ['问题标签','咨询量','占全部咨询', ...problems.channels, ...(hasOther ? ['其他渠道'] : [])];
-  $('#complaintTagColumns').innerHTML = '<tr>' + columns.map(value =>
-    `<th scope="col">${esc(value)}</th>`).join('') + '</tr>';
-  $('#complaintTagRows').innerHTML = problems.rows.map(row =>
-    `<tr><td><button type="button" class="order-link" data-tag="${esc(row.label)}">${esc(row.label)}</button></td>
-      <td>${fmt(row.consultations)}</td><td>${complaintRate(row.share)}</td>${row.channels.map(value => '<td>' + fmt(value) + '</td>').join('')}
-      ${hasOther ? '<td>' + fmt(row.other) + '</td>' : ''}</tr>`).join('') ||
-    blankRow(columns.length, '当前筛选没有匹配的问题标签');
-  $('#complaintTagScope').textContent = '占比以当前所属期和渠道的全部咨询为分母' +
-    (hasOther ? ' · 单列展示咨询量最多的 5 个渠道' : '');
-  $('#complaintTagPlot').hidden = !problems.trend.length;
-}
-
-async function drawComplaintCharts() {
-  const data = complaintReport;
-  if (!data?.monthly.length || VIEW !== 'complaints') return;
-  try { await loadChartLibrary(); } catch { return; }
-  if (data !== complaintReport || VIEW !== 'complaints' || $('#complaintResults').hidden) return;
-  const series = [{name:'咨询',color:chartTheme.accent}, {name:'负向反馈',color:chartTheme.volume}];
-  const draw = (id, rows, stats, type, formatter) => {
-    const chart = initChart(id);
-    const base = {animation:chartMotion, grid:{left:8,right:14,top:38,bottom:12,containLabel:true},
-      tooltip:{...chartTip,trigger:'axis'}, legend:{top:0},
-      xAxis:{type:'category',data:rows.map(row=>row.start + (row.partial?'*':''))},
-      yAxis:{type:'value',axisLabel:{formatter}}};
-    chart.setOption({...base, xAxis:{...base.xAxis, axisLabel:{...base.xAxis.axisLabel,showMaxLabel:true}},
-      legend:{...base.legend, show:stats.length > 1},
-      tooltip:{...base.tooltip, valueFormatter:formatter},
-      series:stats.map(item => ({name:item.name,type,data:rows.map(row => row[item.field]),
-        itemStyle:{color:item.color}, barMaxWidth:24, symbolSize:6, connectNulls:false,
-        ...(type === 'line' ? {lineStyle:{width:2,type:item.dash ? 'dashed' : 'solid'}} : {}),
-        ...(item.showValues ? {
-          label:{show:true, position:'bottom', distance:5, color:chartTheme.ink, fontSize:11,
-            formatter:({value}) => value == null ? '' : formatter(value)},
-          labelLayout:({dataIndex, rect, labelRect}) => {
-            const stagger = chart.getWidth() < rows.length * 40 && dataIndex % 2 ? 18 : 0;
-            const baseline = chart.convertToPixel({yAxisIndex:0}, 0);
-            const dy = labelRect.y + labelRect.height + stagger > baseline
-              ? rect.y - labelRect.y - labelRect.height - 5 - stagger
-              : stagger;
-            return {dy, hideOverlap:true};
-          },
-        } : {})})),
-    }, true);
-  };
-  const months = data.monthly.map(row => ({...row,start:row.key}));
-  draw('complaintVolume', months, [
-    {...series[0],name:'咨询量',field:'consultations'}, {...series[1],name:'负向反馈量',field:'negative'},
-  ], 'bar', fmt);
-  draw('complaintRate', months, [
-    {...series[0],name:'咨询率',field:'consultationsRate'},
-    {...series[1],name:'负向反馈率',field:'negativeRate',dash:true,color:chartTheme.muted,showValues:true},
-  ], 'line', complaintRate);
-  if (data.problems.trend.length) {
-    const rows = data.problems.trend.map(row => ({...row,start:row.month}));
-    draw('complaintTagPlot', rows, [{...series[0],name:'咨询量',field:'consultations'}], 'bar', fmt);
-  }
-  resizeVisibleCharts();
-}
-
-let warehouseRead, warehouseMode = 'stock', warehousePage = 1;
-function setupHubWarehouse() {
-  $('#hubWarehouseMode').onclick = event => {
-    const b = event.target.closest('[data-mode]');
-    if (!b || b.dataset.mode === warehouseMode) return;
-    warehouseMode = b.dataset.mode;
-    $('#hubWarehouseMode').querySelectorAll('button').forEach(n => setSwitchChoice(n,n===b));
-    $('#hubWarehouseSelect').value = '';
-    $('#hubWarehouseQuery').hidden = warehouseMode === 'age';
-    $('#hubWarehouseDays').hidden = warehouseMode === 'stock';
-    warehousePage = 1;
-    run(loadHubWarehouse);
-  };
-  for (const id of ['hubWarehouseSelect','hubWarehouseDays']) {
-    document.getElementById(id).onchange = () => {warehousePage=1;run(loadHubWarehouse);};
-  }
-  $('#hubWarehouseForm').onsubmit = event => {event.preventDefault();warehousePage=1;run(loadHubWarehouse);};
-}
-async function loadHubWarehouse() {
-  warehouseRead?.abort();
-  const read = warehouseRead = new AbortController();
-  const select = $('#hubWarehouseSelect'), status = $('#hubWarehouseStatus');
-  const requested = select.value, mode = warehouseMode;
-  status.textContent = '正在读取仓储快照…';
-  $('#hubStockResults').hidden = $('#hubAgeResults').hidden = true;
-  try {
-    const data = await api('/api/hub-warehouse?' + qs({mode,warehouse:requested,days:$('#hubWarehouseDays').value,
-      q:mode==='stock' ? $('#hubWarehouseQuery').value.trim() : ''},warehousePage), {cache:'no-store',signal:read.signal});
-    if (read.signal.aborted || VIEW!=='inventory') return;
-    select.replaceChildren(new Option('全部仓库',''),...data.warehouses.map(w=>new Option(w.name||w.warehouse,w.warehouse)));
-    select.value = requested;
-    status.textContent = data.date ? (mode==='stock' ? '库存快照 ' : '库龄数据截至 ') + data.date : '暂无数据';
-    if (!data.date) return;
-    if (mode==='stock') {
-      warehousePage=data.page;
-      $('#hubStockResults').hidden=false;
-      $('#hubStockKpis').innerHTML=[['记录数',fmt(data.total),'','list','blue'],['在库件数',fmt(data.onhand),'','box','blue'],
-        ['可用件数',fmt(data.available),'','warehouse','green']].map(row=>metricCard(...row)).join('');
-      $('#hubStockRows').innerHTML=data.rows.map(r=>`<tr><td>${esc(r.warehouse_name)}</td><td>${esc(r.sku)}</td><td>${esc(r.name)}</td>
-        <td>${esc(r.specification)}</td><td>${r.returns==='Y'?'是':r.returns==='N'?'否':'—'}</td><td>${fmt(r.onhand)}</td><td>${fmt(r.available)}</td><td>${fmt(r.pending)}</td><td>${fmt(r.frozen)}</td><td>${fmt(r.inbound)}</td></tr>`).join('') || blankRow(10,'没有符合条件的库存条目');
-      pager($('#hubStockPager'),data.total,data.page,data.size,page=>{warehousePage=page;run(loadHubWarehouse);});
-    } else {
-      $('#hubAgeResults').hidden=false;
-      const bands=['0–30 天','31–60 天','61–90 天','91–180 天','181 天及以上'];
-      const days=[...new Set(data.rows.map(r=>r.day))], dayIndex=new Map(days.map((day,i)=>[day,i]));
-      const totals=Array.from({length:5},()=>days.map(()=>0));
-      for (const row of data.rows) if(totals[row.band]) totals[row.band][dayIndex.get(row.day)]+=row.units || 0;
-      const last=days.length-1;
-      $('#hubAgeRows').innerHTML=last<0?blankRow(2,'该范围内无库龄数据'):bands.map((b,i)=>`<tr><td>${b}</td><td>${fmt(totals[i][last])}</td></tr>`).join('');
-      if (last>=0) {
-        try { await loadChartLibrary(); } catch { return; }
-        if (read.signal.aborted || VIEW!=='inventory') return;
-        const chart=initChart('hubAgeChart');chart.resize();
-        chart.setOption({tooltip:{...chartTip,trigger:'axis'},legend:{top:0},grid:{left:12,right:14,top:46,bottom:12,containLabel:true},
-          xAxis:{type:'category',data:days,axisLabel:{hideOverlap:true}},yAxis:{type:'value'},
-          series:bands.map((name,i)=>({name,type:'line',showSymbol:false,data:totals[i]}))},{notMerge:true});
-      }
-    }
-  } catch (error) {
-    if (!read.signal.aborted && VIEW==='inventory') status.textContent='仓储报表未能载入，请重试。';
-  }
-}
-
-let hubFeesRead, hubFeesPeriod = 'month';
-const formatMoney = (value, currency = '') => {
-  const num = Number(value);
-  if (value == null || !Number.isFinite(num)) return '—';
-  const text = num.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-  return currency ? `${currency} ${text}` : text;
-};
-
-function setupHubFees() {
-  for (const id of ['hubFeesSource', 'hubFeesCurrency', 'hubFeesDays', 'hubFeesAdjustment']) {
-    document.getElementById(id).onchange = () => run(loadHubFees);
-  }
-  $('#hubFeesPeriod').onclick = event => {
-    const button = event.target.closest('[data-period]');
-    if (!button || button.dataset.period === hubFeesPeriod) return;
-    hubFeesPeriod = button.dataset.period;
-    $('#hubFeesPeriod').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
-    run(loadHubFees);
-  };
-}
-
-async function loadHubFees() {
-  hubFeesRead?.abort();
-  const read = hubFeesRead = new AbortController();
-  const status = $('#hubFeesStatus'), results = $('#hubFeesResults');
-  const source = $('#hubFeesSource').value, currency = $('#hubFeesCurrency').value;
-  const days = $('#hubFeesDays').value, include_adjustments = $('#hubFeesAdjustment').value;
-  status.hidden = false;
-  status.textContent = '正在读取费用汇总…';
-  results.setAttribute('aria-busy', 'true');
-  try {
-    const data = await api('/api/hub-fees?' + qs({source, currency, days, include_adjustments, period: hubFeesPeriod}),
-      {cache: 'no-store', signal: read.signal});
-    if (read.signal.aborted || VIEW !== 'fees') return;
-    const currSelect = $('#hubFeesCurrency');
-    currSelect.replaceChildren(new Option('全部币种', ''), ...(data.currencies || []).map(c => new Option(c, c)));
-    currSelect.value = currency;
-    $('#hubFeesMeta').textContent = data.latestDate
-      ? `账单截至 ${data.latestDate}${data.syncedAt ? ' · 同步 ' + syncTime(data.syncedAt) : ''}` : '';
-    const hasRows = Boolean(data.totalsByCurrency?.length);
-    results.hidden = !hasRows;
-    status.hidden = hasRows;
-    status.textContent = hasRows ? '' : '当前筛选范围内没有费用汇总记录。';
-    if (!hasRows) return;
-
-    const kpis = data.totalsByCurrency.map(item => [
-      `${item.currency} 净额`,
-      esc(formatMoney(item.amount, item.currency)),
-      `正常 ${formatMoney(item.regularAmount)} · 调账 ${formatMoney(item.adjustmentAmount)}`,
-      'wallet', item.currency === 'USD' ? 'blue' : 'green',
-    ]);
-    const totalRows = data.totalsByCurrency.reduce((acc, item) => acc + (item.rows || 0), 0);
-    kpis.push(['计费明细条数', fmt(totalRows), `${data.startDate} 至 ${data.endDate}`, 'list', 'violet']);
-    $('#hubFeesKpis').innerHTML = kpis.map(row => metricCard(...row)).join('');
-
-    $('#hubFeesSourceRows').innerHTML = (data.bySource || []).map(r => `<tr>
-      <td><b>${esc(r.label)}</b></td><td>${esc(r.currency)}</td>
-      <td class="mono">${esc(r.startDate)} 至 ${esc(r.endDate)}</td>
-      <td class="mono"><b>${esc(formatMoney(r.amount, r.currency))}</b></td>
-      <td class="mono">${esc(formatMoney(r.regularAmount))}</td>
-      <td class="mono">${esc(formatMoney(r.adjustmentAmount))}</td>
-      <td>${fmt(r.rows)}</td></tr>`).join('') || blankRow(7, '暂无汇总');
-
-    $('#hubFeesChargeRows').innerHTML = (data.charges || []).map(r => `<tr>
-      <td>${esc(r.label)}</td>
-      <td><b>${esc(r.name || r.charge)}</b><small class="cell-sub mono">${esc(r.charge)}</small></td>
-      <td>${esc(r.currency)}</td>
-      <td class="mono"><b>${esc(formatMoney(r.amount, r.currency))}</b></td>
-      <td class="mono">${esc(formatMoney(r.regularAmount))}</td>
-      <td class="mono">${esc(formatMoney(r.adjustmentAmount))}</td>
-      <td>${fmt(r.rows)}</td></tr>`).join('') || blankRow(7, '暂无费用项');
-
-    const {buckets = [], series = []} = data.trend || {};
-    if (buckets.length && series.length) {
-      try { await loadChartLibrary(); } catch { return; }
-      if (read.signal.aborted || VIEW !== 'fees') return;
-      const currencies = [...new Set(series.map(s => s.currency))];
-      const dualAxis = currencies.length > 1;
-      const axisIndex = new Map(currencies.map((c, idx) => [c, Math.min(idx, 1)]));
-      const yAxis = currencies.slice(0, 2).map((c, idx) => ({
-        type: 'value', name: c,
-        axisLabel: {color: chartTheme.muted, formatter: compactCount},
-        splitLine: idx === 0 ? {lineStyle: {color: chartTheme.grid}} : {show: false},
-      }));
-      const chart = initChart('hubFeesChart');
-      chart.resize();
-      chart.setOption({
-        animation: chartMotion, animationDuration: 220,
-        grid: {left: 12, right: dualAxis ? 18 : 12, top: 44, bottom: 12, containLabel: true},
-        legend: {top: 0, textStyle: {color: chartTheme.muted}},
-        tooltip: {
-          ...chartTip, trigger: 'axis',
-          formatter: points => [
-            esc(points[0]?.axisValue || ''),
-            ...points.map(pt => {
-              const item = series[pt.seriesIndex];
-              return `${pt.marker}${esc(pt.seriesName)}　<b>${esc(formatMoney(pt.value, item?.currency || ''))}</b>`;
-            }),
-          ].join('<br>'),
-        },
-        xAxis: {type: 'category', data: buckets, axisTick: {show: false}, axisLabel: {color: chartTheme.muted, hideOverlap: true}},
-        yAxis,
-        series: series.map(s => ({
-          name: `${s.label} (${s.currency})`,
-          type: 'bar',
-          stack: s.currency,
-          yAxisIndex: axisIndex.get(s.currency) || 0,
-          barMaxWidth: 28,
-          data: s.values,
-        })),
-      }, {notMerge: true});
-    }
-  } catch (error) {
-    if (!read.signal.aborted && VIEW === 'fees') {
-      results.hidden = true;
-      status.hidden = false;
-      status.textContent = '费用汇总未能载入，请重试。';
-    }
-  } finally {
-    if (hubFeesRead === read) results.removeAttribute('aria-busy');
-  }
-}
-
-const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', complaints: '客诉分析', inventory: '海外仓库存', fees: '费用汇总', rules: '数据与规则' };
+const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', inventory: '库存与库龄', fees:'履约费用', complaints:'客诉分析', rules: '数据与规则' };
 let VIEW = 'dash';
 let trackMode = 'tracking';
 
@@ -949,12 +442,14 @@ function routeView(route) {
   if (['alerts', 'archive', 'detailed', 'special-tracking', 'channel-exceptions'].includes(route)) return 'track';
   if (['regions', 'regions-other'].includes(route)) return 'us';
   if (['channels-lastmile','channels-group'].includes(route)) return 'channels';
+  if (route === 'inventory-age') return 'inventory';
   if (route === 'complaints-mom') return 'complaints';
+  if (route === 'rules-winit-sync') return 'rules';
   return Object.hasOwn(VIEW_META, route) ? route : 'dash';
 }
 
 function usesFilterMeta() {
-  return ['dash','track','us','channels','sku'].includes(VIEW) ||
+  return ['dash','track','us','channels','sku','fees'].includes(VIEW) ||
     (VIEW === 'rules' && !$('#rules-sla').hidden);
 }
 
@@ -973,22 +468,25 @@ function displayView(v) {
 }
 
 function showView(v) {
-  if (['complaints','inventory','fees'].includes(v) && ME?.businessReports?.[v] !== true) v = 'dash';
-  if (ME.preview && ['rules', 'us', 'sku'].includes(v)) v = 'dash';
+  if (ME.preview && ['rules', 'us', 'sku', 'inventory', 'fees', 'complaints'].includes(v)) v = 'dash';
   displayView(v);
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
       v === 'channels' ? 'channels-' + channelDimension :
-      v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') :
-      v === 'complaints' && complaintMode === 'mom' ? 'complaints-mom' : v;
+      v === 'inventory' && winitMode === 'age' ? 'inventory-age' :
+      v === 'complaints' && complaintMode === 'mom' ? 'complaints-mom' :
+      v === 'rules' && !$('#rules-winit-sync').hidden ? 'rules-winit-sync' :
+      v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') : v;
   history.replaceState(null, '', '#' + route);
   window.scrollTo({ top: 0 });
   refreshThemedCharts();
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
   const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
-  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, fees: loadHubFees, rules: loadRules}[v]);
+  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku,
+    inventory: refreshWinitInventory, fees: loadWinitFeesReport, complaints: loadComplaints, rules: loadRules}[v]);
   if (!ME.preview) run(loadActivity);
 }
+
 
 function initChart(id) {
   if (!charts[id]) {
@@ -1017,6 +515,7 @@ const FILTER_VISUALS = {
   q:['search','blue'], date_basis:['clock','blue'], month:['calendar','blue'], week:['week','blue'],
   wh:['warehouse','sand'], pf:['store','violet'], cr:['truck','cyan'], channel:['route','cyan'],
   channel_group:['layers','green'], lastmile:['box','green'], cn:['globe','blue'],
+  product_line:['layers','violet'],
   tstat:['scan','cyan'], sub:['list','cyan'], rule:['bell','warn'], level:['alert','warn'],
   state:['check','green'], status:['check','green'], resolved_only:['check','green'],
   coverage:['layers','violet'], sort:['sort','blue'], main_only:['sliders','warn'], min_n:['chart','violet'],
@@ -1078,7 +577,7 @@ function multiFilter(def, onChange) {
   all.type = 'checkbox';
   const allLabel = el('label', 'multi-row multi-all', '<span>全部</span>');
   allLabel.prepend(all);
-  const total = el('small', '', fmt(def.total ?? META.range.orders));
+  const total = el('small', '', fmt(def.total ?? META?.range.orders));
   allLabel.append(total);
   const list = el('div', 'multi-options');
   const choices = el('div', 'multi-choices');
@@ -1377,7 +876,7 @@ function setupSegmentedSwitches() {
   });
 }
 
-function makeTimeRange(onChange) {
+function makeTimeRange(onChange, dateOnly = false) {
   const root = el('div', 'filter-time-range tone-blue');
   root.setAttribute('role', 'group');
   root.setAttribute('aria-label', '时间范围（北京时间）');
@@ -1421,13 +920,14 @@ function makeTimeRange(onChange) {
     const field = el('div', 'date-filter');
     const dayLabel = el('div', 'date-filter-label');
     dayLabel.append(el('span', '', label), date);
-    field.append(dayLabel, time);
+    field.append(dayLabel);
+    if (!dateOnly) field.append(time);
     root.appendChild(field);
-    inputs.push(time);
+    if (!dateOnly) inputs.push(time);
     updateTime();
     fields[key] = {
       get value() {
-        if (!days[key] || !time.value || time.value === defaultTime) return days[key];
+        if (dateOnly || !days[key] || !time.value || time.value === defaultTime) return days[key];
         return `${days[key]}T${time.value}`;
       },
       set value(value) {
@@ -1461,7 +961,7 @@ function makeFilters(host, defs, onChange) {
   let timeRange, datePreset;
   const syncDatePreset = () => {
     if (!datePreset) return;
-    const explicit = Boolean(refs.start.value || refs.end.value || refs.month.value.length || refs.week.value.length);
+    const explicit = Boolean(refs.start.value || refs.end.value || refs.month?.value.length || refs.week?.value.length);
     const custom = datePreset.querySelector('option[value="custom"]');
     custom.hidden = !explicit;
     if (explicit) datePreset.value = 'custom';
@@ -1505,7 +1005,7 @@ function makeFilters(host, defs, onChange) {
       }
       refs[d.key] = i;
     } else if (d.type === 'time-range') {
-      timeRange = makeTimeRange(change);
+      timeRange = makeTimeRange(change, d.dateOnly);
       Object.assign(refs, timeRange.fields);
       host.appendChild(timeRange.root);
     } else if (d.type === 'multi') {
@@ -1524,7 +1024,8 @@ function makeFilters(host, defs, onChange) {
       s.onchange = () => {
         if (s === datePreset && s.value !== 'custom') {
           refs.start.value = refs.end.value = '';
-          refs.month.value = refs.week.value = [];
+          if (refs.month) refs.month.value = [];
+          if (refs.week) refs.week.value = [];
         }
         change(1);
       };
@@ -1548,7 +1049,7 @@ function makeFilters(host, defs, onChange) {
     Object.entries(refs).forEach(([key, control]) => {
       if ('value' in control) control.value = defaults.get(key) ?? '';
     });
-    change(1);
+    change(1, 'reset');
   };
   host.appendChild(btn);
   const sp = el('span', 'grow'); sp.style.flex = '1';
@@ -1635,6 +1136,954 @@ function pager(host, total, page, size, go, {sizes, changeSize} = {}) {
     };
     host.append(jump);
   }
+}
+
+/* ================= 客诉分析 ================= */
+let complaintFilters, complaintRead, complaintReport;
+let complaintSortKey = 'consultations', complaintSortAscending = false;
+let complaintMode = 'summary', complaintMomAscending = false, jumpToComplaintMom = false;
+const complaintRate = value => value == null ? '—' : value.toFixed(2) + '%';
+
+function setComplaintMode(mode) {
+  complaintMode = mode;
+  $('#complaintChannelMode').querySelectorAll('[data-mode]').forEach(button =>
+    setSwitchChoice(button, button.dataset.mode === mode));
+  $('#complaintChannelSummary').hidden = mode === 'mom';
+  $('#complaintMom').hidden = mode !== 'mom';
+  if (mode === 'mom') void drawComplaintMom();
+}
+
+function selectComplaintChannel(value) {
+  complaintFilters.channel.value = value ? [value] : [];
+  $('#complaintTag').value = '';
+  run(loadComplaints);
+}
+
+function setupComplaintControls() {
+  const tag = $('#complaintTag');
+  complaintFilters = makeFilters($('#complaintFilters'), [
+    {type:'multi', key:'month', label:'所属期', options:[], total:0},
+    {type:'multi', key:'channel', label:'最终渠道', options:[], total:0},
+  ], (_, action) => {
+    if (action === 'reset') tag.value = '';
+    run(loadComplaints);
+  });
+  complaintFilters._info.hidden = true;
+  tag.onchange = () => run(loadComplaints);
+  $('#complaintClearChannel').onclick = () => selectComplaintChannel('');
+  $('#complaintChannelPanel').onclick = event => {
+    const button = event.target.closest('[data-channel]');
+    if (button) selectComplaintChannel(button.dataset.channel);
+  };
+  $('#complaintChannelMode').onclick = event => {
+    const button = event.target.closest('[data-mode]');
+    if (!button) return;
+    setComplaintMode(button.dataset.mode);
+    history.replaceState(null, '', complaintMode === 'mom' ? '#complaints-mom' : '#complaints');
+  };
+  $('#complaintMomSort').onclick = () => {
+    if (!complaintReport) return;
+    complaintMomAscending = !complaintMomAscending;
+    renderComplaintMom(complaintReport.negativeComparison);
+  };
+  setComplaintMode(complaintMode);
+  $('#complaintTagRows').onclick = event => {
+    const button = event.target.closest('[data-tag]');
+    if (button) {
+      tag.value = button.dataset.tag;
+      run(loadComplaints);
+    }
+  };
+  $('#complaintFrequent').onclick = event => {
+    const button = event.target.closest('[data-tag]');
+    if (!button) return;
+    tag.value = button.dataset.tag;
+    run(loadComplaints);
+    tag.focus();
+  };
+  $('#complaintSort').onclick = event => {
+    const button = event.target.closest('[data-sort]');
+    if (!button || !complaintReport) return;
+    const key = button.dataset.sort;
+    complaintSortAscending = complaintSortKey === key && !complaintSortAscending;
+    complaintSortKey = key;
+    renderComplaintChannels(complaintReport.byChannel);
+  };
+}
+
+async function loadComplaints() {
+  if (!complaintFilters) setupComplaintControls();
+  complaintRead?.abort();
+  const read = complaintRead = new AbortController();
+  const tag = $('#complaintTag').value;
+  const status = $('#complaintStatus');
+  const results = $('#complaintResults');
+  status.hidden = false;
+  status.textContent = complaintReport ? '正在更新筛选结果…' : '正在读取物流咨询数据…';
+  results.setAttribute('aria-busy','true');
+  try {
+    const report = await api('/api/complaints?' + qs({...readF(complaintFilters),tag}), {signal:read.signal, cache:'no-store'});
+    if (read.signal.aborted || VIEW !== 'complaints') return;
+    complaintReport = report.status === 'ready' ? report : null;
+    results.hidden = !complaintReport || (!report.monthly.length && !report.negativeComparison?.rows.length);
+    if (!complaintReport) {
+      $('#complaintSource').textContent = '';
+      status.textContent = '暂未导入物流咨询数据。';
+      return;
+    }
+    renderComplaints(report, tag);
+    status.hidden = report.monthly.length > 0;
+    status.textContent = status.hidden ? '' : '当前所属期和渠道没有匹配记录。';
+    if (jumpToComplaintMom && !results.hidden) {
+      jumpToComplaintMom = false;
+      const panel = $('#complaintChannelPanel');
+      panel.style.scrollMarginTop = $('.masthead').offsetHeight + 12 + 'px';
+      panel.scrollIntoView({block:'start'});
+    }
+  } catch {
+    if (read.signal.aborted || VIEW !== 'complaints') return;
+    results.hidden = true;
+    const retry = el('button','btn ghost sm','重试');
+    retry.onclick = () => run(loadComplaints);
+    status.replaceChildren('物流咨询数据暂时无法读取。 ', retry);
+  } finally {
+    if (complaintRead === read) results.removeAttribute('aria-busy');
+  }
+}
+
+function complaintCells(row) {
+  return [fmt(row.shipped), fmt(row.consultations), complaintRate(row.consultationsRate),
+    fmt(row.negative), complaintRate(row.negativeRate)].map(value => '<td>' + value + '</td>').join('');
+}
+
+function renderComplaints(report, selectedTag) {
+  const total = report.totalConsultations;
+  complaintFilters.month.setOptions(report.months.map(row => ({...row,t:row.v + (row.partial ? '（非完整月）' : '')})), total);
+  complaintFilters.channel.setOptions(report.channels.map(row => ({...row,t:row.v})), total);
+  $('#complaintSource').textContent = '数据至 ' + report.through + ' · 导入 ' + syncTime(report.importedAt);
+  $('#complaintClearChannel').hidden = !complaintFilters.channel.value.length;
+  const {summary, monthly, comparison} = report;
+  const comparisonNote = field => {
+    const delta = comparison?.[field];
+    return delta == null ? '' : `${comparison.month} 环比 ${delta > 0 ? '+' : ''}${delta.toFixed(2)} 个百分点`;
+  };
+  $('#complaintKpis').innerHTML = [
+    ['发货单量',fmt(summary.shipped),'','box','blue'],
+    ['咨询量',fmt(summary.consultations),'','list','blue'],
+    ['咨询率',complaintRate(summary.consultationsRate),comparisonNote('consultationsRate'),'chart','green'],
+    ['负向反馈量',fmt(summary.negative),'','alert','warn'],
+    ['负向反馈率',complaintRate(summary.negativeRate),comparisonNote('negativeRate'),'chart','warn'],
+  ].map(row => metricCard(...row)).join('');
+  const unfinished = monthly.filter(row => row.partial).map(row => row.key);
+  $('#complaintMonthlyPanel').hidden = !monthly.length;
+  $('#complaintPartialNote').hidden = !unfinished.length;
+  $('#complaintPartialNote').textContent = unfinished.join('、') + ' 非完整月';
+  const frequent = $('#complaintFrequent');
+  frequent.hidden = !report.problems.top.length;
+  frequent.innerHTML = '<strong>高频问题</strong>' + report.problems.top.map(row =>
+    `<button type="button" class="order-link" data-tag="${esc(row.label)}">${esc(row.label)}
+      <span class="tip">${fmt(row.consultations)} 条 · ${complaintRate(100 * row.consultations / report.problems.total)}</span></button>`).join('');
+  $('#complaintMonthRows').innerHTML = monthly.map(row =>
+    `<tr><th scope="row">${esc(row.key)}${row.partial ? '（非完整月）' : ''}</th>${complaintCells(row)}</tr>`).join('');
+  renderComplaintChannels(report.byChannel);
+  renderComplaintMom(report.negativeComparison);
+  renderComplaintTags(report.problems, selectedTag);
+  void drawComplaintCharts();
+}
+
+function renderComplaintChannels(rows) {
+  const key = complaintSortKey;
+  const ordered = [...rows].sort((a,b) => {
+    const missing = Number(a[key] == null) - Number(b[key] == null);
+    return missing || ((a[key] ?? 0) - (b[key] ?? 0)) * (complaintSortAscending ? 1 : -1) ||
+      a.key.localeCompare(b.key, 'zh-CN');
+  });
+  $('#complaintSort').querySelectorAll('[data-sort]').forEach(button => {
+    const th = button.closest('th');
+    if (button.dataset.sort === key) th.setAttribute('aria-sort', complaintSortAscending ? 'ascending' : 'descending');
+    else th.removeAttribute('aria-sort');
+  });
+  $('#complaintChannelRows').innerHTML = ordered.map(row =>
+    `<tr><td><button type="button" class="order-link" data-channel="${esc(row.key)}">${esc(row.key)}</button></td>${complaintCells(row)}</tr>`).join('');
+}
+
+function renderComplaintMom(comparison) {
+  const note = $('#complaintMomNote');
+  const table = $('#complaintMomTable');
+  const {month, previousMonth, previousReady, rows = []} = comparison || {};
+  table.hidden = !month || !rows.length;
+  if (table.hidden) $('#complaintMomFigure').hidden = true;
+  if (!month) {
+    note.textContent = '所选所属期没有完整月可比较。';
+    return;
+  }
+  if (!rows.length) {
+    note.textContent = '当前渠道在比较月份没有可用记录。';
+    return;
+  }
+  note.textContent = previousReady ? month + ' 对比 ' + previousMonth + ' · 比率下方为负向反馈量 / 发货单量' :
+    previousMonth + ' 暂无完整数据，先显示 ' + month + ' 的结果。';
+  $('#complaintMomBefore').textContent = previousMonth;
+  $('#complaintMomAfter').textContent = month;
+  $('#complaintMomSortHeader').setAttribute('aria-sort', complaintMomAscending ? 'ascending' : 'descending');
+  const metric = ({rate,negative,shipped}) => '<td>' + complaintRate(rate) +
+    (shipped != null || negative != null ? `<small class="cell-sub">${fmt(negative)} / ${fmt(shipped)}</small>` : '') + '</td>';
+  $('#complaintMomRows').innerHTML = sortComplaintMom(rows).map(row => {
+    const tone = row.change > 0 ? 'mom-up' : row.change < 0 ? 'mom-down' : '';
+    return `<tr><td><button type="button" class="order-link" data-channel="${esc(row.channel)}">${esc(row.channel)}</button></td>
+      ${metric(row.before)}${metric(row.after)}<td class="${tone}">${complaintMomChange(row.change)}</td></tr>`;
+  }).join('');
+  void drawComplaintMom();
+}
+
+function sortComplaintMom(rows) {
+  return [...rows].sort((a,b) =>
+    Number(a.change == null) - Number(b.change == null) ||
+    ((a.change ?? 0) - (b.change ?? 0)) * (complaintMomAscending ? 1 : -1) ||
+    a.channel.localeCompare(b.channel, 'zh-CN'));
+}
+
+function complaintMomChange(value) {
+  if (value == null) return '—';
+  const rounded = Number(value.toFixed(2));
+  return (rounded > 0 ? '+' : '') + rounded.toFixed(2);
+}
+
+async function drawComplaintMom() {
+  if (VIEW !== 'complaints' || complaintMode !== 'mom') return;
+  const figure = $('#complaintMomFigure');
+  const data = complaintReport?.negativeComparison;
+  const values = data?.rows.filter(row => row.change != null) || [];
+  if (!values.length) {
+    figure.hidden = true;
+    return;
+  }
+  try { await loadChartLibrary(); } catch { figure.hidden = true; return; }
+  if (data !== complaintReport?.negativeComparison || VIEW !== 'complaints' || complaintMode !== 'mom') return;
+  const rows = sortComplaintMom(values);
+  const limit = Math.max(...rows.map(row => Math.abs(row.change))) * 1.2 || 1;
+  const host = $('#complaintMomChart');
+  host.style.height = Math.max(156, rows.length * 24 + 68) + 'px';
+  figure.hidden = false;
+  const chart = initChart('complaintMomChart');
+  chart.resize();
+  const formatPeriod = (month, sample) =>
+    `${month}：${complaintRate(sample.rate)}（${fmt(sample.negative)} / ${fmt(sample.shipped)}）`;
+  chart.setOption({
+    animation: chartMotion, animationDuration: 220,
+    grid: {left: 8, right: 25, top: 8, bottom: 42, containLabel: true},
+    tooltip: {...chartTip, trigger: 'item', formatter: ({dataIndex}) => {
+      const row = rows[dataIndex];
+      if (!row) return '';
+      return `<strong>${esc(row.channel)}</strong><br>
+        ${formatPeriod(data.previousMonth, row.before)}<br>${formatPeriod(data.month, row.after)}<br>
+        环比 ${complaintMomChange(row.change)} 个百分点`;
+    }},
+    xAxis: {type: 'value', min: -limit, max: limit, name: '百分点', nameLocation: 'middle', nameGap: 28,
+      nameTextStyle: {color: chartTheme.muted},
+      axisLabel: {color: chartTheme.muted, showMinLabel: false, showMaxLabel: false},
+      splitLine: {lineStyle: {color: chartTheme.grid}}},
+    yAxis: {type: 'category', inverse: true, data: rows.map(row => row.channel),
+      axisTick: {show: false}, axisLine: {show: false},
+      axisLabel: {color: chartTheme.ink, width: 148, overflow: 'truncate', interval: 0}},
+    series: [{type: 'bar', barMaxWidth: 13, data: rows.map(row => ({
+      value: row.change,
+      itemStyle: {color: row.change > 0 ? themeColor('--signal-rose') : chartTheme.accent},
+      label: {show: true, position: row.change < 0 ? 'left' : 'right', color: chartTheme.ink,
+        formatter: complaintMomChange(row.change)},
+    })), markLine: {silent: true, symbol: 'none', label: {show: false},
+      lineStyle: {color: chartTheme.muted, type: 'solid'}, data: [{xAxis: 0}]}}],
+  }, true);
+  chart.off('click');
+  chart.on('click', 'series.bar', ({dataIndex}) => selectComplaintChannel(rows[dataIndex].channel));
+}
+
+function renderComplaintTags(problems, selectedTag) {
+  const select = $('#complaintTag');
+  const options = [...problems.options];
+  if (selectedTag && !options.includes(selectedTag)) options.push(selectedTag);
+  select.replaceChildren(new Option('全部问题标签',''), ...options.map(tag => new Option(tag, tag)));
+  select.value = selectedTag;
+  const hasOther = problems.rows.some(row => row.other > 0);
+  const columns = ['问题标签','咨询量','占全部咨询', ...problems.channels, ...(hasOther ? ['其他渠道'] : [])];
+  $('#complaintTagColumns').innerHTML = '<tr>' + columns.map(value =>
+    `<th scope="col">${esc(value)}</th>`).join('') + '</tr>';
+  $('#complaintTagRows').innerHTML = problems.rows.map(row =>
+    `<tr><td><button type="button" class="order-link" data-tag="${esc(row.label)}">${esc(row.label)}</button></td>
+      <td>${fmt(row.consultations)}</td><td>${complaintRate(row.share)}</td>${row.channels.map(value => '<td>' + fmt(value) + '</td>').join('')}
+      ${hasOther ? '<td>' + fmt(row.other) + '</td>' : ''}</tr>`).join('') ||
+    blankRow(columns.length, '当前筛选没有匹配的问题标签');
+  $('#complaintTagScope').textContent = '占比以当前所属期和渠道的全部咨询为分母' +
+    (hasOther ? ' · 单列展示咨询量最多的 5 个渠道' : '');
+  $('#complaintTagPlot').hidden = !problems.trend.length;
+}
+
+async function drawComplaintCharts() {
+  const data = complaintReport;
+  if (!data?.monthly.length || VIEW !== 'complaints') return;
+  try { await loadChartLibrary(); } catch { return; }
+  if (data !== complaintReport || VIEW !== 'complaints' || $('#complaintResults').hidden) return;
+  const series = [{name:'咨询',color:chartTheme.accent}, {name:'负向反馈',color:chartTheme.volume}];
+  const draw = (id, rows, stats, type, formatter) => {
+    const chart = initChart(id);
+    const base = winitTrendOptions(rows, 'month', formatter);
+    chart.setOption({...base, xAxis:{...base.xAxis, axisLabel:{...base.xAxis.axisLabel,showMaxLabel:true}},
+      legend:{...base.legend, show:stats.length > 1},
+      tooltip:{...base.tooltip, valueFormatter:formatter},
+      series:stats.map(item => ({name:item.name,type,data:rows.map(row => row[item.field]),
+        itemStyle:{color:item.color}, barMaxWidth:24, symbolSize:6, connectNulls:false,
+        ...(type === 'line' ? {lineStyle:{width:2,type:item.dash ? 'dashed' : 'solid'}} : {}),
+        ...(item.showValues ? {
+          label:{show:true, position:'bottom', distance:5, color:chartTheme.ink, fontSize:11,
+            formatter:({value}) => value == null ? '' : formatter(value)},
+          labelLayout:({dataIndex, rect, labelRect}) => {
+            const stagger = chart.getWidth() < rows.length * 40 && dataIndex % 2 ? 18 : 0;
+            const baseline = chart.convertToPixel({yAxisIndex:0}, 0);
+            const dy = labelRect.y + labelRect.height + stagger > baseline
+              ? rect.y - labelRect.y - labelRect.height - 5 - stagger
+              : stagger;
+            return {dy, hideOverlap:true};
+          },
+        } : {})})),
+    }, true);
+  };
+  const months = data.monthly.map(row => ({...row,start:row.key}));
+  draw('complaintVolume', months, [
+    {...series[0],name:'咨询量',field:'consultations'}, {...series[1],name:'负向反馈量',field:'negative'},
+  ], 'bar', fmt);
+  draw('complaintRate', months, [
+    {...series[0],name:'咨询率',field:'consultationsRate'},
+    {...series[1],name:'负向反馈率',field:'negativeRate',dash:true,color:chartTheme.muted,showValues:true},
+  ], 'line', complaintRate);
+  if (data.problems.trend.length) {
+    const rows = data.problems.trend.map(row => ({...row,start:row.month}));
+    draw('complaintTagPlot', rows, [{...series[0],name:'咨询量',field:'consultations'}], 'bar', fmt);
+  }
+  resizeVisibleCharts();
+}
+
+/* ================= 库存与库龄 ================= */
+let winitMode = 'stock';
+let winitPage = 1;
+let winitPageSize = 40;
+let winitRead;
+let winitAgeRead;
+let winitInventoryFilters;
+let winitFeeFilters;
+let winitAgeReport;
+let winitAgePaintedQuery;
+let winitFeeReport;
+let winitFeeScope = '';
+let winitFeeRead;
+let initialFeeRead;
+let winitFeePage = 1;
+let winitFeePageSize = 40;
+let winitAgePeriod = 'week';
+let winitFeePeriod = 'week';
+let feeChannelKey = '';
+let feeChannelPicker;
+const feeSummaryTtl = 12 * 60 * 60 * 1000;
+const feeChannelDimensions = {lastmile:'C 端渠道', channel:'当前渠道', group:'自定义渠道', provider:'后台物流商'};
+const winitAgeLabels = ['0–30 天', '31–60 天', '61–90 天', '91–180 天', '181 天及以上'];
+const winitStatusText = {
+  restricted: '请在登录模式下查看万邑通数据',
+  unconfigured: '等待配置万邑通授权',
+  waiting: '等待首次同步万邑通数据',
+  unmatched: '暂未匹配到万邑通出库单',
+  ambiguous: '运单匹配到多个记录，待核对',
+  unbilled: '已匹配万邑通出库单，等待可归属的结算明细',
+  shared: '存在待拆分的费用，暂未计入本单',
+  not_applicable: '暂无已关联的履约费用',
+};
+
+function setWinitMode(mode) {
+  winitMode = mode;
+  winitPage = 1;
+  const age = mode === 'age';
+  $('#winitModes').querySelectorAll('button').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
+  for (const key of ['bucket', 'currency', 'returns']) {
+    winitInventoryFilters[key].closest('.filter-select').hidden = key === 'returns' ? age : !age;
+  }
+  const search = winitInventoryFilters.q;
+  search.placeholder = age ? '搜索 SKU、商品或条码' : '搜索 SKU 或商品';
+  search.setAttribute('aria-label', search.placeholder);
+  if (!age) $('#winitAgeTrends').hidden = true;
+  $('#winitDataTitle > span:last-child').textContent = age ? '万邑通计费库龄明细' : '万邑通库存明细';
+}
+
+function setupWinitControls(route) {
+  winitInventoryFilters = makeFilters($('#winitFilters'), [
+    quickDateFilter('days'), {type:'time-range', dateOnly:true},
+    {type:'multi', key:'warehouse', label:'仓库', options:[], total:0},
+    {key:'bucket', label:'库龄', defaultLabel:'全部库龄', options:winitAgeLabels.map((t,i) => ({v:String(i),t}))},
+    {key:'currency', label:'原币币种', defaultLabel:'自动币种'},
+    {key:'returns', label:'库存类型', defaultLabel:'全部库存类型', options:[{v:'N',t:'正常库存'},{v:'Y',t:'退货库存'}]},
+    {type:'text', key:'q', label:'搜索 SKU 或商品', w:192},
+  ], () => run(refreshWinitInventory));
+  winitInventoryFilters.q.maxLength = 120;
+  setWinitMode(route === 'inventory-age' ? 'age' : 'stock');
+  $('#winitRefresh').onclick = () => run(() => Promise.all([loadWinitInventory(), loadWinitAgeTrend()]));
+  const drillChannel = key => {
+    feeChannelKey = key;
+    winitFeePage = 1;
+    run(loadWinitFeesReport);
+  };
+  feeChannelPicker = setupChannelSearch($('#feeTrendChannel'), '费用趋势渠道', drillChannel);
+  $('#feeChannelRows').onclick = event => {
+    const button = event.target.closest('[data-fee-channel]');
+    if (button) {
+      drillChannel(button.dataset.feeChannel);
+      $('#winitFeeReport').scrollIntoView({block:'start'});
+    }
+  };
+  $('#feeChannelClear').onclick = () => drillChannel('');
+  $('#winitFeeLedger').onclick = event => {
+    const button = event.target.closest('[data-fee-order]');
+    if (button) run(() => openOrder(button.dataset.feeOrder, button));
+  };
+  $('#winitModes').onclick = event => {
+    const button = event.target.closest('[data-mode]');
+    if (!button || button.dataset.mode === winitMode) return;
+    setWinitMode(button.dataset.mode);
+    history.replaceState(null, '', winitMode === 'age' ? '#inventory-age' : '#inventory');
+    run(refreshWinitInventory);
+  };
+  for (const [id, select] of [
+    ['winitAgePeriod', period => { winitAgePeriod = period; renderWinitAgeTrends(); }],
+    ['winitFeePeriod', period => { winitFeePeriod = period; renderWinitFeeTrends(); }],
+  ]) {
+    const group = $('#' + id);
+    group.onclick = event => {
+      const button = event.target.closest('[data-winit-period]');
+      if (!button) return;
+      for (const child of group.querySelectorAll('button')) setSwitchChoice(child, child === button);
+      select(button.dataset.winitPeriod);
+    };
+  }
+}
+
+async function loadFeeFilters() {
+  if (winitFeeFilters) return;
+  if (!META && defaultFilterPreset('fulfillment-fees')) await loadMeta();
+  if (winitFeeFilters || VIEW !== 'fees') return;
+  const host = $('#winitFeeFilters');
+  let dimension = 'lastmile';
+  const reload = (_, reason) => {
+    const next = winitFeeFilters.dimension.value;
+    if (next !== dimension || reason === 'reset') feeChannelKey = '';
+    dimension = next;
+    winitFeePage = 1;
+    updateDateOptions(winitFeeFilters, winitFeeFilters.date_basis.value);
+    run(loadWinitFeesReport);
+  };
+  winitFeeFilters = makeFilters(host, [
+    {type:'text', key:'q', label:'履约单 / 运单 / 订单 / 平台单', w:264},
+    ...commonDateFilters(),
+    {key:'dimension', label:'比较渠道', defaultValue:'lastmile',
+      options:Object.entries(feeChannelDimensions).map(([v,t]) => ({v,t}))},
+    {key:'currency', label:'原币币种', defaultLabel:'全部币种'},
+    {type:'multi', key:'charge', label:'费用项', options:[], total:0},
+  ], reload);
+  winitFeeFilters.q.maxLength = 120;
+  updateDateOptions(winitFeeFilters, winitFeeFilters.date_basis.value);
+  attachFilterPresets('fulfillment-fees', '履约费用', host, winitFeeFilters, {onApply:reload});
+}
+
+function loadFeeFilterOptions() {
+  const status = $('#winitFeeMetaStatus');
+  return loadMeta().then(() => { status.hidden = true; }).catch(error => {
+    if (VIEW === 'fees') {
+      status.hidden = false;
+      feeRetry(status, '筛选选项暂时无法读取。', loadFeeFilterOptions);
+    }
+    throw error;
+  });
+}
+
+function readWinitFilters(refs) {
+  const result = readF(refs);
+  if (result.days === 'custom') result.days = '0';
+  return result;
+}
+
+function fillWinitCurrencies(input, currencies, allCurrencies = false) {
+  const selected = input.value;
+  const defaultLabel = allCurrencies ? '全部币种' : currencies[0] ? `自动币种（${currencies[0]}）` : '自动币种';
+  input.replaceChildren(new Option(defaultLabel, ''),
+    ...[...new Set([...currencies, selected].filter(Boolean))].map(code => new Option(code, code)));
+  input.value = selected;
+}
+
+function winitInventoryQuery() {
+  const filters = readWinitFilters(winitInventoryFilters);
+  if (winitMode === 'age') delete filters.returns;
+  else delete filters.currency;
+  return filters;
+}
+
+function refreshWinitInventory() {
+  winitPage = 1;
+  return Promise.all([loadWinitInventory(), loadWinitAgeTrend()]);
+}
+
+async function loadWinitInventory() {
+  if (VIEW !== 'inventory') return;
+  winitRead?.abort();
+  const read = winitRead = new AbortController();
+  const age = winitMode === 'age';
+  const filters = winitInventoryQuery();
+  delete filters.currency;
+  const labels = age ? ['SKU / 商品', '仓库', '上架日期', '库龄', '计费库存', '仓租', '类型'] :
+    ['SKU / 商品', '仓库', '在库', '可用', '待出库', '冻结', '在途入库', 'DOI'];
+  $('#winitHead').innerHTML = `<tr>${labels.map(label => `<th scope="col">${label}</th>`).join('')}</tr>`;
+  $('#winitBody').innerHTML = blankRow(labels.length, '正在加载…');
+  $('#winitStatus').textContent = '';
+  $('#winitPager').hidden = $('#winitAgeChart').hidden = true;
+  let result;
+  try {
+    result = await api('/api/winit/inventory?' + qs({mode:winitMode, ...filters}, winitPage, winitPageSize),
+      {signal:read.signal, cache:'no-store'});
+  } catch (error) {
+    if (read.signal.aborted) return;
+    $('#winitBody').innerHTML = blankRow(labels.length, '万邑通数据读取失败，请刷新重试');
+    return;
+  }
+  if (read.signal.aborted || VIEW !== 'inventory') return;
+  if (result.status !== 'ready') {
+    $('#winitBody').innerHTML = blankRow(labels.length, winitStatusText[result.status] || '暂无数据');
+    $('#winitStatus').textContent = result.syncFailed ? '同步异常，请核对万邑通授权和仓库配置' : '';
+    return;
+  }
+  const warehouses = result.warehouses.map(row => {
+    const name = row.name && row.name !== row.warehouse ? `${row.name}（${row.warehouse}）` : row.warehouse;
+    const lastDate = age && !row.rows && row.lastDate ? ` · 有记录至 ${row.lastDate}` : '';
+    return {v:row.warehouse, t:name + lastDate, n:row.rows};
+  });
+  winitInventoryFilters.warehouse.setOptions(warehouses, age ? warehouses.reduce((sum, row) => sum + row.n, 0) : result.total);
+  if (age) fillWinitCurrencies(winitInventoryFilters.currency, result.currencies);
+  $('#winitStatus').textContent = [
+    result.date && `${age ? '计费日期' : '库存日期'} ${result.date}`,
+    result.syncedAt && `最近成功同步 ${syncTime(result.syncedAt)}`,
+    result.syncFailed && '同步异常，显示最近成功数据',
+  ].filter(Boolean).join(' · ');
+  $('#winitBody').innerHTML = result.rows.map(row => `
+    <tr><td><b>${esc(row.sku) || (age && row.barcode ? `条码 ${esc(row.barcode)}` : '—')}</b>
+    ${row.name && row.name !== row.sku ? `<div class="cell-sub">${esc(row.name)}</div>` : ''}
+    ${!age && [row.specification, row.returns === 'Y' ? '退货库存' : ''].filter(Boolean).length ?
+      `<div class="cell-sub">${esc([row.specification, row.returns === 'Y' ? '退货库存' : ''].filter(Boolean).join(' · '))}</div>` : ''}</td>
+    <td>${esc(row.warehouse_name || row.warehouse)}</td>
+    ${age ? `<td>${esc(row.shelved) || '—'}</td><td>${fmt(row.age)} 天</td><td>${fmt(row.units)}</td>
+      <td>${esc(row.currency)} ${esc(row.amount)}</td><td>${row.adjustment ? '重算' : '计费'}</td>` :
+      ['onhand', 'available', 'pending', 'frozen', 'inbound'].map(key => `<td>${fmt(row[key])}</td>`).join('') +
+        `<td>${row.doi == null ? '—' : row.doi.toLocaleString('zh-CN', {maximumFractionDigits:2})}</td>`}</tr>
+  `).join('') || blankRow(labels.length, '没有符合条件的明细');
+  if (age && result.distribution.some(Boolean)) {
+    const max = Math.max(...result.distribution);
+    $('#winitAgeBars').innerHTML = winitAgeLabels.map((label, index) => {
+      const count = result.distribution[index];
+      return `<div class="winit-age-bar"><span>${label}</span><div class="rank-track" aria-hidden="true">
+        <span style="width:${count / max * 100}%"></span></div><b>${fmt(count)} 件</b></div>`;
+    }).join('');
+    $('#winitAgeChart').hidden = false;
+  }
+  winitPage = result.page;
+  $('#winitPager').hidden = !result.total;
+  pager($('#winitPager'), result.total, winitPage, winitPageSize, page => {
+    winitPage = page;
+    run(loadWinitInventory);
+  }, {sizes:[20, 40, 100], changeSize:size => {
+    winitPageSize = size;
+    winitPage = 1;
+    run(loadWinitInventory);
+  }});
+}
+
+function winitMoney(value, currency, exact = false) {
+  if (value == null) return '—';
+  const display = exact ? String(value).replace(/^-?\d+/, whole => whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')) :
+    Number(value).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:4});
+  return [currency, display].filter(Boolean).join(' ');
+}
+
+function winitPeriodLabel(row, period) {
+  if (period === 'month') return row.start.slice(0, 7);
+  if (period === 'week') return `${row.start.slice(5)}–${row.end.slice(5)}`;
+  return row.start.slice(5);
+}
+
+function winitChange(value, percent = true) {
+  return value == null ? '—' : (value > 0 ? '+' : '') + (percent ? value.toFixed(1) + '%' : fmt(value));
+}
+
+function winitTrendOptions(rows, period, formatter, periodLabel = winitPeriodLabel) {
+  return {
+    animation:chartMotion, animationDuration:220,
+    grid:{left:8, right:12, top:34, bottom:8, containLabel:true},
+    tooltip:{...chartTip, trigger:'axis'},
+    legend:{top:0, textStyle:{color:chartTheme.muted}},
+    xAxis:{type:'category', data:rows.map(row => periodLabel(row, period) + (row.partial ? '*' : '')),
+      axisTick:{show:false}, axisLabel:{hideOverlap:true,color:chartTheme.muted}},
+    yAxis:{type:'value', axisLabel:{color:chartTheme.muted,formatter}, splitLine:{lineStyle:{color:chartTheme.grid}}},
+  };
+}
+
+function winitMoneyLine(name, rows, currency, moneyFormat = winitMoney) {
+  return {name, type:'line', smooth:0.24, symbol:'circle', symbolSize:5, connectNulls:false,
+    data:rows.map(row => row.amount == null ? null : Number(row.amount)), itemStyle:{color:chartTheme.accent},
+    label:{show:rows.length <= 16, distance:8, formatter:({value}) => Number(value).toLocaleString('zh-CN', {
+      minimumFractionDigits:moneyFormat === winitMoney ? 0 : 2, maximumFractionDigits:2,
+    })},
+    labelLayout:{hideOverlap:true}, tooltip:{valueFormatter:value => moneyFormat(value, currency)}};
+}
+
+async function loadWinitAgeTrend() {
+  winitAgeRead?.abort();
+  if (VIEW !== 'inventory' || winitMode !== 'age') return;
+  const read = winitAgeRead = new AbortController();
+  const query = qs(winitInventoryQuery());
+  if (query !== winitAgePaintedQuery || !winitAgeReport) {
+    winitAgeReport = null;
+    showWinitAgeTrend('正在读取仓租与库龄趋势…');
+  } else renderWinitAgeTrends();
+  void loadChartLibrary().catch(() => {});
+  try {
+    const data = await api('/api/winit/age-analysis?' + query, {signal:read.signal, cache:'no-store'});
+    if (read.signal.aborted || VIEW !== 'inventory' || winitMode !== 'age') return;
+    winitAgeReport = data.status === 'ready' ? data : null;
+    winitAgePaintedQuery = query;
+    if (winitAgeReport) renderWinitAgeTrends();
+    else showWinitAgeTrend(winitStatusText[data.status] || '暂无仓租与库龄趋势');
+  } catch {
+    if (!read.signal.aborted && VIEW === 'inventory' && winitMode === 'age') {
+      winitAgeReport = null;
+      showWinitAgeTrend('仓租与库龄趋势读取失败，请刷新重试');
+    }
+  }
+}
+
+function showWinitAgeTrend(message = '') {
+  $('#winitAgeTrends').hidden = false;
+  $('#winitAgeTrendMessage').textContent = message;
+  $('#winitAgeTrendMessage').hidden = !message;
+  $('#winitAgeTrendContent').hidden = Boolean(message);
+}
+
+function renderWinitAgeTrends() {
+  if (VIEW !== 'inventory' || winitMode !== 'age' || !winitAgeReport) return;
+  const report = winitAgeReport;
+  const rows = report.schedule[winitAgePeriod];
+  if (!rows.some(row => row.observed)) {
+    showWinitAgeTrend('没有符合条件的仓租与库龄记录');
+    return;
+  }
+  showWinitAgeTrend();
+  $('#winitAgeTrendRows').innerHTML = rows.slice().reverse().map(row => `<tr>
+    <th scope="row">${winitPeriodLabel(row, winitAgePeriod)}${row.partial ? ' · 部分' : ''}</th>
+    <td>${row.observed} / ${row.days}</td><td>${esc(winitMoney(row.amount, report.currency))}</td><td>${winitChange(row.change)}</td>
+    <td>${row.snapshotDay || '—'}</td><td>${fmt(row.units)}</td><td>${winitChange(row.unitsChange, false)}</td></tr>`).join('');
+  void drawWinitTrends('age');
+}
+
+async function loadWinitFeesReport(ledgerOnly = false) {
+  if (VIEW !== 'fees') return;
+  winitFeeRead?.abort();
+  const read = winitFeeRead = new AbortController();
+  const status = $('#winitFeeStatus');
+  let liveFailure;
+  if (!winitFeeReport) status.textContent = '正在读取履约费用…';
+  $('#winitFeeReport').setAttribute('aria-busy', 'true');
+  if (!winitFeeReport) loadChartLibrary().catch(() => {});
+  try {
+    await loadFeeFilters();
+    if (read.signal.aborted || VIEW !== 'fees' || !winitFeeFilters) return;
+    if (!META) {
+      const options = loadFeeFilterOptions();
+      const quickRange = winitFeeFilters.range_days.value;
+      if (quickRange && quickRange !== 'custom') await options;
+      else options.catch(() => {});
+    }
+    if (read.signal.aborted || VIEW !== 'fees') return;
+    const filters = readTimedFilters(winitFeeFilters);
+    filters.channel_key = feeChannelKey ||
+      (filters.dimension === 'lastmile' && filters.lastmile?.length === 1 ? filters.lastmile[0] : '');
+    filters.currency ||= 'all';
+    const scope = feeReportPath(filters);
+    ledgerOnly = ledgerOnly && scope === winitFeeScope && Boolean(winitFeeReport?.ledgerVersion);
+    $('#winitFeeReport').setAttribute('aria-busy', String(!ledgerOnly));
+    if (ledgerOnly) {
+      filters.ledger_only = 'true';
+      filters.ledger_version = winitFeeReport.ledgerVersion;
+    }
+    const path = feeReportPath(filters, winitFeePage, winitFeePageSize);
+    const cached = !ledgerOnly && !filters.q ? reportRecord(scope) : null;
+    const preload = initialFeeRead;
+    initialFeeRead = null;
+    const matchingPreload = preload?.path === path;
+    if (matchingPreload) read.signal.addEventListener('abort', () => preload.controller.abort(), {once:true});
+    else preload?.controller.abort();
+    let acceptInitialSummary = true;
+    if (ledgerOnly) {
+      status.textContent = '正在读取费用明细…';
+    } else if (winitFeeScope !== scope && cached && Date.now() - cached.at < feeSummaryTtl) {
+      renderWinitFeeCachedSummary(cached.data, scope, cached.at, '汇总缓存');
+    } else if (winitFeeReport) {
+      status.textContent = '正在更新费用 · 下方为上次结果';
+    }
+    if (!winitFeeReport && ME.openTest && scope === defaultFeePath()) {
+      const summary = matchingPreload ? preload.summary : requestInitialFeeSummary(read.signal);
+      void summary.then(data => {
+        if (data?.status === 'ready' && !winitFeeReport && acceptInitialSummary && !read.signal.aborted && VIEW === 'fees') {
+          renderWinitFeeCachedSummary(data, scope, Date.parse(data.feeSnapshotAt), '汇总快照');
+          if (liveFailure) renderWinitFeeFailure(liveFailure, ledgerOnly);
+        }
+      }).catch(() => {});
+    }
+    const signal = AbortSignal.any([read.signal, AbortSignal.timeout(22_000)]);
+    const data = await (matchingPreload ? preload.response.then(readApiResponse) : api(path, {signal, cache:'no-store'}));
+    acceptInitialSummary = false;
+    if (read.signal.aborted || VIEW !== 'fees') return;
+    if (data.status !== 'ready') {
+      status.textContent = winitStatusText[data.status] || '暂无费用';
+      $('#winitFeeLedger').innerHTML = blankRow(7, '暂无费用明细');
+      $('#feeChannelReport').hidden = $('#winitFeeKpis').hidden = $('#winitFeeReport').hidden = $('#winitFeePager').hidden = true;
+      winitFeeReport = null;
+      winitFeeScope = '';
+      return;
+    }
+    if (ledgerOnly && !Object.hasOwn(data, 'orders')) {
+      status.textContent = winitFeeRangeText(winitFeeReport);
+      renderWinitFeeLedger(data);
+      return;
+    }
+    renderWinitFeeSummary(data, scope);
+    status.textContent = winitFeeRangeText(data);
+    renderWinitFeeLedger(data);
+    if (!filters.q) {
+      const {start, end, currencies, channelKey, channelOptions, charges, orders, billed, total, usd, usdTrend, usdCny, unconvertedCurrencies} = data;
+      const channels = data.channels.map(({key, orders, billed, usd}) => ({key, orders, billed, usd}));
+      persistReport(scope, {at:Date.now(), revision:dataRevision, data:{
+        start, end, currencies, channelKey, channelOptions, charges, orders, billed, total, usd, usdTrend, usdCny, unconvertedCurrencies, channels,
+      }});
+    }
+  } catch (error) {
+    if (!read.signal.aborted && VIEW === 'fees') {
+      liveFailure = error;
+      renderWinitFeeFailure(error, ledgerOnly);
+    }
+  } finally {
+    if (winitFeeRead === read) $('#winitFeeReport').setAttribute('aria-busy', 'false');
+  }
+}
+
+function renderWinitFeeFailure(error, ledgerOnly) {
+  const message = error.name === 'TimeoutError' ? '读取实时费用超时。' : '实时费用暂时无法读取。';
+  const previous = winitFeeReport?.cachedAt
+    ? ` 下方为 ${syncTime(new Date(winitFeeReport.cachedAt).toISOString())} 的${winitFeeReport.cacheSource}。`
+    : winitFeeReport ? ' 下方为上次成功读取的结果。' : '';
+  feeRetry($('#winitFeeStatus'), message + previous, () => loadWinitFeesReport(ledgerOnly));
+  if (winitFeeReport && !winitFeeReport.ledgerVersion) {
+    $('#winitFeeLedger').innerHTML = blankRow(7, '实时费用明细暂时无法读取');
+  }
+}
+
+function requestInitialFeeSummary(signal) {
+  return fetch('/api/fulfillment-costs/initial', {
+    credentials:'same-origin', cache:'no-store', signal:AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+  }).then(response => response.ok ? response.json() : null).catch(() => null);
+}
+
+function renderWinitFeeCachedSummary(data, scope, at, source) {
+  renderWinitFeeSummary({...data, cachedAt:at, cacheSource:source}, scope);
+  $('#winitFeePager').hidden = true;
+  $('#winitFeeLedger').innerHTML = blankRow(7, '正在读取实时费用明细…');
+  $('#winitFeeStatus').textContent = `${winitFeeRangeText(data)} · ${source} ${syncTime(new Date(at).toISOString())} · 正在更新`;
+}
+
+function feeRetry(host, message, retry) {
+  const button = el('button', 'btn ghost sm', '重试');
+  button.type = 'button';
+  button.onclick = () => run(retry);
+  host.replaceChildren(message + ' ', button);
+}
+
+function renderWinitFeeSummary(data, scope) {
+  winitFeeReport = data;
+  winitFeeScope = scope;
+  fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
+  winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);
+  $('#winitFeeKpis').innerHTML = [
+    ['履约单量',esc(fmt(data.orders)),'box','blue'],
+    ['已匹配费用',esc(fmt(data.billed)),'check','cyan'],
+    ['履约费用净额',feeUsdKpi(data.usd?.net),'chart','green'],
+    ['尾程运费净额',feeUsdKpi(data.usd?.shipping),'truck','blue'],
+    ['单均履约费用',esc(feeUsd(data.usd?.average)),'chart','green'],
+  ].map(([label,value,name,tone]) => metricCard(label,value,'',name,tone)).join('');
+  $('#winitFeeKpis').hidden = !data.orders;
+  renderFeeChannels(data);
+  renderWinitFeeTrends();
+}
+
+function feeReportPath(filters, page, size) {
+  return reportPath('/api/fulfillment-costs?' + qs(filters, page, size));
+}
+
+function defaultFeePath(page, size) {
+  return feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, page, size);
+}
+
+function winitFeeRangeText(data) {
+  if (!data) return '';
+  return [
+    data.start && data.end && `${dateBasisLabel[winitFeeFilters.date_basis.value] || '出库时间'} ${data.start} 至 ${data.end}（北京时间）`,
+    data.usdCny && `1 USD = ${data.usdCny} CNY`,
+    data.unconvertedCurrencies?.length && `待设置汇率 ${data.unconvertedCurrencies.join('、')}`,
+    !data.billed && data.orders && '当前筛选暂无可关联的费用',
+  ].filter(Boolean).join(' · ');
+}
+
+function feeChannelName(key) {
+  return key === '__ungrouped__' ? '未归组' : key === '__empty__' ? '未记录' : key;
+}
+
+function feeSourceName(source) {
+  return {winit:'万邑通', yunexpress:'云途'}[source] || source;
+}
+
+const feeUsd = value => value == null ? '—' : 'USD ' + Number(value).toLocaleString('zh-CN', {
+  minimumFractionDigits:2, maximumFractionDigits:2,
+});
+
+function feeUsdKpi(value) {
+  const exact = esc(feeUsd(value));
+  if (Math.abs(Number(value)) < 10_000) return exact;
+  const amount = (Number(value) / 10_000).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  return `<span title="${exact}">${amount}<small> 万美元</small></span>`;
+}
+
+function renderFeeChannels(data) {
+  $('#feeChannelReport').hidden = false;
+  $('#feeChannelHeading').textContent = feeChannelDimensions[winitFeeFilters.dimension.value];
+  $('#feeChannelClear').hidden = !feeChannelKey;
+  const keys = [...new Set([...(data.channelOptions || data.channels.map(row => row.key)), data.channelKey].filter(Boolean))];
+  feeChannelPicker.setOptions([{label:'全部渠道', value:''}, ...keys.map(key => ({label:feeChannelName(key), value:key}))],
+    data.channelKey || '');
+  $('#feeChannelRows').innerHTML = data.channels.map(row => `<tr>
+    <th scope="row"><button type="button" class="fee-analysis-link" data-fee-channel="${esc(row.key)}">${esc(feeChannelName(row.key))}</button></th>
+    <td>${fmt(row.orders)}</td><td>${fmt(row.billed)}</td><td>${fmt1(100 * row.billed / row.orders)}%</td>
+    <td>${esc(feeUsd(row.usd?.net))}</td><td>${esc(feeUsd(row.usd?.average))}</td>
+  </tr>`).join('') || blankRow(6, '没有符合条件的履约单');
+}
+
+function renderWinitFeeLedger(data) {
+  $('#winitFeeLedger').innerHTML = data.rows.map(row => `<tr>
+    <td><button type="button" class="fee-analysis-link mono" data-fee-order="${esc(row.order_no)}">${esc(row.order_no)}</button><div class="cell-sub">${esc(row.waybill) || '—'}</div></td>
+    <td>${esc(feeChannelName(row.channel))}</td><td>${esc(row.warehouse) || '—'}<div class="cell-sub">${esc(platformName(row.platform))}</div></td>
+    <td>${esc(feeSourceName(row.source))}<div class="cell-sub">${esc(row.outbound) || '—'}</div></td>
+    <td>${esc(row.charged_at)}</td><td>${esc(row.name || row.charge)}${row.adjustment ? ' · 调整' : ''}</td>
+    <td>${esc(feeUsd(row.amountUsd))}</td></tr>`).join('') || blankRow(7, '暂无已关联的费用明细');
+  winitFeePage = data.page;
+  $('#winitFeePager').hidden = !data.total;
+  pager($('#winitFeePager'), data.total, winitFeePage, winitFeePageSize, page => {
+    winitFeePage = page;
+    run(() => loadWinitFeesReport(true));
+  }, {sizes:[20,40,100], changeSize:size => {
+    winitFeePageSize = size;
+    winitFeePage = 1;
+    run(() => loadWinitFeesReport(true));
+  }});
+}
+
+function renderWinitFeeTrends() {
+  if (VIEW !== 'fees') return;
+  const data = winitFeeReport?.usdTrend;
+  const rows = data?.schedule[winitFeePeriod] || [];
+  const channel = winitFeeReport?.channelKey;
+  $('#winitFeeReport').hidden = !winitFeeReport;
+  $('#winitFeeTrendTitle').textContent = channel ? `${feeChannelName(channel)} 单均费用趋势` : '履约费用趋势';
+  $('#winitFeeTrendContent').hidden = !rows.length;
+  $('#winitFeeTrendEmpty').hidden = !!rows.length;
+  if (!rows.length) return;
+  const charges = data.breakdown.filter(row => row.average != null)
+    .sort((a,b) => Math.abs(Number(b.average)) - Math.abs(Number(a.average)));
+  const peak = Math.max(0.01, ...charges.map(row => Math.abs(Number(row.average))));
+  $('#winitFeeBreakdown').innerHTML = charges.map(row => `<div title="${esc(`${row.name} · ${fmt(row.billed)} 票 · 净额 ${feeUsd(row.amount)}`)}">
+    <span>${esc(row.name)}</span>
+    <span class="rank-track" aria-hidden="true"><span class="${Number(row.amount) < 0 ? 'credit' : ''}"
+      style="width:${Math.abs(Number(row.average)) / peak * 100}%"></span></span><b>${esc(feeUsd(row.average))}</b>
+  </div>`).join('') || '<p class="tip">暂无单票费用数据</p>';
+  const headings = channel ? ['履约单周期', '已计费 / 履约单量', '费用覆盖率', '单均费用', '较上期 / 单', '单均环比', '费用净额'] :
+    ['履约单周期', '有费用记录的天数 / 周期天数', '履约费用净额', '环比'];
+  $('#winitFeeTrendHead').innerHTML = headings.map(text => `<th scope="col">${text}</th>`).join('');
+  $('#winitFeeTrendRows').innerHTML = rows.slice().reverse().map(row => {
+    const cells = channel ? [
+      `${fmt(row.billed)} / ${fmt(row.orders)}`,
+      row.orders ? `${fmt1(100 * row.billed / row.orders)}%` : '—',
+      feeUsd(row.average),
+      row.averageDelta == null ? '—' : `${Number(row.averageDelta) > 0 ? '+' : Number(row.averageDelta) < 0 ? '−' : ''}${feeUsd(Math.abs(row.averageDelta))}`,
+      winitChange(row.averageChange),
+      feeUsd(row.amount),
+    ] : [`${row.observed} / ${row.days}`, feeUsd(row.amount), winitChange(row.change)];
+    const partial = channel ? row.pricePartial : row.partial;
+    return `<tr><th scope="row" title="${row.start} 至 ${row.end}">${feePeriodLabel(row, winitFeePeriod)}${partial ? ' · 部分' : ''}</th>
+      ${cells.map(value => `<td>${esc(value)}</td>`).join('')}</tr>`;
+  }).join('');
+  const period = winitFeePeriod;
+  const canCompare = rows.some(row => row.averageDelta != null);
+  $('#winitFeeTrendNote').textContent = channel ?
+    '单均费用按可折算成美元的已计费履约单计算。环比仅比较相邻完整周期，费用覆盖率差异会影响比较。'
+      + (canCompare ? '' : ` ${period === 'month' ? '选择包含至少两个相邻完整月份的日期范围。' : '当前筛选暂无可比较的相邻完整周期。'}`) :
+    '* 期间未结束或费用尚未覆盖全部履约单。环比按相邻完整周期计算。';
+  void drawWinitTrends('fees');
+}
+
+function feePeriodLabel(row, period) {
+  if (period !== 'week') return winitPeriodLabel(row, period);
+  const match = META?.filterOptions.week?.find(week => week.start === row.start);
+  if (match) return match.v;
+  const start = new Date(row.start + 'T00:00:00Z');
+  const year = Math.max(start.getUTCFullYear(), Number(winitFeeReport.start?.slice(0, 4)) || 0);
+  const january = new Date(Date.UTC(year, 0, 1));
+  return 'W' + (1 + Math.floor(((start - january) / 86_400_000 + january.getUTCDay()) / 7));
+}
+
+function feePeriodDate(row) {
+  return row.start === row.end ? row.start : `${row.start} 至 ${row.end}`;
+}
+
+async function drawWinitTrends(view) {
+  try { await loadChartLibrary(); } catch { return; }
+  const age = view === 'age';
+  if (age ? VIEW !== 'inventory' || winitMode !== 'age' : VIEW !== 'fees') return;
+  const currency = age ? winitAgeReport?.currency : 'USD';
+  const report = age ? winitAgeReport : winitFeeReport?.usdTrend;
+  const period = age ? winitAgePeriod : winitFeePeriod;
+  const rows = report?.schedule[period];
+  if (!rows?.length) return;
+  const price = !age && !!winitFeeReport.channelKey;
+  const seriesRows = price ? rows.map(row => ({...row, amount:row.average, partial:row.pricePartial})) : rows;
+  const options = winitTrendOptions(seriesRows, period, compactCount, age ? winitPeriodLabel : feePeriodLabel);
+  if (price) Object.assign(options.yAxis, {scale:true, minInterval:0.01});
+  if (!age && period === 'week') options.tooltip.formatter = points => {
+    const point = points[0];
+    const row = seriesRows[point?.dataIndex];
+    return row ? `${feePeriodLabel(row, period)} · ${feePeriodDate(row)}<br>${point.marker}${point.seriesName} ${feeUsd(row.amount)}` : '';
+  };
+  initChart(age ? 'winitRentTrend' : 'winitFeeTrend').setOption({
+    ...options,
+    animation: !age && chartMotion,
+    series:[winitMoneyLine(age ? '仓租' : price ? '单均费用（USD）' : '履约费用净额', seriesRows, currency, age ? winitMoney : feeUsd)],
+  }, {notMerge:true});
+  if (age) {
+    const colors = [chartTheme.accent, '#66849b', '#a69371', '#a27356', '#8c6480'];
+    initChart('winitAgeTrend').setOption({...winitTrendOptions(rows, period, compactCount), animation:false,
+      series:winitAgeLabels.map((name, band) => ({
+        type:'bar', name, stack:'age', barMaxWidth:30, itemStyle:{color:colors[band]},
+        data:rows.map(row => row.bands?.[band] ?? null), tooltip:{valueFormatter:value => `${fmt(value)} 件`},
+      })),
+    }, {notMerge:true});
+  }
+  resizeVisibleCharts();
 }
 
 /* ================= 数据总览 ================= */
@@ -1772,6 +2221,7 @@ function dateBasisFilter() {
 }
 
 function updateDateOptions(filters, basis) {
+  if (!META) return;
   const options = META.dateOptions?.[basis];
   for (const key of ['month', 'week']) {
     filters[key]?.setOptions(options?.[key] || META.filterOptions[key] || [],
@@ -1779,10 +2229,11 @@ function updateDateOptions(filters, basis) {
   }
 }
 
-function quickDateFilter(key = 'range_days', defaultValue = '') {
-  return {type:'date-preset', key, label:'统计周期', defaultValue,
+function quickDateFilter(key = 'range_days') {
+  const allDates = key === 'days' ? '0' : '';
+  return {type:'date-preset', key, label:'统计周期', defaultValue:allDates,
     options:[...['7','14','30','60','90'].map(value => ({v:value,t:'近 ' + value + ' 天'})),
-      {v:key === 'days' ? '0' : '',t:'全部日期'},{v:'custom',t:'自定义日期'}]};
+      {v:allDates,t:'全部日期'},{v:'custom',t:'自定义日期'}]};
 }
 
 function commonDateFilters(datePreset = quickDateFilter()) {
@@ -1791,7 +2242,7 @@ function commonDateFilters(datePreset = quickDateFilter()) {
     dateBasisFilter(),
     { type: 'time-range' },
     ...Object.entries(commonFilterLabels).map(([key, label]) =>
-      ({ type: 'multi', key, label, options: META.filterOptions[key] || [] })),
+      ({ type: 'multi', key, label, options: META?.filterOptions[key] || [] })),
   ];
 }
 
@@ -3120,7 +3571,7 @@ function renderChannelPeriod(data, filters) {
     }
     if (data.snapshotAt) period.push('离线快照');
   }
-  period.push(`妥投率按${TIMING_BASIS[data.rateBasis || data.basis].start}`);
+  period.push('妥投率按' + TIMING_BASIS[data.basis].start);
   for (const id of ['channelComparisonPeriod', 'channelCountryPeriod']) {
     const host = document.getElementById(id);
     host.classList.toggle('is-snapshot', Boolean(data.snapshotAt));
@@ -3137,21 +3588,25 @@ function channelLink(row) {
     `<button type="button" class="order-link" data-channel-track="${esc(row.key)}">${esc(row.channel)}</button>`;
 }
 
-function channelMeasure(label, value, unit, tone, meter = false) {
+function channelMeasure(label, value, unit, tone, meter = false, detail = '') {
   const bar = meter && value != null ?
     `<span class="compare-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, value))}%"></i></span>` : '';
   const display = unit ? measure(value, unit) : value == null ? '—' : fmt(value);
-  return `<div class="compare-metric compare-${tone}">
+  return `<div class="compare-metric compare-${tone}"${detail ? ` title="${esc(detail)}"` : ''}>
     <span class="compare-metric-label">${label}</span><b>${display}</b>
     ${bar}
   </div>`;
 }
 
+function online24hRate(row) {
+  return row.online24hSamples ? 100 * row.online24hCount / row.online24hSamples : null;
+}
+
 function renderChannelComparison(data, rows) {
   $('#channelCompareHead').hidden = !rows.length;
   $('#channelChartEmpty').hidden = Boolean(rows.length);
-  const label = TIMING_BASIS[data.basis].label;
-  $('#channelChartScope').textContent = `${label} · 妥投率按${TIMING_BASIS[data.rateBasis || data.basis].start}起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
+  const {label,start} = TIMING_BASIS[data.basis];
+  $('#channelChartScope').textContent = `${label} · 妥投率按${start}起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
   $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">
     <div class="compare-name">${channelLink(row)}</div>
     <div class="compare-samples"><span class="compare-metric-label">有效样本 / 单量</span>
@@ -3160,7 +3615,34 @@ function renderChannelComparison(data, rows) {
     ${channelMeasure('平均用时', row.avgDays, ' 天', 'average')}
     ${channelMeasure('P90 用时', row.p90Days, ' 天', 'p90')}
     ${DELIVERY_WINDOWS.map(days => channelMeasure(days + ' 天内妥投', channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
+    ${channelMeasure('24 小时上网率', online24hRate(row), '%', 'online', false,
+      `${fmt(row.online24hCount)} 单达成 / ${fmt(row.online24hSamples)} 单出库已满 24 小时`)}
   </li>`).join('');
+}
+
+async function loadChannelTrackAttainment(filters) {
+  const host = $('#channelTrackAttainment'), status = $('#channelTrackAttainmentStatus');
+  const table = $('#channelTrackAttainmentTable');
+  host.hidden = false;
+  table.hidden = true;
+  status.textContent = '正在核对 3PE 轨迹规则…';
+  try {
+    const data = await latest('channelTrackAttainment', '/api/channel-track-attainment?' + qs(filters),
+      {signal:AbortSignal.timeout(20_000), cache:'no-store'});
+    if (!data || VIEW !== 'channels') return;
+    const labels = {'3pe_export':'出口及时率', '3pe_lastmile':'尾程提取及时率'};
+    $('#channelTrackAttainmentRows').innerHTML = data.rules.map(rule => `<tr>
+      <th scope="row" title="${esc(rule.name)}">${labels[rule.rule]}</th>
+      <td>${measure(rule.eligible ? 100 * rule.on_time / rule.eligible : null, '%')}</td>
+      <td>${fmt(rule.on_time)} / ${fmt(rule.eligible)}</td>
+      <td>${fmt(rule.late)}</td><td>${fmt(rule.missing)}</td><td>${fmt(rule.pendingVerification)}</td>
+    </tr>`).join('');
+    host.hidden = !data.rules.length;
+    table.hidden = false;
+    status.textContent = '';
+  } catch (error) {
+    if (VIEW === 'channels') status.textContent = error.message;
+  }
 }
 
 async function loadChannels() {
@@ -3232,6 +3714,7 @@ function renderChannels(d, filters, path) {
   ].map(row => metricCard(...row)).join('');
 
   renderChannelRates(d, rows);
+  if (!ME.preview) run(() => loadChannelTrackAttainment(renderedChannelFilters));
   refreshChannelMemberGroups(d);
   channelTrendPicker.setOptions(rows.map(row => ({label: row.channel, value: row.key})));
   $('#channelTrendScope').textContent = `按${dateBasisLabel[d.dateBasis || DEFAULT_DATE_BASIS]}分组 · ${TIMING_BASIS[d.basis].label}`;
@@ -3528,8 +4011,9 @@ function renderChannelMembers() {
       <span class="rank-track" aria-hidden="true"><span style="width:${orders ? 100 * row.orders / orders : 0}%"></span></span>
       <span>${share(row.orders)}</span></div></td><td>${fmt(row.samples)}</td>
     <td>${days(row.avgDays)}</td><td>${days(row.p90Days)}</td>
-    ${[5, 6, 7].map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}</tr>`).join('')
-    || '<tr><td colspan="9" class="tip">暂无可比较的渠道</td></tr>';
+    ${[5, 6, 7].map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}
+    <td>${measure(online24hRate(row), '%')}</td></tr>`).join('')
+    || '<tr><td colspan="10" class="tip">暂无可比较的渠道</td></tr>';
   $('#channelMemberBody').onclick = event => {
     const target = event.target.closest('[data-member-channel]');
     if (target) openMember(target.dataset.memberChannel);
@@ -3714,7 +4198,10 @@ function setupSkuControls() {
     if (!button) return;
     skuView.rank = button.dataset.metric;
     $('#skuRankMode').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
-    if (skuReport) renderSkuRanks(skuReport);
+    if (skuReport) {
+      renderSkuRanks(skuReport);
+      resizeVisibleCharts();
+    }
   };
   $('#skuSearch').oninput = () => {
     clearTimeout(skuSearchTimer);
@@ -3868,8 +4355,8 @@ function setupSkuComparePicker() {
   });
 }
 
-function setSkuCategory(name) {
-  const control = skuFilters.category;
+function setSkuClassification(key, name) {
+  const control = skuFilters[key];
   if (name && ![...control.options].some(option => option.value === name)) control.add(new Option(name,name));
   control.value = name || '';
 }
@@ -3878,16 +4365,27 @@ function syncSkuDateFilters() {
   updateDateOptions(skuFilters,skuFilters.date_basis.value);
 }
 
+function skuReportPath(filters) {
+  const {mode, page, sort, ascending} = skuView;
+  return reportPath('/api/sku-analysis?' + qs({
+    ...filters, mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page
+  }));
+}
+
 async function loadSku() {
   const status = $('#skuStatus');
   try {
     if (!skuFilters) {
+      if (!skuJump && !defaultFilterPreset('sku')) {
+        fetchReport(skuReportPath({days:'0', date_basis:DEFAULT_DATE_BASIS})).catch(() => {});
+      }
+      loadChartLibrary().catch(() => {});
       await loadMeta();
       if (VIEW !== 'sku') return;
       if (!skuFilters) {
         const host = $('#skuFilters');
         skuFilters = makeFilters(host, [
-          ...commonDateFilters(quickDateFilter('days','0')),
+          ...commonDateFilters(quickDateFilter('days')),
           {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
           {type:'select', key:'product_line', label:'品线', defaultLabel:'品线：全部', options:[]},
         ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
@@ -3895,7 +4393,10 @@ async function loadSku() {
         attachFilterPresets('sku','拆单分析',host,skuFilters,{
           onApply:() => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); },
           readExtra:() => ({skuCategory:skuFilters.category.value}),
-          writeExtra:({skuCategory}) => setSkuCategory(skuCategory),
+          writeExtra:({filters,skuCategory}) => {
+            setSkuClassification('category',skuCategory);
+            setSkuClassification('product_line',filters.product_line);
+          },
         });
       }
     }
@@ -3907,12 +4408,11 @@ async function loadSku() {
     }
     syncSkuDateFilters();
     if (!skuFilters.validate()) return;
-    const {mode, page, sort, ascending} = skuView;
+    const {mode} = skuView;
     const filters = readF(skuFilters);
     if (filters.days === 'custom') delete filters.days;
-    const query = qs({...filters, mode, sort, ascending:String(ascending), q:$('#skuSearch').value.trim(), page});
     if (!skuReport) status.textContent = '正在读取 SKU 数据…';
-    return await presentReport('sku', '/api/sku-analysis?' + query, report => {
+    return await presentReport('sku', skuReportPath(filters), report => {
       if (VIEW === 'sku' && mode === skuView.mode) renderSku(report, mode, filters);
     }, {}, {oldVisible:Boolean(skuReport)});
   } catch {
@@ -3929,20 +4429,19 @@ function renderSku(report, mode, filters) {
   skuView.page = report.page;
   const inCategory = mode === 'category';
   const category = skuFilters.category.value;
+  const productLine = skuFilters.product_line.value;
   skuFilters.category.replaceChildren(new Option('品类：全部', ''), ...report.categories.map(name => new Option(name,name)));
-  setSkuCategory(category);
-  const line = skuFilters.product_line.value;
-  skuFilters.product_line.replaceChildren(new Option('品线：全部',''),...(report.productLines || []).map(n=>new Option(n,n)));
-  skuFilters.product_line.value = line;
-  skuFilters.product_line.closest('.filter-select').hidden = !report.productLines?.length;
+  skuFilters.product_line.replaceChildren(new Option('品线：全部', ''), ...(report.productLines || []).map(name => new Option(name,name)));
+  setSkuClassification('category',category);
+  setSkuClassification('product_line',productLine);
   $('#skuPageRange').textContent = report.start ? report.start + ' 至 ' + report.end : '';
-  $('#skuStatus').hidden = !category || Boolean(report.summary?.shipped);
-  $('#skuStatus').textContent = category && !report.summary?.shipped ? '当前筛选无该品类出库记录' : '';
+  const empty = Boolean(category || productLine) && !report.summary?.shipped;
+  $('#skuStatus').hidden = !empty;
+  $('#skuStatus').textContent = empty ? '当前筛选无符合条件的出库记录' : '';
   $('#skuResults').hidden = false;
   const stats = report.summary || {};
   $('#skuKpis').innerHTML = [
     ['出库件数', fmt(stats.shipped ?? 0), '', 'box', 'blue'],
-    ['已付款出库件数', fmt(stats.paidShipped ?? 0), '', 'wallet', 'green'],
     ['国内发货占比', measure(stats.domesticRate, '%'), '', 'warehouse', 'blue'],
     ['拆单率', measure(stats.splitRate, '%'), '', 'layers', 'green'],
     ['库存周转', '—', '缺少日库存快照', 'clock', 'blue'],
@@ -4221,9 +4720,11 @@ async function drawSkuTrend(report) {
 let trajectorySettings;
 let editingTrackRule = null;
 let exceptionFilters;
+let exceptionDateRange;
 let exceptionPageSize = 40;
 let exceptionSearchTimer;
 const trajectoryPath = '/api/channel-track-rules';
+let trajectorySettingsRead;
 const trajectoryWeekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const readTrackWords = value => value.split(/\r?\n/).map(word => word.trim()).filter(Boolean);
 const eventWallClock = value => value ? value.replace('T', ' ').slice(0, 16) + ' ' + value.slice(-6) : '—';
@@ -4235,6 +4736,18 @@ function renderTrackRuleOptions() {
     .map(rule => new Option(rule.name, rule.key)));
   select.value = current;
   if (select.selectedIndex < 0) select.value = '';
+}
+
+function loadTrajectorySettings() {
+  if (trajectorySettings) return Promise.resolve(trajectorySettings);
+  if (!trajectorySettingsRead) {
+    trajectorySettingsRead = api(trajectoryPath).then(settings => {
+      trajectorySettings ||= settings;
+      renderTrackRuleOptions();
+      return trajectorySettings;
+    }).finally(() => { trajectorySettingsRead = null; });
+  }
+  return trajectorySettingsRead;
 }
 
 function renderTrackRuleCards(counts) {
@@ -4258,22 +4771,29 @@ function renderTrackRuleCards(counts) {
 }
 
 async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
+  if (!exceptionDateRange.validate()) {
+    exceptionDownloadPath = null;
+    return;
+  }
   const status = $('#trackExceptionStatus');
   status.textContent = '正在核对轨迹…';
   let data;
   try {
-    if (!trajectorySettings) {
-      trajectorySettings = await api(trajectoryPath);
-      renderTrackRuleOptions();
-    }
     if (!exceptionFilters) {
       exceptionFilters = {days:$('#trackExceptionDays'), rule:$('#trackExceptionRule'),
-        state:$('#trackExceptionState'), q:$('#trackExceptionSearch')};
+        state:$('#trackExceptionState'), q:$('#trackExceptionSearch'), ...exceptionDateRange.fields};
     }
     const filters = {...readF(exceptionFilters), q:exceptionFilters.q.value.trim()};
-    const path = '/api/channel-track-exceptions?' + qs(filters, page, size);
-    data = await latest('trackExceptions', path,
-      {signal: AbortSignal.timeout(20_000)});
+    if (filters.days === 'custom') delete filters.days;
+    const endpoint = '/api/channel-track-exceptions?';
+    const exportPath = endpoint + qs(filters);
+    if (exceptionDownloadPath !== exportPath) exceptionDownloadPath = null;
+    const path = endpoint + qs(filters, page, size);
+    [data] = await Promise.all([
+      latest('trackExceptions', path, {signal: AbortSignal.timeout(20_000)}),
+      loadTrajectorySettings(),
+    ]);
+    if (data && VIEW === 'track' && trackMode === 'special-tracking') exceptionDownloadPath = exportPath;
   } catch (error) {
     if (VIEW === 'track' && trackMode === 'special-tracking') status.textContent = error.message;
     return;
@@ -4283,7 +4803,8 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   if (data.page > lastPage) return loadTrackExceptions(lastPage, data.size);
   exceptionPageSize = data.size;
   renderTrackRuleCards(data.counts);
-  const dateRange = `出库自 ${data.from} 起`;
+  const dateRange = data.from && data.through ? `出库 ${data.from} 至 ${data.through}` :
+    data.from ? `出库自 ${data.from} 起` : data.through ? `出库截至 ${data.through}` : '全部出库日期';
   status.textContent = `${dateRange} · 截至 ${syncTime(data.asof)} · 共 ${fmt(data.total)} 条`;
   $('#trackExceptionBody').innerHTML = data.rows.map(row => `<tr>
     <td>${orderButton(row.order_no, row.waybill)}</td>
@@ -4292,7 +4813,7 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
     <td>${esc([row.warehouse, row.site].filter(Boolean).join(' · ') || '—')}
       <small class="cell-sub">${esc(row.channel || row.lastmile || '—')}</small></td>
     <td class="mono">${esc(eventWallClock(row.anchor_at))}<small class="cell-sub">${esc(row.anchor_text)}</small></td>
-    <td class="mono">${esc(row.due)} 日终<small class="cell-sub">${esc(row.deadline.slice(-6))}</small></td>
+    <td class="mono">${esc(row.deadline.replace('T', ' ').slice(0, 19))}<small class="cell-sub">${esc(row.deadline.slice(-6))}</small></td>
     <td class="mono">${esc(eventWallClock(row.event_at))}<small class="cell-sub">${row.event_text ? esc(row.event_text) :
       `最近核对 ${esc(syncTime(row.checked_at))}`}</small></td></tr>`).join('') || blankRow(6, '没有符合条件的轨迹异常');
   pager($('#trackExceptionPager'), data.total, data.page, data.size, next => run(() => loadTrackExceptions(next)), {
@@ -4398,7 +4919,25 @@ function setupTrackExceptionControls() {
     const target = event.target.closest('[data-edit-track-rule]');
     if (target) run(() => openTrackRule(target.dataset.editTrackRule));
   };
-  for (const id of ['trackExceptionDays', 'trackExceptionRule', 'trackExceptionState']) {
+  const preset = $('#trackExceptionDays');
+  const defaultPeriod = preset.value;
+  const custom = preset.querySelector('option[value="custom"]');
+  const syncCustom = () => {
+    const {start, end} = exceptionDateRange.fields;
+    custom.hidden = !start.value && !end.value;
+    preset.value = custom.hidden ? defaultPeriod : 'custom';
+    run(loadTrackExceptions);
+  };
+  exceptionDateRange = makeTimeRange(syncCustom, true);
+  exceptionDateRange.root.setAttribute('aria-label', '出库日期范围（北京时间）');
+  $('#trackExceptionDates').append(exceptionDateRange.root);
+  preset.onchange = () => {
+    if (preset.value === 'custom') return;
+    exceptionDateRange.fields.start.value = exceptionDateRange.fields.end.value = '';
+    custom.hidden = true;
+    run(loadTrackExceptions);
+  };
+  for (const id of ['trackExceptionRule', 'trackExceptionState']) {
     document.getElementById(id).onchange = () => {
       run(loadTrackExceptions);
     };
@@ -5210,6 +5749,53 @@ function refreshSyncStatus() {
   });
 }
 
+const winitSyncLabels = {fees:'履约费用', outbounds:'出库单关联', stock:'库存', age:'仓租与库龄'};
+const winitScheduleStates = {
+  running:['gray','同步中'], ok:['ok','已同步'], retrying:['h','等待重试'],
+  waiting:['gray','等待同步'], unconfigured:['gray','待配置授权'],
+};
+let winitStatusRead;
+
+function renderWinitSync(data) {
+  const observed = $('#winitSyncObserved');
+  if (data.status === 'restricted') {
+    observed.textContent = '当前账号无法查看同步状态';
+    return;
+  }
+  observed.textContent = `${syncTime(data.now)} 更新 · 北京时间`;
+  $('#winitSyncSchedule').innerHTML = data.schedule.map(row => {
+    const [tone, label] = winitScheduleStates[row.status] || winitScheduleStates.waiting;
+    const interval = row.intervalMinutes >= 60 ? `${row.intervalMinutes / 60} 小时` : `${row.intervalMinutes} 分钟`;
+    return `<tr><th scope="row">${winitSyncLabels[row.dataset]}</th><td>${syncBadge(tone, label)}</td>
+      <td>${interval}</td><td>${syncTime(row.lastSuccessAt)}</td><td>${syncTime(row.nextAt)}</td>
+      <td>${esc(row.dataDate) || '—'}</td></tr>`;
+  }).join('');
+  $('#winitSyncHistory').innerHTML = ['fees', 'outbounds', 'age'].map(dataset => {
+    const row = data.history.find(item => item.dataset === dataset);
+    if (!row) return '';
+    return `<tr><th scope="row">${winitSyncLabels[dataset]}</th><td>${esc(row.start_day)} 至 ${esc(row.end_day)}</td>
+      <td>${fmt(row.completed)} / ${fmt(row.days)} 天
+        <progress class="winit-backfill-progress" aria-label="${winitSyncLabels[dataset]}历史回补进度" value="${row.completed}" max="${row.days}"></progress></td>
+      <td>${fmt(row.rows)} 条</td><td>${row.retrying ? syncBadge('h', `${fmt(row.retrying)} 天`) : '—'}</td>
+      <td>${syncTime(row.last_completed_at)}</td></tr>`;
+  }).join('') || blankRow(6, '暂无历史回补计划');
+  $('#winitSyncAge').innerHTML = sourceRows([
+    ['计费日期', data.age?.date || '—'],
+    ['有明细的仓库', data.age ? `${fmt(data.age.warehouses)} 个` : '—'],
+    ['计费明细', data.age ? `${fmt(data.age.rows)} 条` : '—'],
+  ]);
+}
+
+function refreshWinitSyncStatus() {
+  if (!winitStatusRead) {
+    winitStatusRead = api('/api/winit/sync-status', {cache:'no-store', signal:AbortSignal.timeout(10_000)})
+      .then(renderWinitSync)
+      .catch(() => { $('#winitSyncObserved').textContent = '读取同步状态失败，稍后重试'; })
+      .finally(() => { winitStatusRead = null; });
+  }
+  return winitStatusRead;
+}
+
 function updateActivity(pending, importedAt, through) {
   $('#alertTabCount').textContent = fmt(pending);
   $('#pendingCount').textContent = `${fmt(pending)} 单`;
@@ -5218,7 +5804,8 @@ function updateActivity(pending, importedAt, through) {
 }
 
 async function loadActivity() {
-  return presentReport('activity', '/api/activity', d => updateActivity(d.pendingOrders, d.lastImportAt, META?.range.end));
+  return presentReport('activity', '/api/activity', d => updateActivity(d.pendingOrders, d.lastImportAt, META?.range.end),
+    {priority:'low'});
 }
 
 let renderedHealth = null;
@@ -5249,7 +5836,7 @@ function renderHealth(d) {
     blankRow(2, '暂无导入记录');
 }
 
-function setRulePane(pane) {
+function setRulePane(pane, refresh = true) {
   document.querySelectorAll('#ruleTabs [data-rule-pane]').forEach(button => {
     const selected = button.dataset.rulePane === pane;
     button.setAttribute('aria-pressed', String(selected));
@@ -5257,7 +5844,10 @@ function setRulePane(pane) {
   });
   $('#refreshRules').hidden = pane === 'definitions';
   $('#reportCacheStatus').hidden = true;
-  run(loadRules);
+  if (refresh) {
+    history.replaceState(null, '', pane === 'winit-sync' ? '#rules-winit-sync' : '#rules');
+    run(loadRules);
+  }
 }
 
 async function loadRuleReference() {
@@ -5273,6 +5863,7 @@ async function loadRules() {
   }
   if (!$('#rules-data').hidden) return loadHealth();
   if (!$('#rules-sync').hidden) return refreshSyncStatus();
+  if (!$('#rules-winit-sync').hidden) return refreshWinitSyncStatus();
   if (!$('#rules-channel-groups').hidden) return loadChannelGroups();
   if (!$('#rules-dictionary').hidden) {
     if ($('#dictionaryBody').rows.length) return;
@@ -5566,6 +6157,35 @@ async function refreshOrder(no) {
   if (drawerOrder === no) await loadOrderDetail(no, path, true);
 }
 
+async function loadWinitFees(no, host) {
+  if (!host) return;
+  try {
+    const fees = await api(`/api/winit/orders/${encodeURIComponent(no)}/fees`, {cache:'no-store'});
+    if (!host.isConnected || drawerOrder !== no) return;
+    const message = winitStatusText[fees.status];
+    const amount = totals => Object.entries(totals || {}).map(([currency, value]) =>
+      `${esc(currency)} ${esc(value)}`).join(' · ') || '—';
+    host.innerHTML = `
+      ${message ? `<p class="tip">${message}</p>` : ''}
+      ${fees.outbound ? `<p class="tip">万邑通出库单 ${esc(fees.outbound)}</p>` : ''}
+      ${fees.syncFailed ? '<p class="winit-sync-warning">同步异常，数据截至最近成功同步</p>' : ''}
+      ${fees.status === 'billed' ? `<dl class="winit-fee-totals">
+        <div><dt>尾程运费</dt><dd>${amount(fees.shipping)}</dd></div>
+        <div><dt>已归属费用合计</dt><dd>${amount(fees.totals)}</dd></div>
+      </dl>` : ''}
+      ${fees.rows?.length ? `<div class="tblwrap drawer-table"><table class="tbl">
+        <thead><tr><th scope="col">费用项</th><th scope="col">包裹</th><th scope="col">扣费时间（北京时间）</th><th scope="col">原币金额</th></tr></thead>
+        <tbody>${fees.rows.map(row => `<tr><td>${esc(row.name) || '—'}${row.adjustment ? ' · 调整' : ''}
+          ${row.source ? `<div class="cell-sub">${esc(feeSourceName(row.source))}</div>` : ''}
+          ${row.shared ? '<div class="cell-sub">待拆分，未计入本单</div>' : ''}</td><td>${esc(row.package) || '—'}</td>
+          <td>${esc(row.chargedAt) || '—'}</td><td>${esc(row.currency)} ${esc(row.amount)}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}
+    `;
+  } catch {
+    if (host.isConnected && drawerOrder === no) host.textContent = '履约费用读取失败，请重新打开详情重试';
+  }
+}
+
 async function loadOrderDetail(no, path, refresh = false) {
   const body = $('#dBody');
   let d;
@@ -5702,7 +6322,12 @@ async function loadOrderDetail(no, path, refresh = false) {
     ${ME.can_edit ? `<form class="note-form" id="noteForm">
       <input id="noteIn" aria-label="履约备注" placeholder="写一条备注…" maxlength="2000" required>
       <button class="btn sm" type="submit" id="noteSave">保存备注</button>
-    </form>` : ''}`;
+    </form>` : ''}
+    ${ME.preview ? '' : `<section class="drawer-fees" aria-labelledby="winitFeeTitle">
+      <h3 class="sect" id="winitFeeTitle">履约费用</h3>
+      <div id="winitFeeContent" aria-live="polite">正在读取费用…</div>
+    </section>`}`;
+  loadWinitFees(no, $('#winitFeeContent'));
 
   const form = $('#noteForm');
   if (form) form.onsubmit = event => {
@@ -5804,6 +6429,12 @@ function setupAccountMenu(root) {
 const themedCharts = {
   dash: loadOverviewCharts,
   channels: renderChannelTrend,
+  inventory: renderWinitAgeTrends,
+  fees: renderWinitFeeTrends,
+  complaints: () => {
+    void drawComplaintCharts();
+    void drawComplaintMom();
+  },
   us: () => {
     drawUsMap();
     if (attainmentReport) void drawAttainmentCurve(attainmentReport);
@@ -5831,6 +6462,10 @@ run(async function boot() {
     showView('dash');
   };
   const v = location.hash.slice(1);
+  if (v === 'complaints-mom') {
+    complaintMode = 'mom';
+    jumpToComplaintMom = true;
+  }
   if (['alerts','archive','special-tracking','channel-exceptions'].includes(v))
     setTrackMode(v === 'channel-exceptions' ? 'special-tracking' : v);
   if (v === 'regions-other') setRegionMarket('other');
@@ -5840,7 +6475,19 @@ run(async function boot() {
     channelTabOverride = v.slice('channels-'.length);
     setChannelDimension(channelTabOverride);
   }
+  if (v === 'fees' && !defaultFilterPreset('fulfillment-fees')) {
+    const path = defaultFeePath(winitFeePage, winitFeePageSize);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(22_000)]);
+    const response = fetch(path, {credentials:'same-origin', cache:'no-store', signal});
+    response.catch(() => {});
+    initialFeeRead = {path, controller, response, summary:requestInitialFeeSummary(controller.signal)};
+  }
   ME = await api('/api/me');
+  if (ME.preview) {
+    initialFeeRead?.controller.abort();
+    initialFeeRead = null;
+  }
   if (ME.dataRevision) {
     dataRevision = ME.dataRevision;
     revisionCheckedAt = performance.now();
@@ -5848,13 +6495,6 @@ run(async function boot() {
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
     (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
   for (const view of ['complaints','inventory','fees']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
-  if (ME.businessReports?.inventory) setupHubWarehouse();
-  if (ME.businessReports?.fees) setupHubFees();
-  $('#openChannelGroups').hidden = !can('configure');
-  $('#channelGroupAction').hidden = !can('configure');
-  for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
-    document.getElementById(id).hidden = !can('export');
-  }
   const accountMenu = $('#accountMenu');
   const accessLink = $('#siteAccess');
   const canSignOut = !ME.preview && !ME.openTest;
@@ -5868,10 +6508,15 @@ run(async function boot() {
   accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
   $('#accountDivider').hidden = !(canSignOut && (ME.siteAccess || ME.cloudSharing));
   setupAccountMenu(accountMenu);
+  $('#openChannelGroups').hidden = !can('configure');
+  $('#channelGroupAction').hidden = !can('configure');
+  for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
+    document.getElementById(id).hidden = !can('export');
+  }
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
   if (ME.preview) {
-    for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '#openPending',
-      '#trackTabs', '#exportTrack', '#trackAlertHeading']) {
+    for (const selector of ['[data-v="rules"]', '[data-v="us"]', '[data-v="sku"]', '[data-v="inventory"]', '[data-v="fees"]', '[data-v="complaints"]', '#openPending',
+      '#trackTabs', '#trackExport', '#trackAlertHeading']) {
       $(selector).hidden = true;
     }
     $('#trackIntro').textContent = '输入完整单号查看物流状态和时间线';
@@ -5888,6 +6533,7 @@ run(async function boot() {
   });
   setupUsControls();
   setupSkuControls();
+  setupWinitControls(v);
   setupAttainmentControls();
   new IntersectionObserver(([entry]) => {
     regionSegmentsVisible = entry.isIntersecting;
@@ -5944,9 +6590,17 @@ run(async function boot() {
     showView('track');
   });
   document.querySelectorAll('#ruleTabs [data-rule-pane]').forEach(btn => btn.onclick = () => setRulePane(btn.dataset.rulePane));
+  $('#winitSyncAgeLink').onclick = event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    setWinitMode('age');
+    showView('inventory');
+  };
   $('#startFullPull').onclick = () => run(startFullPull);
   setInterval(() => {
-    if (VIEW === 'rules' && !$('#rules-sync').hidden && !document.hidden) refreshSyncStatus();
+    if (VIEW !== 'rules' || document.hidden) return;
+    if (!$('#rules-sync').hidden) refreshSyncStatus();
+    if (!$('#rules-winit-sync').hidden) refreshWinitSyncStatus();
   }, 30_000);
   setInterval(() => { if (!ME.preview && !document.hidden) refreshDataRevision(); }, 15_000);
   if (!ME.preview && !dataRevision) refreshDataRevision();
@@ -6104,6 +6758,7 @@ run(async function boot() {
     }
   });
   $('#logout').onclick = () => run(async () => { await api('/api/logout', { method: 'POST' }); location.replace('/login?signed_out=1'); });
+  if (v === 'rules-winit-sync') setRulePane('winit-sync', false);
   if (v === 'detailed') openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   else showView(routeView(v));
   window.addEventListener('resize', resizeVisibleCharts);

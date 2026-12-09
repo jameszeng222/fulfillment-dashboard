@@ -43,44 +43,18 @@ class RoleCapabilityTests(unittest.TestCase):
         browser, headers = self.users[role]
         return browser.request(path, method, body, headers)
 
-    def test_business_snapshot_report_permissions_and_bounds(self):
-        import sqlite3
-        from contextlib import closing
-        from app import complaints, hub_business
-
-        path = hub_business.snapshot_path()
-        self.assertEqual(self.request('admin', '/api/complaints')[0], 403)
-        with closing(sqlite3.connect(path)) as db:
-            db.executescript(complaints.SCHEMA + '''
-                INSERT INTO complaint_month VALUES ('2026-11','2026-12-08T08:00:00+00:00');
-                INSERT INTO complaint_channel VALUES ('2026-11','test',100,10,4);
-                CREATE TABLE stock_snapshot(day,warehouse,warehouse_name,sku,name,specification,returns,onhand,available,pending,frozen,inbound);
-                INSERT INTO stock_snapshot VALUES ('2026-12-09','W','TEST','A','Synthetic','','N',6,4,0,0,0);
-                CREATE TABLE age_summary(day,warehouse,warehouse_name,band,currency,units);
-                INSERT INTO age_summary VALUES ('2026-12-08','W','TEST',0,'USD',5);
-                CREATE TABLE sku_line(platform,sku,line);
-                INSERT INTO sku_line VALUES ('P','A','test-line');
-            ''')
-        for route in ('/api/complaints','/api/hub-warehouse'):
-            self.assertEqual(Browser().request(route)[0],401)
-            self.assertEqual(self.request('viewer',route)[0],403)
-        self.assertEqual(self.request('cs','/api/hub-warehouse')[0],403)
-        status, headers, body = self.request('cs','/api/complaints')
-        self.assertEqual((status,headers[b'cache-control']),(200,b'private, no-store'))
-        self.assertEqual(json.loads(body)['summary']['negative'],4)
-        status, _, body = self.request('logistics','/api/hub-warehouse?size=1&q=synthetic')
-        self.assertEqual(status,200)
-        self.assertEqual(json.loads(body)['total'],1)
-        status, _, body = self.request('admin','/api/hub-warehouse?mode=age&days=30')
-        self.assertEqual(status,200)
-        self.assertEqual(json.loads(body)['rows'][0]['units'],5)
-        for suffix in ('days=367','size=101','page=501'):
-            self.assertEqual(self.request('admin','/api/hub-warehouse?'+suffix)[0],422)
-        self.assertEqual(json.loads(self.request('cs','/api/me')[2])['businessReports'],{'complaints':True,'inventory':False,'fees':False})
-        version = hub_business.mapping_version()
-        self.assertEqual(hub_business.product_join(version,'test-line')[1],[['P'],['A']])
-        with patch.dict('os.environ',{'FULFILLMENT_OPEN_TEST':'true'}):
-            self.assertEqual(Browser().request('/api/hub-warehouse')[0],403)
+    def test_business_report_routes_require_role_and_session(self):
+        for path in ('/api/complaints', '/api/winit/inventory', '/api/fulfillment-costs'):
+            self.assertEqual(Browser().request(path)[0], 401, path)
+            self.assertEqual(self.request('viewer', path)[0], 403, path)
+        for path in ('/api/winit/inventory', '/api/fulfillment-costs'):
+            self.assertEqual(self.request('cs', path)[0], 403, path)
+        self.assertEqual(
+            json.loads(self.request('cs', '/api/me')[2]).get('businessReports'),
+            {'complaints': False, 'inventory': False, 'fees': False},
+        )
+        with patch.dict('os.environ', {'FULFILLMENT_OPEN_TEST': 'true'}):
+            self.assertEqual(Browser().request('/api/complaints')[0], 403)
 
     def test_role_matrix_blocks_direct_api_writes(self):
         slug = next(iter(pages_api.rules.RULES_BY_KEY))

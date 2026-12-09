@@ -18,7 +18,7 @@ import alerts
 import build_orders
 import ingest
 import track17
-from app import analytics_snapshot, core, rules, tracking_archive, tracking_freshness, tracking_full, tracking_sync, track_lookup
+from app import analytics_snapshot, core, report_snapshots, rules, tracking_archive, tracking_freshness, tracking_full, tracking_sync, track_lookup
 from app.tracking_clock import ensure_display_columns
 from backfill_tracking import REGISTRY_BATCH, ReadOnlyClient, RetryableRequestError, chunks, fetch_batch
 
@@ -231,12 +231,14 @@ def prepare(stage, folder, track_limit=None, import_archive=False, repair=False,
         if source.with_suffix(source.suffix + ".wal").exists():
             raise RuntimeError("履约数据库正在写入，下次重试")
         original_stamp = file_stamp(source)
+        previous_revision = core.snapshot_key()
         shutil.copyfile(source, stage)
     with closing(duckdb.connect(str(stage))) as con:
         tracking = None
         eligible_before = tracking_freshness.eligible_orders(con) if exports and core.columns(con, "fct_order") else set()
         imported = import_exports(con, exports)
-        if imported or repair or "WMS签收异常" not in core.columns(con, "fct_order"):
+        orders_changed = bool(imported or repair or "WMS签收异常" not in core.columns(con, "fct_order"))
+        if orders_changed:
             build_orders.build(con)
         import_waybills = sorted({number for _, number in tracking_freshness.eligible_orders(con) - eligible_before}) \
             if imported else []
@@ -261,11 +263,14 @@ def prepare(stage, folder, track_limit=None, import_archive=False, repair=False,
                 return 3
         track_lookup.build(con)
         analytics_snapshot.build(con)
+        numbers = None if orders_changed or import_archive else sorted(
+            {row[0] for row in candidates} | {push["number"] for push in pushes})
+        reports = report_snapshots.prepare(con, stage, previous_revision, orders_changed, numbers)
         con.execute("CHECKPOINT")
     stage.with_suffix(".json").write_text(json.dumps({
         "source_stamp": original_stamp, "started": started, "exports": imported,
         "tracking": tracking, "pushes": outcomes, "archive_count": archive_count,
-        "full": full, "import_waybills": import_waybills,
+        "full": full, "import_waybills": import_waybills, "reports": reports,
     }, ensure_ascii=False), encoding="utf-8")
     return 0
 
@@ -318,6 +323,7 @@ def publish(stage, run_id=None):
                 INSERT INTO job_runs(job,started_at,finished_at,status,detail) VALUES(?,?,?,'ok',?)
             """, [(job, payload["started"], core.now_iso(), json.dumps(detail, ensure_ascii=False))
                   for job, detail in jobs])
+            staged_revision = core.snapshot_key(stage) if payload.get("reports") else None
             os.replace(source, previous)
             moved = True
             os.replace(stage, source)
@@ -325,6 +331,8 @@ def publish(stage, run_id=None):
         if moved:
             os.replace(previous, source)
         raise
+    if staged_revision is not None:
+        report_snapshots.publish(stage, payload["reports"], staged_revision)
     print("已更新履约监控系统：" + "、".join(names), flush=True)
     return 0
 

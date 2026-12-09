@@ -1,8 +1,10 @@
 """Shipment-item and category analysis using the fulfillment and SKU facts."""
 from datetime import datetime, time, timedelta
 from functools import lru_cache
+import gzip
+import json
 
-from . import analytics_snapshot, core, hub_business
+from . import analytics_snapshot, core, product_lines, report_snapshots
 from .carrier_delivery import warehouse_region
 from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
@@ -28,6 +30,14 @@ def _exclude_mainland_packaging(con):
 
 @lru_cache(maxsize=12)
 def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
+    if _snapshot and not (days or date_basis != "shipped" or cond or date_scope or product_line):
+        path = report_snapshots.path_for(_snapshot, report_snapshots.SKU)
+        try:
+            if path.is_file():
+                with gzip.open(path, "rt", encoding="utf-8") as cached:
+                    return json.load(cached)
+        except (OSError, EOFError, ValueError):
+            pass
     with core.duck() as con:
         return calculate(con, days, date_basis=date_basis, cond=cond, args=args, date_scope=date_scope,
                          product_line=product_line, line_version=line_version)
@@ -56,7 +66,7 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
         groups = f"""(SELECT coalesce(trim(平台),'') AS platform,trim(订单号) AS order_no,
                            CASE WHEN count(*)>1 THEN 'split' ELSE 'single' END AS kind
                     FROM {facts} WHERE nullif(trim(订单号),'') IS NOT NULL GROUP BY 1,2)"""
-    line_join,line_args = hub_business.product_join(line_version,product_line)
+    line_join, line_args = product_lines.join(line_version, product_line)
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE sku_items AS
         SELECT o.履约单号 AS fulfillment, upper(trim(s.sku)) AS sku,
@@ -64,7 +74,8 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
                o.{field}::DATE AS period_date, o.签出时间 AS shipped_at, o.支付时间 IS NOT NULL AS paid,
                {warehouse_region('o.仓库')} AS region, coalesce(g.kind<>'single',false) AS split,
                nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units
-        FROM {facts} o JOIN v_order_sku s USING (履约单号) {line_join}
+        FROM {facts} o JOIN v_order_sku s USING (履约单号)
+        {line_join}
         LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
         WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
           {_exclude_mainland_packaging(con)} {time_limit}{cond}
@@ -164,7 +175,6 @@ def _advance(start, period, count):
 @lru_cache(maxsize=48)
 def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_limit=None,
            *, start_limit=None, months=(), weeks=(), product_line="", line_version=None):
-    line_join,line_args = hub_business.product_join(line_version,product_line)
     if not sku_list:
         return {"periods": [], "complete": [], "series": []}
     field = DATE_BASIS_FIELDS[date_basis]
@@ -199,11 +209,13 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
         if not slots:
             return {"periods": [], "complete": [], "series": []}
         bucket = f"time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02')" if period=="week" else f"date_trunc('month',o.{field})"
+        line_join, line_args = product_lines.join(line_version, product_line)
         rows = con.execute(f"""
             SELECT upper(trim(s.sku)), {bucket}::DATE,
                    sum(s.数量)::BIGINT,
                    coalesce(sum(s.数量) FILTER (WHERE {warehouse_region('o.仓库')}='domestic'),0)::BIGINT
-            FROM {facts} o JOIN v_order_sku s USING (履约单号) {line_join}
+            FROM {facts} o JOIN v_order_sku s USING (履约单号)
+            {line_join}
             WHERE o.签出时间 IS NOT NULL AND o.{field}>=? AND o.{field}<?
               AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[]))
               {_exclude_mainland_packaging(con)} {cond}
