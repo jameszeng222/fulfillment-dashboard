@@ -281,30 +281,41 @@ def fee_trends(con, where, args, channel_key, price_filter):
             amounts[currency][day] = amount
             if coverage.get(day) == billed:
                 covered[currency].add(day)
+    usd_charges, charge_names = defaultdict(Decimal), {}
     for currency, code, name, amount in con.execute(f"""SELECT currency,charge,max(name),sum(amount)
         FROM matched_fees{where} GROUP BY 1,2 ORDER BY abs(sum(amount)) DESC,2""", args).fetchall():
         breakdown[currency].append({"code": code, "name": name or code, "amount": money(amount)})
+        converted = usd_amount(amount, currency)
+        if converted is not None:
+            usd_charges[code] += converted
+            charge_names[code] = max(charge_names.get(code, ""), name or code)
     first, last = min(coverage), max(coverage)
     trends = {currency: {"breakdown": breakdown[currency],
                          "schedule": period_series(first, last, series, covered[currency])}
               for currency, series in amounts.items()}
-    usd_days, usd_charges = defaultdict(Decimal), defaultdict(Decimal)
-    charge_names = {}
+    usd_days = defaultdict(Decimal)
     for currency in amounts.keys() & USD_CURRENCIES:
         for day, value in amounts[currency].items():
             usd_days[day] += usd_amount(value, currency)
-        for charge in breakdown[currency]:
-            usd_charges[charge["code"]] += usd_amount(charge["amount"], currency)
-            charge_names[charge["code"]] = charge["name"]
     usd_report = None
     if usd_days:
         condition = " AND " if where else " WHERE "
-        billed_usd = dict(con.execute(f"""SELECT order_day,count(DISTINCT order_no) FROM matched_fees{where}
-            {condition}currency IN ('CNY','USD') GROUP BY order_day""", args).fetchall())
+        billed_usd, billed_by_charge = {}, {}
+        for by_charge, day, code, count in con.execute(f"""SELECT grouping(order_day),order_day,charge,count(DISTINCT order_no)
+            FROM matched_fees{where}{condition}currency IN ('CNY','USD')
+            GROUP BY GROUPING SETS ((order_day),(charge))""", args).fetchall():
+            if by_charge:
+                billed_by_charge[code] = count
+            else:
+                billed_usd[day] = count
         covered_usd = {day for day, count in billed_usd.items() if coverage.get(day) == count}
+        usd_breakdown = []
+        for code, value in sorted(usd_charges.items(), key=lambda row: (-abs(row[1]), row[0])):
+            billed = billed_by_charge.get(code, 0)
+            usd_breakdown.append({"code": code, "name": charge_names[code], "amount": money(value),
+                                  "billed": billed, "average": money(value / billed) if billed else None})
         usd_report = {"schedule": period_series(first, last, usd_days, covered_usd),
-                      "breakdown": [{"code": code, "name": charge_names[code], "amount": money(value)}
-                                    for code, value in sorted(usd_charges.items(), key=lambda row: (-abs(row[1]), row[0]))]}
+                      "breakdown": usd_breakdown}
         if channel_key:
             add_fee_prices(usd_report["schedule"], coverage, billed_usd, price_filter)
     return first, last, trends, usd_report

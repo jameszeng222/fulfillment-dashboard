@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=fee-unit-comparison">
+<link rel="stylesheet" href="/static/app.css?v=fee-item-sku-ranks">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -535,7 +535,7 @@
                 <button type="button" data-metric="splitRate" role="radio" aria-checked="false" tabindex="-1">拆单率</button>
                 <button type="button" data-metric="shipped" role="radio" aria-checked="false" tabindex="-1">出库件数</button>
               </div>
-              <div id="skuRanks" class="sku-ranks"></div>
+              <div id="skuRanks" class="sku-ranks" role="region" aria-labelledby="skuRankTitle"></div>
             </section>
           </div>
           <section class="card plot-card" id="skuComparePanel" aria-labelledby="skuCompareTitle">
@@ -678,13 +678,8 @@
           <div id="winitFeeTrendContent">
             <div class="winit-plots">
               <div><div id="winitFeeTrend" class="chart"></div></div>
-              <div><h3>费用项净额</h3><div id="winitFeeBreakdown" class="winit-amount-rows"></div></div>
+              <div><h3>费用项单票费用</h3><div id="winitFeeBreakdown" class="winit-amount-rows"></div></div>
             </div>
-            <section class="fee-unit-comparison" id="winitFeeMomPanel" aria-labelledby="winitFeeMomTitle" hidden>
-              <h3 id="winitFeeMomTitle">单票费用环比</h3>
-              <p class="tip" id="winitFeeMomNote"></p>
-              <div class="chart" id="winitFeeMomChart" role="img" aria-label="单个 C 端渠道的单票费用环比" hidden></div>
-            </section>
             <div class="tblwrap winit-period-table"><table class="tbl">
               <thead><tr id="winitFeeTrendHead"></tr></thead>
               <tbody id="winitFeeTrendRows"></tbody>
@@ -1102,6 +1097,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=fee-edge-summary" defer></script>
+<script src="/static/app.js?v=fee-item-sku-ranks" defer></script>
 </body>
 </html>

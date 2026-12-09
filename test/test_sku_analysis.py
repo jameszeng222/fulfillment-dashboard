@@ -13,18 +13,18 @@ from app.sku_analysis import calculate, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
-    def test_rankings_return_ten_and_shipments_use_all_shipped_units(self):
+    def test_sku_rankings_return_twenty_and_shipments_use_all_shipped_units(self):
         rows = [{"sku": f"S{index:02}", "category": "头套", "name": "",
-                 "shipped": index, "paidShipped": 13-index, "domestic": index,
-                 "orders": 99 if index == 12 else 100, "splitRate": index}
-                for index in range(1, 13)]
+                 "shipped": index, "paidShipped": 23-index, "domestic": index,
+                 "orders": 99 if index == 22 else 100, "splitRate": index}
+                for index in range(1, 23)]
         data = {"start": None, "end": None, "rows": rows, "categories": [], "summary": None, "weekly": []}
         result = selection(data, "", "sku", "", "shipped", False, 1, 20)
         self.assertEqual([row["sku"] for row in result["ranks"]["shipped"]],
-                         [f"S{index:02}" for index in range(12, 2, -1)])
-        self.assertEqual(len(result["ranks"]["domestic"]), 10)
-        self.assertEqual(len(result["ranks"]["splitRate"]), 10)
-        self.assertEqual(result["ranks"]["splitRate"][0]["sku"], "S11")
+                         [f"S{index:02}" for index in range(22, 2, -1)])
+        self.assertEqual(len(result["ranks"]["domestic"]), 20)
+        self.assertEqual(len(result["ranks"]["splitRate"]), 20)
+        self.assertEqual(result["ranks"]["splitRate"][0]["sku"], "S21")
 
     def test_packaging_exclusion_uses_destination_and_applies_to_comparison_trends(self):
         bags = "MU6044798189"

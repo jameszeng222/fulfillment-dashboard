@@ -134,9 +134,10 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v6:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v7:' + (ME?.username || 'preview') + ':' + path;
   if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v4:' + (ME?.username || 'preview') + ':' + path;
-  const version = path === metaPath ? 'quick-dates:' :
+  const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
+    path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
@@ -1987,12 +1988,14 @@ function renderWinitFeeTrends() {
   $('#winitFeeTrendContent').hidden = !rows.length;
   $('#winitFeeTrendEmpty').hidden = !!rows.length;
   if (!rows.length) return;
-  const peak = Math.max(1, ...data.breakdown.map(row => Math.abs(Number(row.amount))));
-  $('#winitFeeBreakdown').innerHTML = data.breakdown.map(row => `<div>
-    <span title="${esc(row.name)}">${esc(row.name)}</span>
+  const charges = data.breakdown.filter(row => row.average != null)
+    .sort((a,b) => Math.abs(Number(b.average)) - Math.abs(Number(a.average)));
+  const peak = Math.max(0.01, ...charges.map(row => Math.abs(Number(row.average))));
+  $('#winitFeeBreakdown').innerHTML = charges.map(row => `<div title="${esc(`${row.name} · ${fmt(row.billed)} 票 · 净额 ${feeUsd(row.amount)}`)}">
+    <span>${esc(row.name)}</span>
     <span class="rank-track" aria-hidden="true"><span class="${Number(row.amount) < 0 ? 'credit' : ''}"
-      style="width:${Math.abs(Number(row.amount)) / peak * 100}%"></span></span><b>${esc(feeUsd(row.amount))}</b>
-    </div>`).join('') || '<p class="tip">暂无费用项</p>';
+      style="width:${Math.abs(Number(row.average)) / peak * 100}%"></span></span><b>${esc(feeUsd(row.average))}</b>
+  </div>`).join('') || '<p class="tip">暂无单票费用数据</p>';
   const headings = channel ? ['履约单周期', '已计费 / 履约单量', '费用覆盖率', '单均费用', '较上期 / 单', '单均环比', '费用净额'] :
     ['履约单周期', '有费用记录的天数 / 周期天数', '履约费用净额', '环比'];
   $('#winitFeeTrendHead').innerHTML = headings.map(text => `<th scope="col">${text}</th>`).join('');
@@ -2011,12 +2014,6 @@ function renderWinitFeeTrends() {
   }).join('');
   const period = winitFeePeriod;
   const canCompare = rows.some(row => row.averageDelta != null);
-  const canChart = channel && rows.some(row => row.averageChange != null);
-  $('#winitFeeMomPanel').hidden = winitFeeFilters.dimension.value !== 'lastmile';
-  $('#winitFeeMomTitle').textContent = channel ? `${feeChannelName(channel)} 单票费用环比` : '单票费用环比';
-  $('#winitFeeMomChart').hidden = !canChart;
-  $('#winitFeeMomNote').textContent = !channel ? '选择一个 C 端渠道后查看。' : canChart
-    ? '与上一个相邻完整周期比较，单票费用以美元计。' : '当前筛选下没有可计算环比的相邻完整周期。';
   $('#winitFeeTrendNote').textContent = channel ?
     '单均费用按可折算成美元的已计费履约单计算。环比仅比较相邻完整周期，费用覆盖率差异会影响比较。'
       + (canCompare ? '' : ` ${period === 'month' ? '选择包含至少两个相邻完整月份的日期范围。' : '当前筛选暂无可比较的相邻完整周期。'}`) :
@@ -2036,28 +2033,6 @@ function feePeriodLabel(row, period) {
 
 function feePeriodDate(row) {
   return row.start === row.end ? row.start : `${row.start} 至 ${row.end}`;
-}
-
-function drawWinitFeeMom(rows, period) {
-  const options = winitTrendOptions(rows.map(row => ({...row, partial:row.pricePartial})), period,
-    value => `${value}%`, feePeriodLabel);
-  initChart('winitFeeMomChart').setOption({
-    ...options,
-    grid:{...options.grid, top:12},
-    tooltip:{...options.tooltip, formatter:points => {
-      const index = points[0]?.dataIndex;
-      const row = rows[index];
-      if (!row) return '';
-      const title = `${feePeriodLabel(row, period)} · ${feePeriodDate(row)}`;
-      if (row.averageChange == null) return `${title}<br>暂无可比较的环比数据`;
-      const change = `${row.averageChange > 0 ? '+' : ''}${row.averageChange.toFixed(2)}%`;
-      return `${title}<br>本期 ${feeUsd(row.average)}<br>上期 ${feeUsd(rows[index - 1]?.average)}<br>环比 ${change}`;
-    }},
-    series:[{type:'bar', barMaxWidth:24, data:rows.map(row => ({value:row.averageChange,
-      itemStyle:{color:row.averageChange > 0 ? themeColor('--signal-rose') : chartTheme.accent}})),
-      markLine:{silent:true, symbol:'none', label:{show:false}, lineStyle:{color:chartTheme.muted, type:'solid'},
-        data:[{yAxis:0}]} }],
-  }, {notMerge:true});
 }
 
 async function drawWinitTrends(view) {
@@ -2083,7 +2058,6 @@ async function drawWinitTrends(view) {
     animation: !age && chartMotion,
     series:[winitMoneyLine(age ? '仓租' : price ? '单均费用（USD）' : '履约费用净额', seriesRows, currency, age ? winitMoney : feeUsd)],
   }, {notMerge:true});
-  if (!age && !$('#winitFeeMomPanel').hidden && !$('#winitFeeMomChart').hidden) drawWinitFeeMom(rows, period);
   if (age) {
     const colors = [chartTheme.accent, '#66849b', '#a69371', '#a27356', '#8c6480'];
     initChart('winitAgeTrend').setOption({...winitTrendOptions(rows, period, compactCount), animation:false,
@@ -4570,7 +4544,12 @@ function renderSku(report, mode, filters) {
 function renderSkuRanks(report) {
   const rows = report.ranks[skuView.rank] || [];
   const maximum = skuView.rank === 'splitRate' ? 100 : rows[0]?.[skuView.rank] || 1;
-  $('#skuRanks').innerHTML = rows.length ? `<ol class="rank-list">${rows.map((row,index) => {
+  const host = $('#skuRanks');
+  const scrollable = skuView.mode === 'sku' && rows.length > 8;
+  host.classList.toggle('sku-ranks-scroll', scrollable);
+  if (scrollable) host.tabIndex = 0;
+  else host.removeAttribute('tabindex');
+  host.innerHTML = rows.length ? `<ol class="rank-list">${rows.map((row,index) => {
     const value = row[skuView.rank];
     const label = esc(row.sku || row.category);
     return `<li><button type="button" class="sku-rank-row" data-row="${index}">
@@ -4580,6 +4559,7 @@ function renderSkuRanks(report) {
       <strong>${skuView.rank === 'splitRate' ? measure(value,'%') : fmt(value)}</strong>
     </button></li>`;
   }).join('')}</ol>` : '<p class="tip rank-empty">当前筛选无可排名数据</p>';
+  host.scrollTop = 0;
 }
 
 function openSkuRow(row) {

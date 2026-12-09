@@ -694,8 +694,6 @@ button.rank-row:hover { background: var(--surface-muted); }
 #feeChannelReport .tblwrap { max-height:416px; }
 #winitFeeReport { scroll-margin-top:104px; }
 #winitFeeReport .winit-period-table th { white-space:nowrap; }
-.fee-unit-comparison { margin: 16px 0; }
-.fee-unit-comparison .chart { height: 220px; }
 .fee-analysis-link { border:0; padding:0; color:var(--brand); background:none; text-align:left; font:inherit; font-weight:650; cursor:pointer; }
 .fee-analysis-link:hover { text-decoration:underline; }
 .winit-period-table { max-height:272px; margin-top:16px; border:1px solid var(--line); border-radius:8px; }
@@ -1523,6 +1521,17 @@ button, input, select { accent-color: var(--brand); }
 .sku-rank-row strong { text-align: right; }
 .sku-rank-label { display: grid; min-width: 0; gap: 2px; }
 .sku-rank-label small { color: var(--ink3); }
+.sku-ranks-scroll {
+  --sku-rank-row-height: 50px;
+  max-block-size: calc(8 * var(--sku-rank-row-height));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  padding-inline-end: 6px;
+}
+.sku-ranks-scroll .rank-list { margin: 0; }
+.sku-ranks-scroll .sku-rank-row { block-size: var(--sku-rank-row-height); }
+.sku-ranks-scroll .rank-name { white-space: nowrap; }
 .sku-compare-chart { height: 256px; }
 .sku-compare-table { min-width: 920px; }
 .sku-compare-table tbody th { background: transparent; position: static; overflow-wrap: anywhere; }

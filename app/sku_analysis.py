@@ -144,11 +144,12 @@ def selection(data, category, mode, query, sort, ascending, page, size):
     total = len(source)
     page = min(page, max(1, (total+size-1)//size))
     metrics = ("domestic", "splitRate", "shipped", "paidShipped")
+    rank_limit = 20 if mode == "sku" else 10
     ranks = {}
     for metric in metrics:
         eligible = (row for row in (skus if mode == "sku" else categories)
                     if row[metric] is not None and (metric != "splitRate" or row["orders"] >= 100))
-        ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:10]
+        ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:rank_limit]
     top_domestic = sorted((row for row in skus if row["domestic"] > 0),
                           key=lambda row: (-row["domestic"], row["sku"]))[:3]
     weekly = [row for row in data["weekly"] if row["category"] == (category or None)]

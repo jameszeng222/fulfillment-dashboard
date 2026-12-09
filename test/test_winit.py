@@ -218,6 +218,25 @@ class WinitTest(unittest.TestCase):
         self.assertEqual(may["average"], "10")
         self.assertIsNone(may["averageChange"])
 
+    def test_fee_item_average_counts_each_billed_order_once_across_currencies(self):
+        with duckdb.connect() as con:
+            con.execute("""CREATE TABLE scoped_orders AS SELECT order_no, 'GOFO' AS channel,
+                DATE '2026-11-14' AS order_day FROM (VALUES ('F1'),('F2'),('F3'),('F4')) AS t(order_no)""")
+            con.execute("""CREATE TABLE matched_fees AS SELECT *, DATE '2026-11-14' AS order_day FROM (VALUES
+                ('F1','delivery','派送费','USD',10.00), ('F1','delivery','派送费','CNY',6.55),
+                ('F1','delivery','派送费','USD',-2.00), ('F2','delivery','派送费','USD',7.00),
+                ('F3','delivery','派送费','EUR',100.00), ('F2','handling','处理费','USD',3.00)
+            ) AS t(order_no,charge,name,currency,amount)""")
+            *_, trend = fulfillment_costs.fee_trends(con, "", [], "", ("", "", "", ""))
+            *_, filtered = fulfillment_costs.fee_trends(con, " WHERE charge=?", ["handling"], "", ("", "", "", ""))
+
+        rows = {entry["code"]: entry for entry in trend["breakdown"]}
+        delivery = rows["delivery"]
+        self.assertEqual((Decimal(delivery["amount"]), delivery["billed"], Decimal(delivery["average"])), (16, 2, 8))
+        handling = rows["handling"]
+        self.assertEqual((handling["billed"], Decimal(handling["average"])), (1, 3))
+        self.assertEqual(filtered["breakdown"], [rows["handling"]])
+
     def test_channel_costs_count_unconnected_orders_and_join_both_fee_sources(self):
         facts = """(SELECT * FROM (VALUES
             ('F1','T1','T1','USKY3-WINIT','P1','WF5','GOFO','WINIT', TIMESTAMP '2026-11-14'),
