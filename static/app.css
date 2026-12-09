@@ -658,10 +658,9 @@ button.rank-row:hover { background: var(--surface-muted); }
 #winitFilters :is(input, select, button) { min-height: var(--density-control, 44px); }
 .winit-table { min-inline-size: 720px; }
 .winit-plots { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr)); gap:24px; }
-.complaint-definition { margin-top: -8px; }
 .complaint-frequent {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
-  padding: 6px 0; border-block: 1px solid var(--line);
+  padding: 0 0 6px; border-block-end: 1px solid var(--line);
 }
 .complaint-frequent button { min-height: 28px; text-align: left; font: inherit; }
 .complaint-frequent .tip { margin-inline-start: 6px; }

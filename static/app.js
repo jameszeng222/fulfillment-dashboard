@@ -1411,7 +1411,19 @@ async function drawComplaintCharts() {
       tooltip:{...base.tooltip, valueFormatter:formatter},
       series:stats.map(item => ({name:item.name,type,data:rows.map(row => row[item.field]),
         itemStyle:{color:item.color}, barMaxWidth:24, symbolSize:6, connectNulls:false,
-        ...(type === 'line' ? {lineStyle:{width:2,type:item.dash ? 'dashed' : 'solid'}} : {})})),
+        ...(type === 'line' ? {lineStyle:{width:2,type:item.dash ? 'dashed' : 'solid'}} : {}),
+        ...(item.showValues ? {
+          label:{show:true, position:'bottom', distance:5, color:chartTheme.ink, fontSize:11,
+            formatter:({value}) => value == null ? '' : formatter(value)},
+          labelLayout:({dataIndex, rect, labelRect}) => {
+            const stagger = chart.getWidth() < rows.length * 40 && dataIndex % 2 ? 18 : 0;
+            const baseline = chart.convertToPixel({yAxisIndex:0}, 0);
+            const dy = labelRect.y + labelRect.height + stagger > baseline
+              ? rect.y - labelRect.y - labelRect.height - 5 - stagger
+              : stagger;
+            return {dy, hideOverlap:true};
+          },
+        } : {})})),
     }, true);
   };
   const months = data.monthly.map(row => ({...row,start:row.key}));
@@ -1419,7 +1431,8 @@ async function drawComplaintCharts() {
     {...series[0],name:'咨询量',field:'consultations'}, {...series[1],name:'负向反馈量',field:'negative'},
   ], 'bar', fmt);
   draw('complaintRate', months, [
-    {...series[0],name:'咨询率',field:'consultationsRate'}, {...series[1],name:'负向反馈率',field:'negativeRate',dash:true,color:chartTheme.muted},
+    {...series[0],name:'咨询率',field:'consultationsRate'},
+    {...series[1],name:'负向反馈率',field:'negativeRate',dash:true,color:chartTheme.muted,showValues:true},
   ], 'line', complaintRate);
   if (data.problems.trend.length) {
     const rows = data.problems.trend.map(row => ({...row,start:row.month}));

@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=sku-weekly-split-rate">
+<link rel="stylesheet" href="/static/app.css?v=complaint-rate-labels">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -702,7 +702,6 @@
         <p class="tip" id="complaintStatus" role="status">正在读取物流咨询数据…</p>
         <div class="workspace-stack" id="complaintResults" hidden>
           <div class="kpis" id="complaintKpis"></div>
-          <p class="tip complaint-definition">按源表所属期统计。咨询含售前、售中、售后和主动联系。比率只纳入对应计数和发货量均已报告的渠道月份，缺值显示为「—」。</p>
           <div class="complaint-frequent" id="complaintFrequent" aria-label="高频问题" hidden></div>
           <section id="complaintMonthlyPanel" aria-label="月度趋势">
             <div class="grid overview-mixes">
@@ -1097,6 +1096,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=sku-weekly-split-rate" defer></script>
+<script src="/static/app.js?v=complaint-rate-labels" defer></script>
 </body>
 </html>
