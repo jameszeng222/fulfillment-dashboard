@@ -6508,6 +6508,10 @@ run(async function boot() {
   accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
   $('#accountDivider').hidden = !(canSignOut && (ME.siteAccess || ME.cloudSharing));
   setupAccountMenu(accountMenu);
+  if (ME.businessReports?.fees) {
+    const rangeText = winitFeeRangeText;
+    winitFeeRangeText = data => [rangeText(data), '站内仅保留最近约 3 天账单明细'].filter(Boolean).join(' · ');
+  }
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
   for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
