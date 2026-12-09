@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cloud_login, cloud_sharing, core, ops_auth, ops_assistant, permissions, tracking_full
+from . import cloud_login, cloud_sharing, core, hub_business, ops_auth, ops_assistant, permissions, tracking_full
 from .ops_gateway import GatewayError
 from .api import router
 from .pages_api import router as pages_router
@@ -47,6 +47,7 @@ app.include_router(router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(pages_router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_mutations)])
 app.include_router(tracking_sync_router)
+app.include_router(hub_business.router)
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
 app.include_router(permissions.router)
