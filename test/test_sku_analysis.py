@@ -56,6 +56,20 @@ class SkuAnalysisTest(unittest.TestCase):
         self.assertEqual(shown["weekly"][-1]["packaging"], 9)
         self.assertEqual([row["values"][-1]["total"] for row in compared["series"]], [3,6])
 
+    def test_product_line_matches_platform_and_sku_in_report_and_trend(self):
+        with duckdb.connect() as con:
+            con.execute('''CREATE TABLE fct_order AS
+                SELECT id AS 履约单号,plat AS 平台,id AS 订单号,'JY01' AS 仓库,'已出库' AS 状态,
+                       TIMESTAMP '2026-12-01' AS 签出时间,TIMESTAMP '2026-12-01' AS 支付时间
+                FROM (VALUES ('F1','A'),('F2','B')) v(id,plat);
+                CREATE TABLE v_order_sku AS SELECT id AS 履约单号,sku,'测试' AS 商品名称,'类目' AS 类目,n AS 数量
+                FROM (VALUES ('F1','X',4),('F1','Y',7),('F2','X',10)) v(id,sku,n);''')
+            with patch.object(core, 'duck', side_effect=con.cursor), patch('app.hub_business.mapping', return_value={'Line':[('A','X')]}):
+                selected = report.__wrapped__(None,0,product_line='Line',line_version=('fixture',))
+                compared = trends.__wrapped__(None,'shipped',None,'week',('X','Y'),'',(),product_line='Line',line_version=('fixture',))
+            self.assertEqual(selected['summary']['shipped'],4)
+            self.assertEqual([r['values'][-1]['total'] for r in compared['series']],[4,0])
+
     def test_weekly_totals_explain_packaging_within_the_all_category_scope(self):
         week = "2026-09-27"
         total = {"week": week, "category": None, "domestic": 238228, "overseas": 40039, "unknown": 0}

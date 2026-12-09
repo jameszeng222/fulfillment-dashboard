@@ -2,7 +2,7 @@
 from datetime import datetime, time, timedelta
 from functools import lru_cache
 
-from . import analytics_snapshot, core
+from . import analytics_snapshot, core, hub_business
 from .carrier_delivery import warehouse_region
 from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
@@ -27,12 +27,13 @@ def _exclude_mainland_packaging(con):
 
 
 @lru_cache(maxsize=12)
-def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None):
+def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
     with core.duck() as con:
-        return calculate(con, days, date_basis=date_basis, cond=cond, args=args, date_scope=date_scope)
+        return calculate(con, days, date_basis=date_basis, cond=cond, args=args, date_scope=date_scope,
+                         product_line=product_line, line_version=line_version)
 
 
-def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=None):
+def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
     facts = core.active_facts(core.order_facts(con))
     field = DATE_BASIS_FIELDS[date_basis]
     start, end = con.execute(f"""SELECT min({field})::DATE, max({field})::DATE
@@ -55,6 +56,7 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
         groups = f"""(SELECT coalesce(trim(平台),'') AS platform,trim(订单号) AS order_no,
                            CASE WHEN count(*)>1 THEN 'split' ELSE 'single' END AS kind
                     FROM {facts} WHERE nullif(trim(订单号),'') IS NOT NULL GROUP BY 1,2)"""
+    line_join,line_args = hub_business.product_join(line_version,product_line)
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE sku_items AS
         SELECT o.履约单号 AS fulfillment, upper(trim(s.sku)) AS sku,
@@ -62,11 +64,11 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
                o.{field}::DATE AS period_date, o.签出时间 AS shipped_at, o.支付时间 IS NOT NULL AS paid,
                {warehouse_region('o.仓库')} AS region, coalesce(g.kind<>'single',false) AS split,
                nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units
-        FROM {facts} o JOIN v_order_sku s USING (履约单号)
+        FROM {facts} o JOIN v_order_sku s USING (履约单号) {line_join}
         LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
         WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
           {_exclude_mainland_packaging(con)} {time_limit}{cond}
-    """, [*bounds, *args])
+    """, [*line_args, *bounds, *args])
     con.execute("""
         CREATE OR REPLACE TEMP TABLE sku_labels AS
         SELECT sku, arg_min(name, (-epoch_us(shipped_at), name)) AS name,
@@ -161,7 +163,8 @@ def _advance(start, period, count):
 
 @lru_cache(maxsize=48)
 def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_limit=None,
-           *, start_limit=None, months=(), weeks=()):
+           *, start_limit=None, months=(), weeks=(), product_line="", line_version=None):
+    line_join,line_args = hub_business.product_join(line_version,product_line)
     if not sku_list:
         return {"periods": [], "complete": [], "series": []}
     field = DATE_BASIS_FIELDS[date_basis]
@@ -200,12 +203,12 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
             SELECT upper(trim(s.sku)), {bucket}::DATE,
                    sum(s.数量)::BIGINT,
                    coalesce(sum(s.数量) FILTER (WHERE {warehouse_region('o.仓库')}='domestic'),0)::BIGINT
-            FROM {facts} o JOIN v_order_sku s USING (履约单号)
+            FROM {facts} o JOIN v_order_sku s USING (履约单号) {line_join}
             WHERE o.签出时间 IS NOT NULL AND o.{field}>=? AND o.{field}<?
               AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[]))
               {_exclude_mainland_packaging(con)} {cond}
             GROUP BY 1,2
-        """, [max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
+        """, [*line_args, max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
     values = {(sku, start): (total, domestic) for sku, start, total, domestic in rows}
     series = []
     for sku in sku_list:

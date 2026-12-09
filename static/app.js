@@ -140,7 +140,7 @@ function reportPath(path) {
 function reportStorageKey(path) {
   const version = path === metaPath ? 'quick-dates:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis-hub-v1:' :
-    /^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path) ? 'sku-weekly-split-v1:' :
+    /^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path) ? 'sku-product-line-v1:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
@@ -365,7 +365,7 @@ async function refreshDataRevision() {
       if (usesFilterMeta()) revalidateMeta().catch(() => {});
       const refresh = {dash: loadDash, channels: loadChannels,
         track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
-        us: loadUs, sku: loadSku, rules: loadRules}[VIEW];
+        us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, rules: loadRules}[VIEW];
       if (refresh) run(refresh);
       run(loadActivity);
       if (VIEW === 'us') loadVisibleRegionSegments();
@@ -428,7 +428,397 @@ async function downloadReport(button, kind, params = '') {
   }
 }
 
-const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', rules: '数据与规则' };
+/* ================= 客诉分析 ================= */
+let complaintFilters, complaintRead, complaintReport;
+let complaintSortKey = 'consultations', complaintSortAscending = false;
+let complaintMode = 'summary', complaintMomAscending = false, jumpToComplaintMom = false;
+const complaintRate = value => value == null ? '—' : value.toFixed(2) + '%';
+
+function setComplaintMode(mode) {
+  complaintMode = mode;
+  $('#complaintChannelMode').querySelectorAll('[data-mode]').forEach(button =>
+    setSwitchChoice(button, button.dataset.mode === mode));
+  $('#complaintChannelSummary').hidden = mode === 'mom';
+  $('#complaintMom').hidden = mode !== 'mom';
+  if (mode === 'mom') void drawComplaintMom();
+}
+
+function selectComplaintChannel(value) {
+  complaintFilters.channel.value = value ? [value] : [];
+  $('#complaintTag').value = '';
+  run(loadComplaints);
+}
+
+function setupComplaintControls() {
+  const tag = $('#complaintTag');
+  complaintFilters = makeFilters($('#complaintFilters'), [
+    {type:'multi', key:'month', label:'所属期', options:[], total:0},
+    {type:'multi', key:'channel', label:'最终渠道', options:[], total:0},
+  ], (_, action) => {
+    if (!complaintFilters.month.value.length && !complaintFilters.channel.value.length) tag.value = '';
+    run(loadComplaints);
+  });
+  complaintFilters._info.hidden = true;
+  tag.onchange = () => run(loadComplaints);
+  $('#complaintClearChannel').onclick = () => selectComplaintChannel('');
+  $('#complaintChannelPanel').onclick = event => {
+    const button = event.target.closest('[data-channel]');
+    if (button) selectComplaintChannel(button.dataset.channel);
+  };
+  $('#complaintChannelMode').onclick = event => {
+    const button = event.target.closest('[data-mode]');
+    if (!button) return;
+    setComplaintMode(button.dataset.mode);
+    history.replaceState(null, '', complaintMode === 'mom' ? '#complaints-mom' : '#complaints');
+  };
+  $('#complaintMomSort').onclick = () => {
+    if (!complaintReport) return;
+    complaintMomAscending = !complaintMomAscending;
+    renderComplaintMom(complaintReport.negativeComparison);
+  };
+  setComplaintMode(complaintMode);
+  $('#complaintTagRows').onclick = event => {
+    const button = event.target.closest('[data-tag]');
+    if (button) {
+      tag.value = button.dataset.tag;
+      run(loadComplaints);
+    }
+  };
+  $('#complaintFrequent').onclick = event => {
+    const button = event.target.closest('[data-tag]');
+    if (!button) return;
+    tag.value = button.dataset.tag;
+    run(loadComplaints);
+    tag.focus();
+  };
+  $('#complaintSort').onclick = event => {
+    const button = event.target.closest('[data-sort]');
+    if (!button || !complaintReport) return;
+    const key = button.dataset.sort;
+    complaintSortAscending = complaintSortKey === key && !complaintSortAscending;
+    complaintSortKey = key;
+    renderComplaintChannels(complaintReport.byChannel);
+  };
+}
+
+async function loadComplaints() {
+  if (!complaintFilters) setupComplaintControls();
+  complaintRead?.abort();
+  const read = complaintRead = new AbortController();
+  const tag = $('#complaintTag').value;
+  const status = $('#complaintStatus');
+  const results = $('#complaintResults');
+  status.hidden = false;
+  status.textContent = complaintReport ? '正在更新筛选结果…' : '正在读取物流咨询数据…';
+  results.setAttribute('aria-busy','true');
+  try {
+    const report = await api('/api/complaints?' + qs({...readF(complaintFilters),tag}), {signal:read.signal, cache:'no-store'});
+    if (read.signal.aborted || VIEW !== 'complaints') return;
+    complaintReport = report.status === 'ready' ? report : null;
+    results.hidden = !complaintReport || (!report.monthly.length && !report.negativeComparison?.rows.length);
+    if (!complaintReport) {
+      $('#complaintSource').textContent = '';
+      status.textContent = '暂未导入物流咨询数据。';
+      return;
+    }
+    renderComplaints(report, tag);
+    status.hidden = report.monthly.length > 0;
+    status.textContent = status.hidden ? '' : '当前所属期和渠道没有匹配记录。';
+    if (jumpToComplaintMom && !results.hidden) {
+      jumpToComplaintMom = false;
+      const panel = $('#complaintChannelPanel');
+      panel.style.scrollMarginTop = $('.masthead').offsetHeight + 12 + 'px';
+      panel.scrollIntoView({block:'start'});
+    }
+  } catch {
+    if (read.signal.aborted || VIEW !== 'complaints') return;
+    results.hidden = true;
+    const retry = el('button','btn ghost sm','重试');
+    retry.onclick = () => run(loadComplaints);
+    status.replaceChildren('物流咨询数据暂时无法读取。 ', retry);
+  } finally {
+    if (complaintRead === read) results.removeAttribute('aria-busy');
+  }
+}
+
+function complaintCells(row) {
+  return [fmt(row.shipped), fmt(row.consultations), complaintRate(row.consultationsRate),
+    fmt(row.negative), complaintRate(row.negativeRate)].map(value => '<td>' + value + '</td>').join('');
+}
+
+function renderComplaints(report, selectedTag) {
+  const total = report.totalConsultations;
+  complaintFilters.month.setOptions(report.months.map(row => ({...row,t:row.v + (row.partial ? '（非完整月）' : '')})), total);
+  complaintFilters.channel.setOptions(report.channels.map(row => ({...row,t:row.v})), total);
+  $('#complaintSource').textContent = '数据至 ' + report.through + ' · 导入 ' + syncTime(report.importedAt);
+  $('#complaintClearChannel').hidden = !complaintFilters.channel.value.length;
+  const {summary, monthly, comparison} = report;
+  const comparisonNote = field => {
+    const delta = comparison?.[field];
+    return delta == null ? '' : `${comparison.month} 环比 ${delta > 0 ? '+' : ''}${delta.toFixed(2)} 个百分点`;
+  };
+  $('#complaintKpis').innerHTML = [
+    ['发货单量',fmt(summary.shipped),'','box','blue'],
+    ['咨询量',fmt(summary.consultations),'','list','blue'],
+    ['咨询率',complaintRate(summary.consultationsRate),comparisonNote('consultationsRate'),'chart','green'],
+    ['负向反馈量',fmt(summary.negative),'','alert','warn'],
+    ['负向反馈率',complaintRate(summary.negativeRate),comparisonNote('negativeRate'),'chart','warn'],
+  ].map(row => metricCard(...row)).join('');
+  const unfinished = monthly.filter(row => row.partial).map(row => row.key);
+  $('#complaintMonthlyPanel').hidden = !monthly.length;
+  $('#complaintPartialNote').hidden = !unfinished.length;
+  $('#complaintPartialNote').textContent = unfinished.join('、') + ' 非完整月';
+  const frequent = $('#complaintFrequent');
+  frequent.hidden = !report.problems.top.length;
+  frequent.innerHTML = '<strong>高频问题</strong>' + report.problems.top.map(row =>
+    `<button type="button" class="order-link" data-tag="${esc(row.label)}">${esc(row.label)}
+      <span class="tip">${fmt(row.consultations)} 条 · ${complaintRate(100 * row.consultations / report.problems.total)}</span></button>`).join('');
+  $('#complaintMonthRows').innerHTML = monthly.map(row =>
+    `<tr><th scope="row">${esc(row.key)}${row.partial ? '（非完整月）' : ''}</th>${complaintCells(row)}</tr>`).join('');
+  renderComplaintChannels(report.byChannel);
+  renderComplaintMom(report.negativeComparison);
+  renderComplaintTags(report.problems, selectedTag);
+  void drawComplaintCharts();
+}
+
+function renderComplaintChannels(rows) {
+  const key = complaintSortKey;
+  const ordered = [...rows].sort((a,b) => {
+    const missing = Number(a[key] == null) - Number(b[key] == null);
+    return missing || ((a[key] ?? 0) - (b[key] ?? 0)) * (complaintSortAscending ? 1 : -1) ||
+      a.key.localeCompare(b.key, 'zh-CN');
+  });
+  $('#complaintSort').querySelectorAll('[data-sort]').forEach(button => {
+    const th = button.closest('th');
+    if (button.dataset.sort === key) th.setAttribute('aria-sort', complaintSortAscending ? 'ascending' : 'descending');
+    else th.removeAttribute('aria-sort');
+  });
+  $('#complaintChannelRows').innerHTML = ordered.map(row =>
+    `<tr><td><button type="button" class="order-link" data-channel="${esc(row.key)}">${esc(row.key)}</button></td>${complaintCells(row)}</tr>`).join('');
+}
+
+function renderComplaintMom(comparison) {
+  const note = $('#complaintMomNote');
+  const table = $('#complaintMomTable');
+  const {month, previousMonth, previousReady, rows = []} = comparison || {};
+  table.hidden = !month || !rows.length;
+  if (table.hidden) $('#complaintMomFigure').hidden = true;
+  if (!month) {
+    note.textContent = '所选所属期没有完整月可比较。';
+    return;
+  }
+  if (!rows.length) {
+    note.textContent = '当前渠道在比较月份没有可用记录。';
+    return;
+  }
+  note.textContent = previousReady ? month + ' 对比 ' + previousMonth + ' · 比率下方为负向反馈量 / 发货单量' :
+    previousMonth + ' 暂无完整数据，先显示 ' + month + ' 的结果。';
+  $('#complaintMomBefore').textContent = previousMonth;
+  $('#complaintMomAfter').textContent = month;
+  $('#complaintMomSortHeader').setAttribute('aria-sort', complaintMomAscending ? 'ascending' : 'descending');
+  const metric = ({rate,negative,shipped}) => '<td>' + complaintRate(rate) +
+    (shipped != null || negative != null ? `<small class="cell-sub">${fmt(negative)} / ${fmt(shipped)}</small>` : '') + '</td>';
+  $('#complaintMomRows').innerHTML = sortComplaintMom(rows).map(row => {
+    const tone = row.change > 0 ? 'mom-up' : row.change < 0 ? 'mom-down' : '';
+    return `<tr><td><button type="button" class="order-link" data-channel="${esc(row.channel)}">${esc(row.channel)}</button></td>
+      ${metric(row.before)}${metric(row.after)}<td class="${tone}">${complaintMomChange(row.change)}</td></tr>`;
+  }).join('');
+  void drawComplaintMom();
+}
+
+function sortComplaintMom(rows) {
+  return [...rows].sort((a,b) =>
+    Number(a.change == null) - Number(b.change == null) ||
+    ((a.change ?? 0) - (b.change ?? 0)) * (complaintMomAscending ? 1 : -1) ||
+    a.channel.localeCompare(b.channel, 'zh-CN'));
+}
+
+function complaintMomChange(value) {
+  if (value == null) return '—';
+  const rounded = Number(value.toFixed(2));
+  return (rounded > 0 ? '+' : '') + rounded.toFixed(2);
+}
+
+async function drawComplaintMom() {
+  if (VIEW !== 'complaints' || complaintMode !== 'mom') return;
+  const figure = $('#complaintMomFigure');
+  const data = complaintReport?.negativeComparison;
+  const values = data?.rows.filter(row => row.change != null) || [];
+  if (!values.length) {
+    figure.hidden = true;
+    return;
+  }
+  try { await loadChartLibrary(); } catch { figure.hidden = true; return; }
+  if (data !== complaintReport?.negativeComparison || VIEW !== 'complaints' || complaintMode !== 'mom') return;
+  const rows = sortComplaintMom(values);
+  const limit = Math.max(...rows.map(row => Math.abs(row.change))) * 1.2 || 1;
+  const host = $('#complaintMomChart');
+  host.style.height = Math.max(156, rows.length * 24 + 68) + 'px';
+  figure.hidden = false;
+  const chart = initChart('complaintMomChart');
+  chart.resize();
+  const formatPeriod = (month, sample) =>
+    `${month}：${complaintRate(sample.rate)}（${fmt(sample.negative)} / ${fmt(sample.shipped)}）`;
+  chart.setOption({
+    animation: chartMotion, animationDuration: 220,
+    grid: {left: 8, right: 25, top: 8, bottom: 42, containLabel: true},
+    tooltip: {...chartTip, trigger: 'item', formatter: ({dataIndex}) => {
+      const row = rows[dataIndex];
+      if (!row) return '';
+      return `<strong>${esc(row.channel)}</strong><br>
+        ${formatPeriod(data.previousMonth, row.before)}<br>${formatPeriod(data.month, row.after)}<br>
+        环比 ${complaintMomChange(row.change)} 个百分点`;
+    }},
+    xAxis: {type: 'value', min: -limit, max: limit, name: '百分点', nameLocation: 'middle', nameGap: 28,
+      nameTextStyle: {color: chartTheme.muted},
+      axisLabel: {color: chartTheme.muted, showMinLabel: false, showMaxLabel: false},
+      splitLine: {lineStyle: {color: chartTheme.grid}}},
+    yAxis: {type: 'category', inverse: true, data: rows.map(row => row.channel),
+      axisTick: {show: false}, axisLine: {show: false},
+      axisLabel: {color: chartTheme.ink, width: 148, overflow: 'truncate', interval: 0}},
+    series: [{type: 'bar', barMaxWidth: 13, data: rows.map(row => ({
+      value: row.change,
+      itemStyle: {color: row.change > 0 ? themeColor('--signal-rose') : chartTheme.accent},
+      label: {show: true, position: row.change < 0 ? 'left' : 'right', color: chartTheme.ink,
+        formatter: complaintMomChange(row.change)},
+    })), markLine: {silent: true, symbol: 'none', label: {show: false},
+      lineStyle: {color: chartTheme.muted, type: 'solid'}, data: [{xAxis: 0}]}}],
+  }, true);
+  chart.off('click');
+  chart.on('click', 'series.bar', ({dataIndex}) => selectComplaintChannel(rows[dataIndex].channel));
+}
+
+function renderComplaintTags(problems, selectedTag) {
+  const select = $('#complaintTag');
+  const options = [...problems.options];
+  if (selectedTag && !options.includes(selectedTag)) options.push(selectedTag);
+  select.replaceChildren(new Option('全部问题标签',''), ...options.map(tag => new Option(tag, tag)));
+  select.value = selectedTag;
+  const hasOther = problems.rows.some(row => row.other > 0);
+  const columns = ['问题标签','咨询量','占全部咨询', ...problems.channels, ...(hasOther ? ['其他渠道'] : [])];
+  $('#complaintTagColumns').innerHTML = '<tr>' + columns.map(value =>
+    `<th scope="col">${esc(value)}</th>`).join('') + '</tr>';
+  $('#complaintTagRows').innerHTML = problems.rows.map(row =>
+    `<tr><td><button type="button" class="order-link" data-tag="${esc(row.label)}">${esc(row.label)}</button></td>
+      <td>${fmt(row.consultations)}</td><td>${complaintRate(row.share)}</td>${row.channels.map(value => '<td>' + fmt(value) + '</td>').join('')}
+      ${hasOther ? '<td>' + fmt(row.other) + '</td>' : ''}</tr>`).join('') ||
+    blankRow(columns.length, '当前筛选没有匹配的问题标签');
+  $('#complaintTagScope').textContent = '占比以当前所属期和渠道的全部咨询为分母' +
+    (hasOther ? ' · 单列展示咨询量最多的 5 个渠道' : '');
+  $('#complaintTagPlot').hidden = !problems.trend.length;
+}
+
+async function drawComplaintCharts() {
+  const data = complaintReport;
+  if (!data?.monthly.length || VIEW !== 'complaints') return;
+  try { await loadChartLibrary(); } catch { return; }
+  if (data !== complaintReport || VIEW !== 'complaints' || $('#complaintResults').hidden) return;
+  const series = [{name:'咨询',color:chartTheme.accent}, {name:'负向反馈',color:chartTheme.volume}];
+  const draw = (id, rows, stats, type, formatter) => {
+    const chart = initChart(id);
+    const base = {animation:chartMotion, grid:{left:8,right:14,top:38,bottom:12,containLabel:true},
+      tooltip:{...chartTip,trigger:'axis'}, legend:{top:0},
+      xAxis:{type:'category',data:rows.map(row=>row.start + (row.partial?'*':''))},
+      yAxis:{type:'value',axisLabel:{formatter}}};
+    chart.setOption({...base, xAxis:{...base.xAxis, axisLabel:{...base.xAxis.axisLabel,showMaxLabel:true}},
+      legend:{...base.legend, show:stats.length > 1},
+      tooltip:{...base.tooltip, valueFormatter:formatter},
+      series:stats.map(item => ({name:item.name,type,data:rows.map(row => row[item.field]),
+        itemStyle:{color:item.color}, barMaxWidth:24, symbolSize:6, connectNulls:false,
+        ...(type === 'line' ? {lineStyle:{width:2,type:item.dash ? 'dashed' : 'solid'}} : {}),
+        ...(item.showValues ? {
+          label:{show:true, position:'bottom', distance:5, color:chartTheme.ink, fontSize:11,
+            formatter:({value}) => value == null ? '' : formatter(value)},
+          labelLayout:({dataIndex, rect, labelRect}) => {
+            const stagger = chart.getWidth() < rows.length * 40 && dataIndex % 2 ? 18 : 0;
+            const baseline = chart.convertToPixel({yAxisIndex:0}, 0);
+            const dy = labelRect.y + labelRect.height + stagger > baseline
+              ? rect.y - labelRect.y - labelRect.height - 5 - stagger
+              : stagger;
+            return {dy, hideOverlap:true};
+          },
+        } : {})})),
+    }, true);
+  };
+  const months = data.monthly.map(row => ({...row,start:row.key}));
+  draw('complaintVolume', months, [
+    {...series[0],name:'咨询量',field:'consultations'}, {...series[1],name:'负向反馈量',field:'negative'},
+  ], 'bar', fmt);
+  draw('complaintRate', months, [
+    {...series[0],name:'咨询率',field:'consultationsRate'},
+    {...series[1],name:'负向反馈率',field:'negativeRate',dash:true,color:chartTheme.muted,showValues:true},
+  ], 'line', complaintRate);
+  if (data.problems.trend.length) {
+    const rows = data.problems.trend.map(row => ({...row,start:row.month}));
+    draw('complaintTagPlot', rows, [{...series[0],name:'咨询量',field:'consultations'}], 'bar', fmt);
+  }
+  resizeVisibleCharts();
+}
+
+let warehouseRead, warehouseMode = 'stock', warehousePage = 1;
+function setupHubWarehouse() {
+  $('#hubWarehouseMode').onclick = event => {
+    const b = event.target.closest('[data-mode]');
+    if (!b || b.dataset.mode === warehouseMode) return;
+    warehouseMode = b.dataset.mode;
+    $('#hubWarehouseMode').querySelectorAll('button').forEach(n => setSwitchChoice(n,n===b));
+    $('#hubWarehouseSelect').value = '';
+    $('#hubWarehouseQuery').hidden = warehouseMode === 'age';
+    $('#hubWarehouseDays').hidden = warehouseMode === 'stock';
+    warehousePage = 1;
+    run(loadHubWarehouse);
+  };
+  for (const id of ['hubWarehouseSelect','hubWarehouseDays']) {
+    document.getElementById(id).onchange = () => {warehousePage=1;run(loadHubWarehouse);};
+  }
+  $('#hubWarehouseForm').onsubmit = event => {event.preventDefault();warehousePage=1;run(loadHubWarehouse);};
+}
+async function loadHubWarehouse() {
+  warehouseRead?.abort();
+  const read = warehouseRead = new AbortController();
+  const select = $('#hubWarehouseSelect'), status = $('#hubWarehouseStatus');
+  const requested = select.value, mode = warehouseMode;
+  status.textContent = '正在读取仓储快照…';
+  $('#hubStockResults').hidden = $('#hubAgeResults').hidden = true;
+  try {
+    const data = await api('/api/hub-warehouse?' + qs({mode,warehouse:requested,days:$('#hubWarehouseDays').value,
+      q:mode==='stock' ? $('#hubWarehouseQuery').value.trim() : ''},warehousePage), {cache:'no-store',signal:read.signal});
+    if (read.signal.aborted || VIEW!=='inventory') return;
+    select.replaceChildren(new Option('全部仓库',''),...data.warehouses.map(w=>new Option(w.name||w.warehouse,w.warehouse)));
+    select.value = requested;
+    status.textContent = data.date ? (mode==='stock' ? '库存快照 ' : '库龄数据截至 ') + data.date : '暂无数据';
+    if (!data.date) return;
+    if (mode==='stock') {
+      warehousePage=data.page;
+      $('#hubStockResults').hidden=false;
+      $('#hubStockKpis').innerHTML=[['记录数',fmt(data.total),'','list','blue'],['在库件数',fmt(data.onhand),'','box','blue'],
+        ['可用件数',fmt(data.available),'','warehouse','green']].map(row=>metricCard(...row)).join('');
+      $('#hubStockRows').innerHTML=data.rows.map(r=>`<tr><td>${esc(r.warehouse_name)}</td><td>${esc(r.sku)}</td><td>${esc(r.name)}</td>
+        <td>${esc(r.specification)}</td><td>${r.returns==='Y'?'是':r.returns==='N'?'否':'—'}</td><td>${fmt(r.onhand)}</td><td>${fmt(r.available)}</td><td>${fmt(r.pending)}</td><td>${fmt(r.frozen)}</td><td>${fmt(r.inbound)}</td></tr>`).join('') || blankRow(10,'没有符合条件的库存条目');
+      pager($('#hubStockPager'),data.total,data.page,data.size,page=>{warehousePage=page;run(loadHubWarehouse);});
+    } else {
+      $('#hubAgeResults').hidden=false;
+      const bands=['0–30 天','31–60 天','61–90 天','91–180 天','181 天及以上'];
+      const days=[...new Set(data.rows.map(r=>r.day))], dayIndex=new Map(days.map((day,i)=>[day,i]));
+      const totals=Array.from({length:5},()=>days.map(()=>0));
+      for (const row of data.rows) if(totals[row.band]) totals[row.band][dayIndex.get(row.day)]+=row.units || 0;
+      const last=days.length-1;
+      $('#hubAgeRows').innerHTML=last<0?blankRow(2,'该范围内无库龄数据'):bands.map((b,i)=>`<tr><td>${b}</td><td>${fmt(totals[i][last])}</td></tr>`).join('');
+      if (last>=0) {
+        try { await loadChartLibrary(); } catch { return; }
+        if (read.signal.aborted || VIEW!=='inventory') return;
+        const chart=initChart('hubAgeChart');chart.resize();
+        chart.setOption({tooltip:{...chartTip,trigger:'axis'},legend:{top:0},grid:{left:12,right:14,top:46,bottom:12,containLabel:true},
+          xAxis:{type:'category',data:days,axisLabel:{hideOverlap:true}},yAxis:{type:'value'},
+          series:bands.map((name,i)=>({name,type:'line',showSymbol:false,data:totals[i]}))},{notMerge:true});
+      }
+    }
+  } catch (error) {
+    if (!read.signal.aborted && VIEW==='inventory') status.textContent='仓储报表未能载入，请重试。';
+  }
+}
+
+const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', complaints: '客诉分析', inventory: '海外仓库存', rules: '数据与规则' };
 let VIEW = 'dash';
 let trackMode = 'tracking';
 
@@ -436,6 +826,7 @@ function routeView(route) {
   if (['alerts', 'archive', 'detailed', 'special-tracking', 'channel-exceptions'].includes(route)) return 'track';
   if (['regions', 'regions-other'].includes(route)) return 'us';
   if (['channels-lastmile','channels-group'].includes(route)) return 'channels';
+  if (route === 'complaints-mom') return 'complaints';
   return Object.hasOwn(VIEW_META, route) ? route : 'dash';
 }
 
@@ -459,18 +850,20 @@ function displayView(v) {
 }
 
 function showView(v) {
+  if (['complaints','inventory'].includes(v) && ME?.businessReports?.[v] !== true) v = 'dash';
   if (ME.preview && ['rules', 'us', 'sku'].includes(v)) v = 'dash';
   displayView(v);
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
       v === 'channels' ? 'channels-' + channelDimension :
-      v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') : v;
+      v === 'us' ? (usView.market === 'us' ? 'regions' : 'regions-other') :
+      v === 'complaints' && complaintMode === 'mom' ? 'complaints-mom' : v;
   history.replaceState(null, '', '#' + route);
   window.scrollTo({ top: 0 });
   refreshThemedCharts();
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
   const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
-  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, rules: loadRules}[v]);
+  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, rules: loadRules}[v]);
   if (!ME.preview) run(loadActivity);
 }
 
@@ -3373,6 +3766,7 @@ async function loadSku() {
         skuFilters = makeFilters(host, [
           ...commonDateFilters(quickDateFilter('days','0')),
           {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
+          {type:'select', key:'product_line', label:'品线', defaultLabel:'品线：全部', options:[]},
         ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
         skuFilters._info.hidden = true;
         attachFilterPresets('sku','拆单分析',host,skuFilters,{
@@ -3414,6 +3808,10 @@ function renderSku(report, mode, filters) {
   const category = skuFilters.category.value;
   skuFilters.category.replaceChildren(new Option('品类：全部', ''), ...report.categories.map(name => new Option(name,name)));
   setSkuCategory(category);
+  const line = skuFilters.product_line.value;
+  skuFilters.product_line.replaceChildren(new Option('品线：全部',''),...(report.productLines || []).map(n=>new Option(n,n)));
+  skuFilters.product_line.value = line;
+  skuFilters.product_line.closest('.filter-select').hidden = !report.productLines?.length;
   $('#skuPageRange').textContent = report.start ? report.start + ' 至 ' + report.end : '';
   $('#skuStatus').hidden = !category || Boolean(report.summary?.shipped);
   $('#skuStatus').textContent = category && !report.summary?.shipped ? '当前筛选无该品类出库记录' : '';
@@ -5313,7 +5711,8 @@ run(async function boot() {
   if (['alerts','archive','special-tracking','channel-exceptions'].includes(v))
     setTrackMode(v === 'channel-exceptions' ? 'special-tracking' : v);
   if (v === 'regions-other') setRegionMarket('other');
-  displayView(routeView(v));
+  if (v === 'complaints-mom') {complaintMode='mom';jumpToComplaintMom=true;}
+  if (!['complaints','inventory'].includes(routeView(v))) displayView(routeView(v));
   if (['channels-lastmile','channels-group'].includes(v)) {
     channelTabOverride = v.slice('channels-'.length);
     setChannelDimension(channelTabOverride);
@@ -5325,6 +5724,8 @@ run(async function boot() {
   }
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
     (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
+  for (const view of ['complaints','inventory']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
+  if (ME.businessReports?.inventory) setupHubWarehouse();
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
   for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {

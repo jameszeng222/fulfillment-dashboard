@@ -60,3 +60,8 @@ __pycache__/
 
 # 中枢站点运行数据（不随代码发布）
 /data/
+
+# Site-only operational snapshots and release staging (never commit data).
+/.site11-*/
+/hub-business.sqlite3*
+/data/hub-business.sqlite3*

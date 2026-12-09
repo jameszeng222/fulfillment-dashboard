@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import alert_history, analytics_snapshot, channel_groups, core, exports, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
+from . import alert_history, analytics_snapshot, channel_groups, core, exports, hub_business, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
 from . import sku_analysis
 from .carrier_delivery import (
     DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK,
@@ -388,7 +388,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
 def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = "", wh: str = "",
                month: str = "", week: str = "", start: str = "", end: str = "", date_basis: DateBasis = DEFAULT_DATE_BASIS,
                cr: str = "", cn: str = "", lastmile: str = "", channel: str = "", channel_group: str = "",
-               category: str = "", mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
+               category: str = "", product_line: str = Query("",max_length=120), mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
                sort: Literal["shipped", "paidShipped", "domestic", "domesticRate", "splitRate", "orders", "skus"] = "shipped",
                ascending: bool = False, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
     core.require_user(request)
@@ -398,9 +398,11 @@ def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = 
     if month or week or start or end:
         clause, values = _cond(month=month,week=week,start=start,end=end,date_basis=date_basis)
         date_scope = (clause,tuple(values))
+    version = hub_business.mapping_version()
     data = sku_analysis.report(core.snapshot_key(), days, date_basis=date_basis, cond=cond, args=tuple(args),
-                               date_scope=date_scope)
-    return sku_analysis.selection(data, category, mode, q.strip().casefold(), sort, ascending, page, size)
+                               date_scope=date_scope, product_line=product_line, line_version=version if product_line else None)
+    return {**sku_analysis.selection(data, category, mode, q.strip().casefold(), sort, ascending, page, size),
+            "productLines": sorted(hub_business.mapping(version))}
 
 
 def _sku_conditions(wh, pf, cr, cn, lastmile, channel, channel_group, date_basis, month="", week="", start="", end=""):
@@ -417,7 +419,7 @@ def sku_trends(request: Request, sku: str = Query("", max_length=900), through: 
                period: Literal["week","month"] = "week", date_basis: DateBasis = DEFAULT_DATE_BASIS,
                start: str = "", month: str = "", week: str = "",
                wh: str = "", pf: str = "", cr: str = "", cn: str = "", lastmile: str = "",
-               channel: str = "", channel_group: str = ""):
+               channel: str = "", channel_group: str = "", product_line: str = Query("",max_length=120)):
     core.require_user(request)
     date_basis = date_basis or DEFAULT_DATE_BASIS
     scope = tuple(dict.fromkeys(item.strip().upper() for item in core.filter_values(sku) if item.strip()))[:5]
@@ -425,7 +427,8 @@ def sku_trends(request: Request, sku: str = Query("", max_length=900), through: 
     lower, upper = time_bounds(start,end)
     return sku_analysis.trends(core.snapshot_key(), date_basis, through, period, scope, cond, tuple(args), upper,
                                start_limit=lower, months=tuple(core.filter_values(month)),
-                               weeks=tuple(core.filter_values(week)))
+                               weeks=tuple(core.filter_values(week)), product_line=product_line,
+                               line_version=hub_business.mapping_version() if product_line else None)
 
 
 # ---------------------------------------------------------------- 区域分析

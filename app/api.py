@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from track17 import OFFICIAL_STATUS
 
-from . import alert_history, channel_groups, cloud_login, core, exports, ops_auth, ops_assistant, permissions, public_preview
+from . import alert_history, channel_groups, cloud_login, core, exports, hub_business, ops_auth, ops_assistant, permissions, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
 from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from . import track_lookup
@@ -30,7 +30,7 @@ ALERT_CHANNEL_VALUE = "coalesce(nullif(a.current_channel,''),'__empty__')"
 
 def _revision():
     try:
-        stamps = [core.snapshot_key()]
+        stamps = [core.snapshot_key(), hub_business.mapping_version()]
     except FileNotFoundError:
         return None
     for path in (core.OPS_DB, core.OPS_DB.with_name(core.OPS_DB.name + "-wal")):
@@ -103,6 +103,7 @@ def me(request: Request, response: Response):
     return {**u, **session, "capabilities": capabilities,
             "dataRevision": _revision(),
             "siteAccess": permissions.has_access_link(u),
+            "businessReports": hub_business.capabilities(u),
             "cloudSharing": u["role"] == "admin" and cloud_login.enabled() and not core.public_preview_enabled(),
             "opsAssistant": ops_assistant.can_use(u) and any(ops_assistant.configured().values())}
 
