@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=20261209-hub-business">
+<link rel="stylesheet" href="/static/app.css?v=20261209-hub-fees">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -58,6 +58,7 @@
       <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>拆单分析</button>
       <button type="button" data-v="complaints" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-alert"/></svg>客诉分析</button>
       <button type="button" data-v="inventory" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>海外仓库存</button>
+      <button type="button" data-v="fees" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-wallet"/></svg>费用汇总</button>
       <button type="button" data-v="rules"><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders"/></svg>数据与规则</button>
     </nav>
     <div class="sidefoot">
@@ -708,6 +709,60 @@
         </div>
       </section>
 
+      <section class="view" id="v-fees" aria-labelledby="hubFeesTitle">
+        <div class="page-head"><h1 id="hubFeesTitle">履约费用汇总</h1><span class="tip" id="hubFeesMeta"></span></div>
+        <form id="hubFeesForm" class="filters" aria-label="费用汇总筛选">
+          <select id="hubFeesSource" class="report-filter-select" aria-label="费用来源">
+            <option value="">全部来源</option>
+            <option value="winit">万邑通</option>
+            <option value="yunexpress">云途</option>
+            <option value="3PE">3PE</option>
+          </select>
+          <select id="hubFeesCurrency" class="report-filter-select" aria-label="原币币种">
+            <option value="">全部币种</option>
+          </select>
+          <select id="hubFeesDays" class="report-filter-select date-preset-filter" aria-label="账单周期">
+            <option value="30">近 30 天</option>
+            <option value="90" selected>近 90 天</option>
+            <option value="180">近 180 天</option>
+            <option value="0">全部日期</option>
+          </select>
+          <select id="hubFeesAdjustment" class="report-filter-select" aria-label="调账口径">
+            <option value="true" selected>含调账</option>
+            <option value="false">仅正常费用</option>
+          </select>
+          <div class="tabs period-tabs segmented-switch" id="hubFeesPeriod" role="radiogroup" aria-label="费用趋势周期">
+            <button type="button" role="radio" data-period="month" tabindex="0" aria-checked="true">按月</button>
+            <button type="button" role="radio" data-period="week" tabindex="-1" aria-checked="false">按周</button>
+            <button type="button" role="radio" data-period="day" tabindex="-1" aria-checked="false">按日</button>
+          </div>
+        </form>
+        <p class="tip" id="hubFeesStatus" role="status"></p>
+        <div id="hubFeesResults" class="workspace-stack" hidden>
+          <div class="kpis" id="hubFeesKpis"></div>
+          <section class="card plot-card" aria-labelledby="hubFeesTrendTitle">
+            <div class="ct"><h2 id="hubFeesTrendTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>费用周期趋势</h2>
+              <span class="tip" id="hubFeesTrendNote">按原币种分列展示，不做跨币种换算</span></div>
+            <div class="chart" id="hubFeesChart" role="img" aria-label="各来源按原币种的周期费用趋势"></div>
+          </section>
+          <section class="card table-card" aria-labelledby="hubFeesSourceTitle">
+            <div class="ct table-head"><h2 id="hubFeesSourceTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-wallet"/></svg></span>来源与币种汇总</h2></div>
+            <div class="tblwrap"><table class="tbl">
+              <thead><tr><th>来源</th><th>币种</th><th>账单日期范围</th><th>净额</th><th>正常费用</th><th>调账</th><th>计费明细数</th></tr></thead>
+              <tbody id="hubFeesSourceRows"></tbody>
+            </table></div>
+          </section>
+          <section class="card table-card" aria-labelledby="hubFeesChargeTitle">
+            <div class="ct table-head"><div><h2 id="hubFeesChargeTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>费用项明细汇总</h2>
+              <p class="tip">按账单日汇总快照统计，单票账单明细未同步至本站</p></div></div>
+            <div class="tblwrap" style="max-height:460px"><table class="tbl">
+              <thead><tr><th>来源</th><th>费用项</th><th>币种</th><th>净额</th><th>正常费用</th><th>调账</th><th>计费明细数</th></tr></thead>
+              <tbody id="hubFeesChargeRows"></tbody>
+            </table></div>
+          </section>
+        </div>
+      </section>
+
       <section class="view" id="v-rules">
         <div class="page-head"><h1>数据与规则</h1><button type="button" class="btn ghost intent-action" id="refreshRules">刷新数据</button></div>
         <div class="tabs" id="ruleTabs" aria-label="数据与规则分类">
@@ -1004,6 +1059,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=20261209-hub-business" defer></script>
+<script src="/static/app.js?v=20261209-hub-fees" defer></script>
 </body>
 </html>
