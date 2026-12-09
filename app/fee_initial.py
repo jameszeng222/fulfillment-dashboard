@@ -28,6 +28,7 @@ def publish(report):
     token = sha256(f"fulfillment-snapshot-v1:{key}".encode()).hexdigest()
     request = Request(origin + "/__edge/snapshot/fees", body, method="PUT", headers={
         "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        "User-Agent": "Fulfillment-Snapshot/1.0",
     })
     with opener.open(request, timeout=8) as response:
         return response.status == 201
