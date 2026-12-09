@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from track17 import OFFICIAL_STATUS
 
-from . import alert_history, channel_groups, cloud_login, core, exports, hub_business, ops_auth, ops_assistant, permissions, public_preview
+from . import alert_history, channel_groups, cloud_login, core, exports, hub_business, ops_auth, ops_assistant, permissions, product_lines, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
 from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
 from . import track_lookup
