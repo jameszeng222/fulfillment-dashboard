@@ -19,7 +19,7 @@ from .carrier_delivery import (
     elapsed_minutes, reporting_facts, transport_minutes, warehouse_region,
 )
 from .channel_timing import ONLINE_START, TimingBasis, timing_start, transport_archive_version
-from .delivery_attainment import ATTAINMENT_VERSION, DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
+from .delivery_attainment import ATTAINMENT_VERSION, DELIVERY_WINDOWS, delivery_days, delivery_rates, delivery_window_counts, dispatch_days
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
 from .order_time import delivery_facts
 from .tracking_archive import fill_local_times
@@ -863,13 +863,13 @@ def _channel_trends(_snapshot, archive, date_basis, basis, cond, args, bounds, m
         first, latest = con.execute(f"SELECT min({field}),max({field}) FROM {raw_facts}").fetchone()
         facts = analytics_snapshot.facts(con)
         join, online_start = analytics_snapshot.scan_source(con, archive) if basis == "online" else ("", ONLINE_START)
-        _, minutes = _channel_duration(basis, online_start)
+        timing_start_at, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
             WITH scoped AS (
                 SELECT date_trunc('month',o.{field})::DATE AS month_start,
                        time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02') AS week_start,
-                       {minutes} AS duration_min, {dispatch_days()} AS calendar_days,
-                       {dispatch_days(workdays=True)} AS weekday_days
+                       {minutes} AS duration_min, {delivery_days(timing_start_at)} AS calendar_days,
+                       {delivery_days(timing_start_at, workdays=True)} AS weekday_days
                 FROM {facts} o {join} WHERE o.{field} IS NOT NULL{cond}
             )
             SELECT grouping(week_start) AS by_month,coalesce(month_start,week_start) AS period,
@@ -961,12 +961,13 @@ def _channel_members(_snapshot, archive, basis, members, cond, args):
     with core.duck() as con:
         facts = analytics_snapshot.facts(con)
         join, online_start = analytics_snapshot.scan_source(con, archive) if basis == "online" else ("", ONLINE_START)
-        _, minutes = _channel_duration(basis, online_start)
+        timing_start_at, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
             WITH scoped AS (
                 SELECT trim(o.当前渠道) AS channel,coalesce(nullif(o.C端承运商,''),'__empty__') AS lastmile,
                        {minutes} AS duration_min,
-                       {dispatch_days()} AS calendar_days, {dispatch_days(workdays=True)} AS weekday_days
+                       {delivery_days(timing_start_at)} AS calendar_days,
+                       {delivery_days(timing_start_at, workdays=True)} AS weekday_days
                 FROM {facts} o {join}
                 WHERE trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
             )
@@ -1018,7 +1019,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         sla_sql, sla_values = rules.sla_table(slas)
         sla_scans = any(config["basis"] == "online" for config in slas.values())
         scan_join, online_start = analytics_snapshot.scan_source(con, _archive) if basis == "online" or sla_scans else ("", ONLINE_START)
-        _, minutes = _channel_duration(basis, online_start)
+        timing_start_at, minutes = _channel_duration(basis, online_start)
         sla_start = timing_start("tgt.basis", sla_scans, online_start)
         active = f"o.已签收=0 AND o.{DELIVERED_UTC} IS NULL AND (o.状态 IS DISTINCT FROM '已完成' OR o.签收时间 IS NOT NULL) AND o.签出时间 IS NOT NULL"
         group_join = ""
@@ -1032,7 +1033,8 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                             coalesce(o.目的国中文,o.目的国) AS ctry,
                             o.{DELIVERY_CLOCK} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,
                             {minutes} AS duration_min, {sla_start} AS sla_start,
-                            {dispatch_days()} AS calendar_days, {dispatch_days(workdays=True)} AS weekday_days,
+                            {delivery_days(timing_start_at)} AS calendar_days,
+                            {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
                             coalesce(tgt.days,{rules.DEFAULT_SLA_DAYS}) AS sla_days,
                             {active} AS in_transit
                      FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
@@ -1093,7 +1095,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         row["slaRate"] = pct(row.pop("within_sla"), row["sla_samples"])
         row["overRate"] = pct(row["overdue"], row["slaInTransit"])
         records.append(row)
-    return core.clean({"asof": str(asof), "dateAsof": date_asof, "basis": basis, "dimension": dimension,
+    return core.clean({"asof": str(asof), "dateAsof": date_asof, "basis": basis, "rateBasis": basis, "dimension": dimension,
                        "rows": records, "byCountry": by_country, "timingClockVersion": ATTAINMENT_VERSION})
 
 

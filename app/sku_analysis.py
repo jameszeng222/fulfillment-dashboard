@@ -7,88 +7,118 @@ from .carrier_delivery import warehouse_region
 from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
 
+ORDER_COUNTS = """
+    count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL) AS orders,
+    count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL AND split) AS splits
+"""
+
+
+def _exclude_mainland_packaging(con):
+    fields = core.columns(con, "fct_order")
+    country_fields = [f"nullif(lower(trim(o.{field})), '')"
+                      for field in ("目的国", "目的国中文") if field in fields]
+    if not country_fields:
+        return ""
+    destination = f"coalesce({', '.join(country_fields)}, '')"
+    return f"""AND NOT (
+        upper(trim(s.sku)) IN ('MU6044798189','MU4842041055')
+        AND {destination} IN ('china','cn','chn','mainland china','中国','中国大陆','中国内地')
+    )"""
+
+
 @lru_cache(maxsize=12)
 def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None):
     with core.duck() as con:
-        facts = core.active_facts(core.order_facts(con))
-        field = DATE_BASIS_FIELDS[date_basis]
-        end = con.execute(f"SELECT max({field})::DATE FROM {facts} WHERE 签出时间 IS NOT NULL").fetchone()[0]
-        if end is None or not core.columns(con, "v_order_sku"):
-            return {"start": None, "end": None, "rows": [], "categories": [], "summary": None, "weekly": []}
-        if date_scope is not None or not days:
-            period, period_args = date_scope or ("", ())
-            start, end = con.execute(f"""
-                SELECT min(o.{field})::DATE,max(o.{field})::DATE FROM {facts} o
-                WHERE o.签出时间 IS NOT NULL{period}
-            """, list(period_args)).fetchone()
+        return calculate(con, days, date_basis=date_basis, cond=cond, args=args, date_scope=date_scope)
+
+
+def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=None):
+    facts = core.active_facts(core.order_facts(con))
+    field = DATE_BASIS_FIELDS[date_basis]
+    start, end = con.execute(f"""SELECT min({field})::DATE, max({field})::DATE
+        FROM {facts} WHERE 签出时间 IS NOT NULL""").fetchone()
+    if end is None or not core.columns(con, "v_order_sku"):
+        return {"start": None, "end": None, "rows": [], "categories": [], "summary": None, "weekly": []}
+    if date_scope is not None:
+        period, period_args = date_scope
+        start, end = con.execute(f"""
+            SELECT min(o.{field})::DATE,max(o.{field})::DATE FROM {facts} o
+            WHERE o.签出时间 IS NOT NULL{period}
+        """, list(period_args)).fetchone()
+    elif days:
+        start = end - timedelta(days=days - 1)
+    preset = days and date_scope is None
+    time_limit = f"AND o.{field}>=? AND o.{field}<?" if preset else ""
+    bounds = [start, end + timedelta(days=1)] if preset else []
+    groups = analytics_snapshot.SPLIT_TABLE
+    if not core.columns(con, groups):
+        groups = f"""(SELECT coalesce(trim(平台),'') AS platform,trim(订单号) AS order_no,
+                           CASE WHEN count(*)>1 THEN 'split' ELSE 'single' END AS kind
+                    FROM {facts} WHERE nullif(trim(订单号),'') IS NOT NULL GROUP BY 1,2)"""
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE sku_items AS
+        SELECT o.履约单号 AS fulfillment, upper(trim(s.sku)) AS sku,
+               coalesce(trim(o.平台),'') AS platform, nullif(trim(o.订单号),'') AS order_no,
+               o.{field}::DATE AS period_date, o.签出时间 AS shipped_at, o.支付时间 IS NOT NULL AS paid,
+               {warehouse_region('o.仓库')} AS region, coalesce(g.kind<>'single',false) AS split,
+               nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units
+        FROM {facts} o JOIN v_order_sku s USING (履约单号)
+        LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
+        WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
+          {_exclude_mainland_packaging(con)} {time_limit}{cond}
+    """, [*bounds, *args])
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE sku_labels AS
+        SELECT sku, arg_min(name, (-epoch_us(shipped_at), name)) AS name,
+               coalesce(arg_min(category, (-epoch_us(shipped_at), category)), '未填写品类') AS category
+        FROM sku_items GROUP BY sku
+    """)
+    sku_counts = dict(con.execute("""
+        SELECT category, count(*) FROM sku_labels GROUP BY GROUPING SETS ((category),())
+    """).fetchall())
+    con.execute("""
+        CREATE OR REPLACE TEMP TABLE sku_scoped AS
+        SELECT i.* EXCLUDE (name,category), l.name, l.category
+        FROM sku_items i JOIN sku_labels l USING (sku)
+    """)
+    cursor = con.execute(f"""
+        SELECT grouping_id(category,sku) AS level, category, sku, max(name) AS name,
+               sum(units)::BIGINT AS shipped,
+               coalesce(sum(units) FILTER (WHERE paid),0)::BIGINT AS "paidShipped",
+               coalesce(sum(units) FILTER (WHERE region='domestic'),0)::BIGINT AS domestic,
+               coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas,
+               count(DISTINCT fulfillment) AS fulfillments, {ORDER_COUNTS}
+        FROM sku_scoped GROUP BY GROUPING SETS ((category,sku),(category),())
+        ORDER BY shipped DESC NULLS LAST, category, sku
+    """)
+    names = [col[0] for col in cursor.description]
+    rows, categories, summary = [], [], None
+    for values in cursor.fetchall():
+        row = dict(zip(names, values, strict=True))
+        row["shipped"] = row["shipped"] or 0
+        row["domesticRate"] = round(row["domestic"] * 100 / row["shipped"], 1) if row["shipped"] else None
+        row["splitRate"] = round(row["splits"] * 100 / row["orders"], 1) if row["orders"] else None
+        group = row.pop("level")
+        row["skus"] = 1 if group == 0 else sku_counts[row["category"]]
+        if group == 0:
+            rows.append(row)
+        elif group == 1:
+            categories.append(row)
         else:
-            start = end - timedelta(days=days - 1)
-        preset = days and date_scope is None
-        time_limit = f"AND o.{field}>=? AND o.{field}<?" if preset else ""
-        bounds = [start, end + timedelta(days=1)] if preset else []
-        groups = analytics_snapshot.SPLIT_TABLE
-        if not core.columns(con, groups):
-            groups = f"""(SELECT coalesce(trim(平台),'') AS platform,trim(订单号) AS order_no,
-                               CASE WHEN count(*)>1 THEN 'split' ELSE 'single' END AS kind
-                        FROM {facts} WHERE nullif(trim(订单号),'') IS NOT NULL GROUP BY 1,2)"""
-        con.execute(f"""
-            CREATE TEMP TABLE sku_items AS
-            SELECT o.履约单号 AS fulfillment, upper(trim(s.sku)) AS sku,
-                   coalesce(trim(o.平台),'') AS platform, nullif(trim(o.订单号),'') AS order_no,
-                   o.{field}::DATE AS period_date, o.签出时间 AS shipped_at, o.支付时间 IS NOT NULL AS paid,
-                   {warehouse_region('o.仓库')} AS region, coalesce(g.kind<>'single',false) AS split,
-                   nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units
-            FROM {facts} o JOIN v_order_sku s USING (履约单号)
-            LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
-            WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
-              {time_limit}{cond}
-        """, [*bounds, *args])
-        con.execute("""
-            CREATE TEMP TABLE sku_scoped AS
-            WITH labels AS (
-                SELECT sku, arg_max(name, shipped_at ORDER BY name) AS name,
-                       coalesce(arg_max(category, shipped_at ORDER BY category), '未填写品类') AS category
-                FROM sku_items GROUP BY sku
-            )
-            SELECT i.* EXCLUDE (name,category), l.name, l.category
-            FROM sku_items i JOIN labels l USING (sku)
-        """)
-        cursor = con.execute("""
-            SELECT grouping_id(category,sku) AS level, category, sku, max(name) AS name,
-                   count(DISTINCT sku) AS skus, sum(units)::BIGINT AS shipped,
-                   coalesce(sum(units) FILTER (WHERE paid),0)::BIGINT AS "paidShipped",
-                   coalesce(sum(units) FILTER (WHERE region='domestic'),0)::BIGINT AS domestic,
-                   coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas,
-                   count(DISTINCT fulfillment) AS fulfillments,
-                   count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL) AS orders,
-                   count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL AND split) AS splits
-            FROM sku_scoped GROUP BY GROUPING SETS ((category,sku),(category),())
-            ORDER BY shipped DESC NULLS LAST, category, sku
-        """)
-        names = [col[0] for col in cursor.description]
-        rows, categories, summary = [], [], None
-        for values in cursor.fetchall():
-            row = dict(zip(names, values, strict=True))
-            row["shipped"] = row["shipped"] or 0
-            row["domesticRate"] = round(row["domestic"] * 100 / row["shipped"], 1) if row["shipped"] else None
-            row["splitRate"] = round(row["splits"] * 100 / row["orders"], 1) if row["orders"] else None
-            group = row.pop("level")
-            if group == 0:
-                rows.append(row)
-            elif group == 1:
-                categories.append(row)
-            else:
-                summary = row
-        weekly = con.execute("""
-            SELECT time_bucket(INTERVAL '7 days', period_date, DATE '2000-01-02')::DATE::VARCHAR AS week, category,
-                   sum(units)::BIGINT AS shipped,
-                   coalesce(sum(units) FILTER (WHERE region='domestic'),0)::BIGINT AS domestic,
-                   coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas
-            FROM sku_scoped GROUP BY GROUPING SETS ((week,category),(week)) ORDER BY week
-        """).fetchall()
+            summary = row
+    weekly = con.execute(f"""
+        SELECT time_bucket(INTERVAL '7 days', period_date, DATE '2000-01-02')::DATE::VARCHAR AS week, category,
+               sum(units)::BIGINT AS shipped,
+               coalesce(sum(units) FILTER (WHERE region='domestic'),0)::BIGINT AS domestic,
+               coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas, {ORDER_COUNTS}
+        FROM sku_scoped GROUP BY GROUPING SETS ((week,category),(week)) ORDER BY week
+    """).fetchall()
     return {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "rows": rows, "categories": categories,
-            "summary": summary, "weekly": [{"week": w, "category": c, "domestic": d, "overseas": o,
-                                            "unknown": s-d-o} for w, c, s, d, o in weekly]}
+            "summary": summary, "weekly": [
+                {"week": w, "category": c, "domestic": domestic, "overseas": overseas,
+                 "unknown": shipped-domestic-overseas, "orders": orders, "splits": splits,
+                 "splitRate": round(splits * 100 / orders, 1) if orders else None}
+                for w, c, shipped, domestic, overseas, orders, splits in weekly]}
 
 
 def selection(data, category, mode, query, sort, ascending, page, size):
@@ -100,18 +130,24 @@ def selection(data, category, mode, query, sort, ascending, page, size):
     source.sort(key=lambda row: (row[sort] is None, (row[sort] or 0) * (1 if ascending else -1)))
     total = len(source)
     page = min(page, max(1, (total+size-1)//size))
-    metrics = ("domestic", "splitRate", "paidShipped")
+    metrics = ("domestic", "splitRate", "shipped", "paidShipped")
+    rank_limit = 20 if mode == "sku" else 10
     ranks = {}
     for metric in metrics:
         eligible = (row for row in (skus if mode == "sku" else categories)
                     if row[metric] is not None and (metric != "splitRate" or row["orders"] >= 100))
-        ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:5]
+        ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:rank_limit]
     top_domestic = sorted((row for row in skus if row["domestic"] > 0),
                           key=lambda row: (-row["domestic"], row["sku"]))[:3]
+    weekly = [row for row in data["weekly"] if row["category"] == (category or None)]
+    if not category:
+        packaging = {row["week"]: row["domestic"] + row["overseas"] + row["unknown"]
+                     for row in data["weekly"] if row["category"] == "包材半成品"}
+        weekly = [{**row, "packaging": packaging[row["week"]]} if row["week"] in packaging else row for row in weekly]
     return {"start": data["start"], "end": data["end"], "stockAvailable": False,
             "summary": (categories[0] if categories else None) if category else data["summary"],
             "categories": [row["category"] for row in data["categories"]],
-            "weekly": [row for row in data["weekly"] if row["category"] == (category or None)],
+            "weekly": weekly,
             "compareSkus": [{"sku": row["sku"], "name": row["name"]} for row in top_domestic],
             "ranks": ranks, "rows": source[(page-1)*size:page*size], "total": total, "page": page, "size": size}
 
@@ -166,7 +202,8 @@ def trends(_snapshot, date_basis, through, period, sku_list, cond, args, end_lim
                    coalesce(sum(s.数量) FILTER (WHERE {warehouse_region('o.仓库')}='domestic'),0)::BIGINT
             FROM {facts} o JOIN v_order_sku s USING (履约单号)
             WHERE o.签出时间 IS NOT NULL AND o.{field}>=? AND o.{field}<?
-              AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[])){cond}
+              AND s.数量>0 AND upper(trim(s.sku)) IN (SELECT unnest(?::VARCHAR[]))
+              {_exclude_mainland_packaging(con)} {cond}
             GROUP BY 1,2
         """, [max(lower,datetime.combine(slots[0],time.min)), limit, list(sku_list), *args]).fetchall()
     values = {(sku, start): (total, domestic) for sku, start, total, domestic in rows}

@@ -139,10 +139,10 @@ function reportPath(path) {
 
 function reportStorageKey(path) {
   const version = path === metaPath ? 'quick-dates:' :
-    /^\/api\/channels(?:\?|$)/.test(path) ? 'channels-revision-v1:' :
-    /^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path) ? 'sku-comparison-v2:' :
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis-hub-v1:' :
+    /^\/api\/sku-analysis(?:\/trends)?(?:\?|$)/.test(path) ? 'sku-weekly-split-v1:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:overview(?:\/timing)?|channel-members|channel-trends|regional-analysis|regional-segments|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+    /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -697,6 +697,7 @@ function setupChannelSearch(root, label, onChange) {
   function updateCaption() {
     const selected = options.find(option => option.value === value);
     caption.textContent = selected?.label || '选择渠道';
+    root.classList.toggle('has-selection', Boolean(selected && value));
     trigger.title = caption.textContent;
     trigger.setAttribute('aria-label', `${label}：${caption.textContent}`);
     trigger.disabled = !options.length;
@@ -1019,11 +1020,12 @@ function makeFilters(host, defs, onChange) {
       }
       const control = el('span','filter-select tone-' + filterVisual(d.key)[1]);
       control.dataset.filterKey = d.key;
+      if (d.type === 'date-preset') control.classList.add('date-preset-filter');
       control.append(filterGlyph(d.key),s);
       host.appendChild(control); refs[d.key] = s;
     }
   });
-  const btn = el('button', 'btn ghost sm filter-reset', icon('sync') + '重置');
+  const btn = el('button', 'btn sm filter-reset', icon('sync') + '重置');
   btn.type = 'button';
   btn.onclick = () => {
     cancelSearches.forEach(cancel => cancel());
@@ -2234,9 +2236,9 @@ async function applyBatch() {
 
 /* ================= 渠道时效 ================= */
 const TIMING_BASIS = {
-  paid: { label: '支付到签收', note: '支付 → 妥投' },
-  shipped: { label: '出库到签收', note: '签出 → 妥投' },
-  online: { label: '上网到签收', note: '上网 → 妥投' },
+  paid: { label: '支付到签收', note: '支付 → 妥投', start: '支付日' },
+  shipped: { label: '出库到签收', note: '签出 → 妥投', start: '签出日' },
+  online: { label: '上网到签收', note: '上网 → 妥投', start: '上网日' },
 };
 let CF = null;
 let channelRows = [];
@@ -2602,7 +2604,7 @@ function renderChannelPeriod(data, filters) {
     }
     if (data.snapshotAt) period.push('离线快照');
   }
-  period.push('妥投率按签出日');
+  period.push(`妥投率按${TIMING_BASIS[data.rateBasis || data.basis].start}`);
   for (const id of ['channelComparisonPeriod', 'channelCountryPeriod']) {
     const host = document.getElementById(id);
     host.classList.toggle('is-snapshot', Boolean(data.snapshotAt));
@@ -2633,7 +2635,7 @@ function renderChannelComparison(data, rows) {
   $('#channelCompareHead').hidden = !rows.length;
   $('#channelChartEmpty').hidden = Boolean(rows.length);
   const label = TIMING_BASIS[data.basis].label;
-  $('#channelChartScope').textContent = `${label} · 妥投率按签出日起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
+  $('#channelChartScope').textContent = `${label} · 妥投率按${TIMING_BASIS[data.rateBasis || data.basis].start}起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
   $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">
     <div class="compare-name">${channelLink(row)}</div>
     <div class="compare-samples"><span class="compare-metric-label">有效样本 / 单量</span>
@@ -3079,7 +3081,7 @@ function renderChannelTrend() {
       <td>${days(row.p90)}${delta(row.p90, previous?.p90, ' 天', 2)}</td>
       <td>${measure(row[rate], '%')}${delta(row[rate], previous?.[rate], ' 个百分点', 1)}</td></tr>`;
   }).reverse().join('');
-  $('#channelTrendNote').textContent = `${month ? '按自然月' : '周日为每周起点（北京时间）'} · 相邻完整周期显示环比 · ${rateTitle}按签出日起算`;
+  $('#channelTrendNote').textContent = `${month ? '按自然月' : '周日为每周起点（北京时间）'} · 相邻完整周期显示环比 · ${rateTitle}按${TIMING_BASIS[channelTrendData.basis].start}起算`;
   void drawChannelTrendCharts(data, month, rate, rateTitle);
 }
 
@@ -3095,25 +3097,42 @@ async function drawChannelTrendCharts(data, month, rate, rateTitle) {
   const xLabels = periods.map(row => (month ? row.start.slice(0,7) : row.start.slice(5)) + (row.partial ? '*' : ''));
   const common = {
     animation: chartMotion,
-    grid: {left:5, right:8, top:34, bottom:5, containLabel:true},
+    animationDuration: 220,
+    animationDurationUpdate: 140,
+    grid: {left:5, right:8, top:44, bottom:8, containLabel:true},
     tooltip: {...chartTip, trigger:'axis'},
     legend: {top:0, right:5, textStyle:{color:chartTheme.muted, fontSize:11}},
     xAxis: {type:'category', data:xLabels, axisTick:{show:false}, axisLabel:{color:chartTheme.muted, hideOverlap:true}},
   };
   const axis = formatter => ({type:'value', min:0, axisLabel:{color:chartTheme.muted, formatter},
     splitLine:{lineStyle:{color:chartTheme.grid}}});
-  const line = (name, field, color, unit, yAxisIndex = 0) => ({name,type:'line',smooth:0.25,showSymbol:periods.length <= 22,
-    yAxisIndex, data:periods.map(row => row[field] ?? null), itemStyle:{color},
-    tooltip:{valueFormatter:value => measure(value,unit)}});
+  const line = (name, field, color, unit, position, yAxisIndex = 0) => ({
+    name,type:'line',smooth:0.25,symbol:'circle',symbolSize:periods.length <= 22 ? 5 : 3,
+    yAxisIndex, data:periods.map(row => {
+      const value = row[field];
+      if (value == null) return null;
+      return position === 'bottom' && value < 0.5 ? {value,label:{position:'top'}} : value;
+    }), itemStyle:{color},
+    label:{show:true,position,distance:6,color,fontSize:11,
+      formatter:({value}) => value == null ? '' : measure(value,unit)},
+    labelLayout:{hideOverlap:true},
+    tooltip:{valueFormatter:value => measure(value,unit)},
+  });
   initChart('channelTrendDuration').setOption({...common, yAxis:axis('{value} 天'), series:[
-    line('平均时效','avg',chartTheme.accent,' 天'),
-    line('P90','p90',chartTheme.ink,' 天'),
+    line('平均时效','avg',chartTheme.accent,' 天','bottom'),
+    line('P90','p90',chartTheme.ink,' 天','top'),
   ]}, {notMerge:true});
+  const peakOrders = Math.max(...data.map(row => row.orders));
   initChart('channelTrendVolume').setOption({...common, yAxis:[axis(compactCount),
     {...axis('{value}%'),max:100,splitLine:{show:false}}], series:[
-    {name:'履约单量',type:'bar',barMaxWidth:29,data:periods.map(row => row.orders ?? null),
-      itemStyle:{color:chartTheme.volume,borderRadius:[3,3,0,0]},tooltip:{valueFormatter:fmt}},
-    line(rateTitle,rate,chartTheme.accent,'%',1),
+    {name:'履约单量',type:'bar',barMaxWidth:29,data:periods.map(row => {
+      if (row.orders == null) return null;
+      return row.orders < peakOrders * 0.18 ? {value:row.orders,label:{position:'top'}} : row.orders;
+    }), itemStyle:{color:chartTheme.volume,borderRadius:[3,3,0,0]},
+      label:{show:true,position:'inside',color:chartTheme.ink,fontSize:11,
+        formatter:({value}) => value == null ? '' : fmt(value)},
+      labelLayout:{hideOverlap:true}, tooltip:{valueFormatter:fmt}},
+    line(rateTitle,rate,chartTheme.accent,'%','top',1),
   ]}, {notMerge:true});
   resizeVisibleCharts();
 }
@@ -3352,7 +3371,7 @@ async function loadSku() {
       if (!skuFilters) {
         const host = $('#skuFilters');
         skuFilters = makeFilters(host, [
-          ...commonDateFilters(quickDateFilter('days','30')),
+          ...commonDateFilters(quickDateFilter('days','0')),
           {type:'select', key:'category', label:'品类', defaultLabel:'品类：全部', options:[]},
         ], () => { syncSkuDateFilters(); skuView.page = 1; scheduleReport('sku',loadSku); });
         skuFilters._info.hidden = true;
@@ -3439,7 +3458,12 @@ function renderSku(report, mode, filters) {
 function renderSkuRanks(report) {
   const rows = report.ranks[skuView.rank] || [];
   const maximum = skuView.rank === 'splitRate' ? 100 : rows[0]?.[skuView.rank] || 1;
-  $('#skuRanks').innerHTML = rows.length ? `<ol class="rank-list">${rows.map((row,index) => {
+  const host = $('#skuRanks');
+  const scrollable = skuView.mode === 'sku' && rows.length > 8;
+  host.classList.toggle('sku-ranks-scroll', scrollable);
+  if (scrollable) host.tabIndex = 0;
+  else host.removeAttribute('tabindex');
+  host.innerHTML = rows.length ? `<ol class="rank-list">${rows.map((row,index) => {
     const value = row[skuView.rank];
     const label = esc(row.sku || row.category);
     return `<li><button type="button" class="sku-rank-row" data-row="${index}">
@@ -3449,6 +3473,7 @@ function renderSkuRanks(report) {
       <strong>${skuView.rank === 'splitRate' ? measure(value,'%') : fmt(value)}</strong>
     </button></li>`;
   }).join('')}</ol>` : '<p class="tip rank-empty">当前筛选无可排名数据</p>';
+  host.scrollTop = 0;
 }
 
 function openSkuRow(row) {
@@ -3633,14 +3658,40 @@ async function drawSkuTrend(report) {
   chart.resize();
   const fields = [['国内发货','domestic',chartTheme.accent], ['海外发货','overseas',chartTheme.volume]];
   if (report.weekly.some(row => row.unknown)) fields.push(['未归类仓','unknown','#bbb']);
+  const splitColor = themeColor('--signal-amber');
+  const rates = report.weekly.map(row => row.splitRate ?? null);
+  const rateMax = Math.min(100, Math.max(10, Math.ceil((Math.max(0, ...rates) + 1) / 5) * 5));
   chart.setOption({
-    animation:chartMotion, grid:{left:8,right:12,top:34,bottom:8,containLabel:true},
-    legend:{top:0,textStyle:{color:chartTheme.muted}}, tooltip:{...chartTip,trigger:'axis',valueFormatter:value => fmt(value) + ' 件'},
+    animation:chartMotion, animationDuration:220, animationDurationUpdate:160,
+    grid:{left:8,right:12,top:40,bottom:8,containLabel:true},
+    legend:{top:0,textStyle:{color:chartTheme.muted}},
+    tooltip:{...chartTip,trigger:'axis',formatter:points => {
+      const row = report.weekly[points[0]?.dataIndex];
+      if (!row) return '';
+      const end = new Date(row.week + 'T00:00:00Z');
+      end.setUTCDate(end.getUTCDate() + 6);
+      return [
+        esc(row.week + ' 至 ' + end.toISOString().slice(0,10)),
+        ...points.map(point => point.marker + esc(point.seriesName) + '　<b>' +
+          (point.seriesType === 'line' ? measure(point.value,'%') : fmt(point.value) + ' 件') + '</b>'),
+        '本周筛选合计　<b>' + fmt(row.domestic + row.overseas + row.unknown) + ' 件</b>',
+        ...(row.packaging ? ['其中包材半成品　<b>' + fmt(row.packaging) + ' 件</b>'] : []),
+      ].join('<br>');
+    }},
     xAxis:{type:'category',data:report.weekly.map(row => (row.week < report.start ? report.start : row.week).slice(5)),
       axisLabel:{color:chartTheme.muted},axisTick:{show:false}},
-    yAxis:{type:'value',axisLabel:{formatter:compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
-    series:fields.map(([name,key,color]) => ({name,type:'bar',stack:'shipped',barMaxWidth:44,
-      itemStyle:{color},data:report.weekly.map(row => row[key])})),
+    yAxis:[
+      {type:'value',axisLabel:{formatter:compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
+      {type:'value',min:0,max:rateMax,axisLabel:{formatter:'{value}%',color:splitColor},splitLine:{show:false}},
+    ],
+    series:[
+      ...fields.map(([name,key,color]) => ({name,type:'bar',stack:'shipped',barMaxWidth:44,
+        itemStyle:{color},data:report.weekly.map(row => row[key])})),
+      {name:'拆单率',type:'line',yAxisIndex:1,smooth:true,connectNulls:false,data:rates,symbol:'circle',symbolSize:6,
+        itemStyle:{color:splitColor},lineStyle:{color:splitColor,width:2},z:4,
+        label:{show:true,position:'top',color:splitColor,formatter:({value}) => value == null ? '' : measure(value,'%')},
+        labelLayout:{hideOverlap:true}},
+    ],
   }, {notMerge:true});
 }
 

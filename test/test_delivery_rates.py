@@ -7,7 +7,7 @@ import duckdb
 from app.carrier_delivery import with_delivery_clock
 from app.channel_timing import workday_minutes
 from app.delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
-from app.pages_api import _period_is_partial
+from app.pages_api import _channel_members, _channel_trends, _period_is_partial
 from app.tracking_issues import address_issue_sql
 from app.us_analysis import attainment
 
@@ -117,6 +117,33 @@ class DeliveryRatesTest(unittest.TestCase):
         rates = delivery_rates(dict(zip(DELIVERY_WINDOWS, counts, strict=True)), total)
         self.assertEqual(rates["2"], 50.0)
         self.assertEqual(rates["3"], 75.0)
+
+    def test_channel_trend_and_members_use_the_selected_start(self):
+        with duckdb.connect() as db:
+            db.execute("""
+                CREATE TABLE channel_facts AS
+                SELECT 'NF01' AS 仓库, 'Test' AS 当前渠道, 'Carrier' AS C端承运商,
+                       TIMESTAMP '2026-07-03 10:00' AS 签出时间, paid AS 支付时间,
+                       online, delivered AS "妥投时效终点", delivered AS 统计妥投北京时间,
+                       NULL::TIMESTAMP AS "17TRACK妥投UTC", 8640 AS 物流分钟
+                FROM (VALUES
+                    (TIMESTAMP '2026-07-01 10:00', TIMESTAMP '2026-07-06 10:00', TIMESTAMP '2026-07-09 10:00'),
+                    (NULL, NULL, TIMESTAMP '2026-07-09 10:00'),
+                    (TIMESTAMP '2026-07-01 10:00', TIMESTAMP '2026-07-06 10:00', NULL)
+                ) AS t(paid, online, delivered)
+            """)
+            with patch("app.core.duck", side_effect=db.cursor), \
+                 patch("app.core.order_facts", return_value="channel_facts"), \
+                 patch("app.core.active_facts", return_value="channel_facts"), \
+                 patch("app.analytics_snapshot.facts", return_value="channel_facts"), \
+                 patch("app.analytics_snapshot.scan_source", return_value=("", "o.online")):
+                for basis, natural, workday in [("paid", 0.0, 33.3), ("shipped", 66.7, 66.7), ("online", 33.3, 33.3)]:
+                    with self.subTest(basis=basis):
+                        trend = _channel_trends.__wrapped__(None, None, "shipped", basis, "", (), (None, None), (), ())["month"][0]
+                        member = _channel_members.__wrapped__(None, None, basis, ("Test",), "", ())["rows"][0]
+                        self.assertEqual((trend["orders"], trend["rate6"], trend["workdayRate6"]), (3, natural, workday))
+                        self.assertEqual((member["orders"], member["deliveryRates"]["6"], member["workdayDeliveryRates"]["6"]),
+                                         (3, natural, workday))
 
     def test_us_curve_counts_through_day_ten_in_both_modes(self):
         with duckdb.connect() as db:
