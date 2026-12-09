@@ -4,10 +4,71 @@ from unittest.mock import patch
 
 import duckdb
 
-from app.sku_analysis import report, selection, trends
+from app import core
+from app.sku_analysis import calculate, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
+    def test_sku_rankings_return_twenty_and_shipments_use_all_shipped_units(self):
+        rows = [{"sku": f"S{index:02}", "category": "头套", "name": "",
+                 "shipped": index, "paidShipped": 23-index, "domestic": index,
+                 "orders": 99 if index == 22 else 100, "splitRate": index}
+                for index in range(1, 23)]
+        data = {"start": None, "end": None, "rows": rows, "categories": [], "summary": None, "weekly": []}
+        result = selection(data, "", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual([row["sku"] for row in result["ranks"]["shipped"]],
+                         [f"S{index:02}" for index in range(22, 2, -1)])
+        self.assertEqual(len(result["ranks"]["domestic"]), 20)
+        self.assertEqual(len(result["ranks"]["splitRate"]), 20)
+        self.assertEqual(result["ranks"]["splitRate"][0]["sku"], "S21")
+
+    def test_packaging_exclusion_uses_destination_and_applies_to_comparison_trends(self):
+        bags = "MU6044798189"
+        bands = "MU4842041055"
+        with duckdb.connect() as con:
+            con.execute("""
+                CREATE TABLE fct_order(履约单号 VARCHAR, 平台 VARCHAR, 订单号 VARCHAR, 仓库 VARCHAR, 状态 VARCHAR,
+                    签出时间 TIMESTAMP, 支付时间 TIMESTAMP, 目的国 VARCHAR, 目的国中文 VARCHAR);
+                INSERT INTO fct_order VALUES
+                    ('F1','A','SO1','JY01','已签出','2026-11-30','2026-11-30',' China ','中国'),
+                    ('F2','A','SO2','USKY3-WINIT','已签出','2026-11-30','2026-11-30','CN',NULL),
+                    ('F3','A','SO3','JY01','已签出','2026-11-30','2026-11-30','United States','美国'),
+                    ('F4','A','SO4','NF01','已签出','2026-11-30','2026-11-30',NULL,NULL),
+                    ('F5','A','SO5','JY01','已签出','2026-11-30','2026-11-30','China','中国'),
+                    ('F6','A','SO6','JY01','已签出','2026-11-30','2026-11-30',' ','中国'),
+                    ('F7','A','SO7','JY01','已签出','2026-11-30','2026-11-30','Hong Kong','中国香港');
+                CREATE TABLE v_order_sku(履约单号 VARCHAR, sku VARCHAR, 商品名称 VARCHAR, 类目 VARCHAR, 数量 INTEGER);
+                INSERT INTO v_order_sku VALUES
+                    ('F1',' mu6044798189 ','包装袋','包材半成品',10000),
+                    ('F2','MU4842041055','松紧带','包材半成品',5000),
+                    ('F3','MU4842041055','松紧带','包材半成品',2),
+                    ('F4','MU6044798189','包装袋','包材半成品',3),
+                    ('F5','WIG','头套','头套',5),
+                    ('F6','MU4842041055','松紧带','包材半成品',1000),
+                    ('F7','MU4842041055','松紧带','包材半成品',4);
+            """)
+            with patch.object(core, "duck", side_effect=con.cursor):
+                data = report.__wrapped__(None, 0)
+                compared = trends.__wrapped__(None, "shipped", None, "week", (bags,bands), "", ())
+        self.assertEqual(data["summary"]["shipped"], 14)
+        self.assertEqual({row["sku"]:row["shipped"] for row in data["rows"]}, {bags:3,bands:6,"WIG":5})
+        shown = selection(data, "", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual(shown["weekly"][-1]["packaging"], 9)
+        self.assertEqual([row["values"][-1]["total"] for row in compared["series"]], [3,6])
+
+    def test_weekly_totals_explain_packaging_within_the_all_category_scope(self):
+        week = "2026-09-27"
+        total = {"week": week, "category": None, "domestic": 238228, "overseas": 40039, "unknown": 0}
+        packaging = {"week": week, "category": "包材半成品", "domestic": 230000, "overseas": 0, "unknown": 0}
+        wigs = {"week": week, "category": "头套", "domestic": 8228, "overseas": 40039, "unknown": 0}
+        data = {"start": week, "end": "2026-10-03", "rows": [], "categories": [],
+                "summary": None, "weekly": [total, packaging, wigs]}
+        all_categories = selection(data, "", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual(all_categories["weekly"], [{**total, "packaging": 230000}])
+        selected = selection(data, "头套", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual(selected["weekly"], [wigs])
+        self.assertNotIn("packaging", total)
+
     def test_category_orders_are_deduplicated_and_full_order_determines_split(self):
         con = duckdb.connect()
         con.execute("""
@@ -34,6 +95,9 @@ class SkuAnalysisTest(unittest.TestCase):
         self.assertEqual((category["skus"], category["orders"], category["splits"]), (2, 2, 1))
         self.assertEqual((category["shipped"], category["domestic"], category["paidShipped"]), (10, 5, 5))
         self.assertEqual(sum(row["orders"] for row in data["rows"]), 3)
+        for bucket in data["weekly"]:
+            self.assertEqual((bucket["week"], bucket["orders"], bucket["splits"], bucket["splitRate"]),
+                             ("2026-11-29", 2, 1, 50.0))
         detail = selection(data, "品类 A", "sku", "x", "shipped", False, 5, 20)
         self.assertEqual((detail["page"], detail["total"], detail["rows"][0]["sku"]), (1, 1, "X"))
 

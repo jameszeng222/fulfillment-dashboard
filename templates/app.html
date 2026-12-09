@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>履约监控系统</title>
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=20261204-hub-quick-dates">
+<link rel="stylesheet" href="/static/app.css?v=20261209-hub-reports">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -520,17 +520,17 @@
           <div class="kpis sku-kpis" id="skuKpis"></div>
           <div class="grid overview-lead">
             <section class="card plot-card">
-              <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>SKU 发货趋势</h2></div>
-              <div class="chart attainment-chart" id="skuTrend" role="img" aria-label="逐周国内和海外发货件数"></div>
+              <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>每周发货件数及拆单率</h2></div>
+              <div class="chart attainment-chart" id="skuTrend" role="img" aria-label="逐周国内和海外发货件数及拆单率"></div>
             </section>
             <section class="card plot-card">
               <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span id="skuRankTitle">重点 SKU</span></h2></div>
               <div class="tabs period-tabs segmented-switch" id="skuRankMode" role="radiogroup" aria-label="SKU 榜单指标">
                 <button type="button" data-metric="domestic" role="radio" aria-checked="true" tabindex="0">国内发货</button>
                 <button type="button" data-metric="splitRate" role="radio" aria-checked="false" tabindex="-1">拆单率</button>
-                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1" title="已记录付款时间的出库件数">已付款出库件数</button>
+                <button type="button" data-metric="shipped" role="radio" aria-checked="false" tabindex="-1">总发货件数</button>
               </div>
-              <div id="skuRanks" class="sku-ranks"></div>
+              <div id="skuRanks" class="sku-ranks" role="region" aria-labelledby="skuRankTitle"></div>
             </section>
           </div>
           <section class="card plot-card" id="skuComparePanel" aria-labelledby="skuCompareTitle">
@@ -681,8 +681,8 @@
                 <tr><th scope="row">妥投时效</th><td>各页的平均时效、P90、P95 和时长趋势按上表的分仓时间口径计算。缺有效起点、国内仓直邮缺 17TRACK 原始当地妥投时间，或耗时小于等于 0 的订单，不计入有效时效样本。</td></tr>
                 <tr><th scope="row">妥投覆盖率</th><td>有有效妥投时间的履约单数 ÷ 本次筛选范围内的履约单数。取消单仅计入出库单状态统计。</td></tr>
                 <tr><th scope="row">海外仓发货占比</th><td>海外仓已出库履约单 ÷ 筛选范围内全部已出库履约单。按仓库代码判断，WINIT、NF01 和 MGZYTH01 归为海外仓，未归类仓库单独显示。</td></tr>
-                <tr><th scope="row">2 至 7 天内妥投率</th><td>在对应天数内妥投的履约单数 ÷ 筛选范围内全部有效履约单数。签出统一取北京时间日期。海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，妥投日期早于签出日期的只计入分母。</td></tr>
-                <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。渠道时效切换为工作日时，从签出日的次日起累计周一至周五至妥投日，法定节假日不另作扣除。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
+                <tr><th scope="row">2 至 7 天内妥投率</th><td>在对应天数内妥投的履约单数 ÷ 筛选范围内全部有效履约单数。总览从签出日起算；渠道时效按所选的支付、签出或物流上网日起算。起点取北京时间日期。海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，缺少起点或妥投日期早于起点的只计入分母。</td></tr>
+                <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。渠道时效切换为工作日时，从所选起点的次日起累计周一至周五至妥投日，法定节假日不另作扣除。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
                 <tr><th scope="row">订单拆单率</th><td>拆单订单数 ÷ 筛选命中的可识别订单数。按平台和 ERP 订单号识别，一张订单有两个或以上有效履约单即为拆单。筛选命中任一履约单即纳入订单，判定类型时看整张订单。同仓指所有履约单仓库相同，异仓指涉及两个或以上仓库。仓库缺失且无法判定时单独显示。</td></tr>
                 <tr><th scope="row">承诺时效达成率</th><td>在承诺天数内妥投的有效样本数 ÷ 有效签收样本数。按每单的「当前渠道」配置确定 SLA 起点与承诺天数，渠道表现按 C 端显示物流渠道对比。</td></tr>
                 <tr><th scope="row">平均时效和 P90</th><td>使用当前选择的时效起点及有效妥投样本。P90 是时效的第 90 百分位，约 90% 的有效样本在这个耗时内妥投。</td></tr>
@@ -899,6 +899,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=20261204-hub-reports" defer></script>
+<script src="/static/app.js?v=20261209-hub-reports" defer></script>
 </body>
 </html>

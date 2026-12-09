@@ -594,7 +594,7 @@ button.rank-row:hover { background: var(--surface-muted); }
 .filter-select:hover { border-color:#bfccbf; }
 .filter-select[data-filter-key="date_basis"] select { font-weight:600; }
 .filter-reset { display:inline-flex; align-items:center; gap:5px; min-height:33px; }
-.filter-reset .ui-icon { width:13px; height:13px; color:var(--ink3); }
+.filter-reset .ui-icon { width:13px; height:13px; }
 .filter-time-range { display:flex; flex-wrap:wrap; align-items:center; gap:5px 7px; min-width:0; max-width:100%; padding:2px; }
 .date-filter, .date-filter-label { display: flex; align-items: center; gap: 5px; }
 .date-filter-label > span { color: var(--ink3); font-size: 11px; white-space: nowrap; }
@@ -1256,19 +1256,25 @@ button, input, select { accent-color: var(--brand); }
 }
 .multi-filter[open] .multi-trigger, .multi-trigger:hover, .filter-select:hover { border-color: #cfcfcf; }
 .multi-filter.has-selection .multi-trigger,
-.filters .filter-select:has(option:checked:not([value=""],[data-filter-default])),
-.filters .date-filter.has-date :is(.calendar-trigger,input[type="time"]),
-.track-exception-filters select:has(option:checked:not(:first-child)) {
+.channel-search.has-selection .btn.channel-search-trigger,
+.filters .filter-select:is(.date-preset-filter,[data-filter-key="date_basis"],:has(option:checked:not([value=""],[data-filter-default]))),
+.report-filter-select:is(.date-preset-filter,:has(option:checked:not([value=""],[data-filter-default]))),
+.date-filter.has-date :is(.calendar-trigger,input[type="time"]),
+.search-field input[type="search"]:not(:placeholder-shown) {
   background: var(--selection);
   border-color: color-mix(in srgb, var(--brand) 26%, var(--line));
   color: var(--brand);
 }
 .multi-filter.has-selection .multi-trigger :is(.filter-name,.filter-value,.preset-current,.filter-icon,.ui-icon),
-.filters .filter-select:has(option:checked:not([value=""],[data-filter-default])) :is(.filter-icon,select),
-.filters .date-filter.has-date .calendar-trigger .ui-icon { color: var(--brand); }
+.channel-search.has-selection .channel-search-trigger .select-chevron,
+.filters .filter-select:is(.date-preset-filter,[data-filter-key="date_basis"],:has(option:checked:not([value=""],[data-filter-default]))) :is(.filter-icon,select),
+.date-filter.has-date .calendar-trigger .ui-icon,
+.search-field:has(input[type="search"]:not(:placeholder-shown)) > .ui-icon { color: var(--brand); }
 .multi-filter.has-selection .multi-trigger:focus-visible,
 .filters .filter-select:focus-within,
-.filters .date-filter.has-date :is(.calendar-trigger,input[type="time"]):focus-visible { border-color: var(--brand); }
+.report-filter-select:focus-visible,
+.date-filter.has-date :is(.calendar-trigger,input[type="time"]):focus-visible,
+.search-field input[type="search"]:focus { border-color: var(--brand); }
 .multi-popover { margin-top: 0; top: calc(100% + 8px); border-radius: 12px; box-shadow: 0 4px 12px #18181814; }
 .multi-row, .multi-row small, .preset-option small { font-size: 14px; }
 .multi-row, .preset-option { padding: 8px; border-radius: 8px; }
@@ -1466,6 +1472,14 @@ button, input, select { accent-color: var(--brand); }
 .heat-none { background: var(--surface-muted); color: var(--ink3); }
 #skuKpis { grid-template-columns: repeat(5,minmax(0,1fr)); }
 .sku-ranks { margin-top: 8px; }
+.sku-ranks-scroll {
+  --sku-rank-row-height: 50px;
+  max-block-size: calc(8 * var(--sku-rank-row-height));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  padding-inline-end: 6px;
+}
 .sku-rank-row { display: grid; width: 100%; gap: 8px; grid-template-columns: minmax(0,1.2fr) minmax(44px,1fr) minmax(56px,auto); align-items: center; text-align: left; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; cursor: pointer; color: var(--ink); }
 .sku-rank-row:hover { color: var(--brand); }
 .sku-rank-row strong { text-align: right; }
@@ -1504,7 +1518,7 @@ button, input, select { accent-color: var(--brand); }
 /* Shared report controls keep a stable size when filters are selected or reset. */
 :root[data-density="90"] { --filter-box-width: 144px; }
 :root[data-density="82"] { --filter-box-width: 136px; }
-.filters :is(.multi-trigger,.filter-select,.calendar-trigger,input[type="time"],.filter-reset),
+.filters :is(.multi-trigger,.filter-select,.calendar-trigger,input[type="time"]),
 .us-basis select, #slaGroupFilter .multi-trigger {
   box-sizing: border-box;
   inline-size: var(--filter-box-width);
@@ -1534,7 +1548,11 @@ button, input, select { accent-color: var(--brand); }
 .filters .multi-trigger .filter-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filters .multi-trigger :is(.filter-value,.multi-caret) { flex: none; }
 .filters .multi-trigger .multi-caret { margin-inline-start: auto; }
-.filters .filter-reset { justify-content: center; }
+.filters .filter-reset {
+  flex: 0 0 auto; min-inline-size: 76px; block-size: var(--filter-box-height);
+  min-block-size: var(--filter-box-height); justify-content: center;
+}
+.filters .filter-reset .ui-icon { color: currentColor; }
 .filters .filter-search :is(input[type="search"],.btn),
 .track-exception-filters :is(select,.btn,input[type="search"]),
 #slaGroupFilter input[type="search"] {

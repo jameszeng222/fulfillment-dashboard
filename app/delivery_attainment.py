@@ -16,8 +16,8 @@ def delivery_date(alias="o"):
                          THEN {eastern} ELSE {alias}.{DELIVERED_BJ} END AS DATE)"""
 
 
-def dispatch_days(alias="o", *, workdays=False):
-    start = f"CAST({alias}.签出时间 AS DATE)"
+def delivery_days(start, alias="o", *, workdays=False):
+    start = f"CAST({start} AS DATE)"
     end = delivery_date(alias)
     if workdays:
         weeks = f"date_diff('week', date_trunc('week', {start}), date_trunc('week', {end}))"
@@ -25,6 +25,10 @@ def dispatch_days(alias="o", *, workdays=False):
     else:
         days = f"date_diff('day', {start}, {end})"
     return f"CASE WHEN {end} >= {start} THEN {days} END"
+
+
+def dispatch_days(alias="o", *, workdays=False):
+    return delivery_days(f"{alias}.签出时间", alias, workdays=workdays)
 
 
 def delivery_window_counts(days, *, prefix="d", windows=DELIVERY_WINDOWS):
