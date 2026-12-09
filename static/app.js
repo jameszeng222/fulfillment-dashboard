@@ -130,7 +130,7 @@ function reportPath(path) {
 }
 
 function reportStorageKey(path) {
-  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v5:' + (ME?.username || 'preview') + ':' + path;
+  if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v6:' + (ME?.username || 'preview') + ':' + path;
   if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v4:' + (ME?.username || 'preview') + ':' + path;
   const version = path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
@@ -4127,7 +4127,10 @@ function setupSkuControls() {
     if (!button) return;
     skuView.rank = button.dataset.metric;
     $('#skuRankMode').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
-    if (skuReport) renderSkuRanks(skuReport);
+    if (skuReport) {
+      renderSkuRanks(skuReport);
+      resizeVisibleCharts();
+    }
   };
   $('#skuSearch').oninput = () => {
     clearTimeout(skuSearchTimer);
@@ -4368,7 +4371,6 @@ function renderSku(report, mode, filters) {
   const stats = report.summary || {};
   $('#skuKpis').innerHTML = [
     ['出库件数', fmt(stats.shipped ?? 0), '', 'box', 'blue'],
-    ['已付款出库件数', fmt(stats.paidShipped ?? 0), '', 'wallet', 'green'],
     ['国内发货占比', measure(stats.domesticRate, '%'), '', 'warehouse', 'blue'],
     ['拆单率', measure(stats.splitRate, '%'), '', 'layers', 'green'],
     ['库存周转', '—', '缺少日库存快照', 'clock', 'blue'],
@@ -4599,8 +4601,12 @@ async function drawSkuTrend(report) {
   chart.resize();
   const fields = [['国内发货','domestic',chartTheme.accent], ['海外发货','overseas',chartTheme.volume]];
   if (report.weekly.some(row => row.unknown)) fields.push(['未归类仓','unknown','#bbb']);
+  const splitColor = themeColor('--signal-amber');
+  const rates = report.weekly.map(row => row.splitRate ?? null);
+  const rateMax = Math.min(100, Math.max(10, Math.ceil((Math.max(0, ...rates) + 1) / 5) * 5));
   chart.setOption({
-    animation:chartMotion, grid:{left:8,right:12,top:34,bottom:8,containLabel:true},
+    animation:chartMotion, animationDuration:220, animationDurationUpdate:160,
+    grid:{left:8,right:12,top:40,bottom:8,containLabel:true},
     legend:{top:0,textStyle:{color:chartTheme.muted}},
     tooltip:{...chartTip,trigger:'axis',formatter:points => {
       const row = report.weekly[points[0]?.dataIndex];
@@ -4609,16 +4615,26 @@ async function drawSkuTrend(report) {
       end.setUTCDate(end.getUTCDate() + 6);
       return [
         esc(row.week + ' 至 ' + end.toISOString().slice(0,10)),
-        ...points.map(point => point.marker + esc(point.seriesName) + '　<b>' + fmt(point.value) + ' 件</b>'),
+        ...points.map(point => point.marker + esc(point.seriesName) + '　<b>' +
+          (point.seriesType === 'line' ? measure(point.value,'%') : fmt(point.value) + ' 件') + '</b>'),
         '本周筛选合计　<b>' + fmt(row.domestic + row.overseas + row.unknown) + ' 件</b>',
         ...(row.packaging ? ['其中包材半成品　<b>' + fmt(row.packaging) + ' 件</b>'] : []),
       ].join('<br>');
     }},
     xAxis:{type:'category',data:report.weekly.map(row => (row.week < report.start ? report.start : row.week).slice(5)),
       axisLabel:{color:chartTheme.muted},axisTick:{show:false}},
-    yAxis:{type:'value',axisLabel:{formatter:compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
-    series:fields.map(([name,key,color]) => ({name,type:'bar',stack:'shipped',barMaxWidth:44,
-      itemStyle:{color},data:report.weekly.map(row => row[key])})),
+    yAxis:[
+      {type:'value',axisLabel:{formatter:compactCount,color:chartTheme.muted},splitLine:{lineStyle:{color:chartTheme.grid}}},
+      {type:'value',min:0,max:rateMax,axisLabel:{formatter:'{value}%',color:splitColor},splitLine:{show:false}},
+    ],
+    series:[
+      ...fields.map(([name,key,color]) => ({name,type:'bar',stack:'shipped',barMaxWidth:44,
+        itemStyle:{color},data:report.weekly.map(row => row[key])})),
+      {name:'拆单率',type:'line',yAxisIndex:1,smooth:true,connectNulls:false,data:rates,symbol:'circle',symbolSize:6,
+        itemStyle:{color:splitColor},lineStyle:{color:splitColor,width:2},z:4,
+        label:{show:true,position:'top',color:splitColor,formatter:({value}) => value == null ? '' : measure(value,'%')},
+        labelLayout:{hideOverlap:true}},
+    ],
   }, {notMerge:true});
 }
 

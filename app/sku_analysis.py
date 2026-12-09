@@ -9,6 +9,12 @@ from .carrier_delivery import warehouse_region
 from .filter_time import DATE_BASIS_FIELDS, REPORTING_WEEKS
 
 
+ORDER_COUNTS = """
+    count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL) AS orders,
+    count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL AND split) AS splits
+"""
+
+
 def _exclude_mainland_packaging(con):
     fields = core.columns(con, "fct_order")
     country_fields = [f"nullif(lower(trim(o.{field})), '')"
@@ -88,15 +94,13 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
         SELECT i.* EXCLUDE (name,category), l.name, l.category
         FROM sku_items i JOIN sku_labels l USING (sku)
     """)
-    cursor = con.execute("""
+    cursor = con.execute(f"""
         SELECT grouping_id(category,sku) AS level, category, sku, max(name) AS name,
                sum(units)::BIGINT AS shipped,
                coalesce(sum(units) FILTER (WHERE paid),0)::BIGINT AS "paidShipped",
                coalesce(sum(units) FILTER (WHERE region='domestic'),0)::BIGINT AS domestic,
                coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas,
-               count(DISTINCT fulfillment) AS fulfillments,
-               count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL) AS orders,
-               count(DISTINCT (platform,order_no)) FILTER (WHERE order_no IS NOT NULL AND split) AS splits
+               count(DISTINCT fulfillment) AS fulfillments, {ORDER_COUNTS}
         FROM sku_scoped GROUP BY GROUPING SETS ((category,sku),(category),())
         ORDER BY shipped DESC NULLS LAST, category, sku
     """)
@@ -115,16 +119,19 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
             categories.append(row)
         else:
             summary = row
-    weekly = con.execute("""
+    weekly = con.execute(f"""
         SELECT time_bucket(INTERVAL '7 days', period_date, DATE '2000-01-02')::DATE::VARCHAR AS week, category,
                sum(units)::BIGINT AS shipped,
                coalesce(sum(units) FILTER (WHERE region='domestic'),0)::BIGINT AS domestic,
-               coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas
+               coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas, {ORDER_COUNTS}
         FROM sku_scoped GROUP BY GROUPING SETS ((week,category),(week)) ORDER BY week
     """).fetchall()
     return {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None, "rows": rows, "categories": categories,
-            "summary": summary, "weekly": [{"week": w, "category": c, "domestic": d, "overseas": o,
-                                            "unknown": s-d-o} for w, c, s, d, o in weekly]}
+            "summary": summary, "weekly": [
+                {"week": w, "category": c, "domestic": domestic, "overseas": overseas,
+                 "unknown": shipped-domestic-overseas, "orders": orders, "splits": splits,
+                 "splitRate": round(splits * 100 / orders, 1) if orders else None}
+                for w, c, shipped, domestic, overseas, orders, splits in weekly]}
 
 
 def selection(data, category, mode, query, sort, ascending, page, size):
@@ -136,12 +143,12 @@ def selection(data, category, mode, query, sort, ascending, page, size):
     source.sort(key=lambda row: (row[sort] is None, (row[sort] or 0) * (1 if ascending else -1)))
     total = len(source)
     page = min(page, max(1, (total+size-1)//size))
-    metrics = ("domestic", "splitRate", "paidShipped")
+    metrics = ("domestic", "splitRate", "shipped", "paidShipped")
     ranks = {}
     for metric in metrics:
         eligible = (row for row in (skus if mode == "sku" else categories)
                     if row[metric] is not None and (metric != "splitRate" or row["orders"] >= 100))
-        ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:5]
+        ranks[metric] = sorted(eligible, key=lambda row: row[metric], reverse=True)[:10]
     top_domestic = sorted((row for row in skus if row["domestic"] > 0),
                           key=lambda row: (-row["domestic"], row["sku"]))[:3]
     weekly = [row for row in data["weekly"] if row["category"] == (category or None)]

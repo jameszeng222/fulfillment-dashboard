@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=fee-overview-kpis">
+<link rel="stylesheet" href="/static/app.css?v=sku-weekly-split-rate">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -524,16 +524,16 @@
         <div class="workspace-stack" id="skuResults" hidden>
           <div class="kpis sku-kpis" id="skuKpis"></div>
           <div class="grid overview-lead">
-            <section class="card plot-card">
+            <section class="card plot-card sku-trend-card">
               <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>SKU 周度发货趋势</h2></div>
-              <div class="chart attainment-chart" id="skuTrend" role="img" aria-label="按周日到周六汇总国内和海外发货件数"></div>
+              <div class="chart attainment-chart" id="skuTrend" role="img" aria-label="按周日到周六汇总国内和海外发货件数及拆单率"></div>
             </section>
             <section class="card plot-card">
               <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span id="skuRankTitle">重点 SKU</span></h2></div>
               <div class="tabs period-tabs segmented-switch" id="skuRankMode" role="radiogroup" aria-label="SKU 榜单指标">
                 <button type="button" data-metric="domestic" role="radio" aria-checked="true" tabindex="0">国内发货</button>
                 <button type="button" data-metric="splitRate" role="radio" aria-checked="false" tabindex="-1">拆单率</button>
-                <button type="button" data-metric="paidShipped" role="radio" aria-checked="false" tabindex="-1" title="已记录付款时间的出库件数">已付款出库件数</button>
+                <button type="button" data-metric="shipped" role="radio" aria-checked="false" tabindex="-1">出库件数</button>
               </div>
               <div id="skuRanks" class="sku-ranks"></div>
             </section>
@@ -573,7 +573,7 @@
           <div class="pager" id="skuPager"></div>
           <details class="tip regional-notes"><summary>指标口径</summary>
             <p>国内发货占比按出库件数计算。「已付款出库件数」统计有付款时间记录的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
-            <p>拆单率以对应 SKU 或品类下可识别的 ERP 订单为分母。同一订单在该分组只计一次，整张订单产生多张有效履约单即为拆单。</p>
+            <p>拆单率以筛选范围内可识别的 ERP 订单为分母。汇总、SKU、品类和周趋势各按自己的统计范围对订单去重，整张订单产生多张有效履约单即为拆单。</p>
             <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
           </details>
         </div>
@@ -1097,6 +1097,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=sku-mainland-packaging-exclusion" defer></script>
+<script src="/static/app.js?v=sku-weekly-split-rate" defer></script>
 </body>
 </html>

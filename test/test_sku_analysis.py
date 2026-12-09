@@ -13,6 +13,19 @@ from app.sku_analysis import calculate, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
+    def test_rankings_return_ten_and_shipments_use_all_shipped_units(self):
+        rows = [{"sku": f"S{index:02}", "category": "头套", "name": "",
+                 "shipped": index, "paidShipped": 13-index, "domestic": index,
+                 "orders": 99 if index == 12 else 100, "splitRate": index}
+                for index in range(1, 13)]
+        data = {"start": None, "end": None, "rows": rows, "categories": [], "summary": None, "weekly": []}
+        result = selection(data, "", "sku", "", "shipped", False, 1, 20)
+        self.assertEqual([row["sku"] for row in result["ranks"]["shipped"]],
+                         [f"S{index:02}" for index in range(12, 2, -1)])
+        self.assertEqual(len(result["ranks"]["domestic"]), 10)
+        self.assertEqual(len(result["ranks"]["splitRate"]), 10)
+        self.assertEqual(result["ranks"]["splitRate"][0]["sku"], "S11")
+
     def test_packaging_exclusion_uses_destination_and_applies_to_comparison_trends(self):
         bags = "MU6044798189"
         bands = "MU4842041055"
@@ -109,6 +122,9 @@ class SkuAnalysisTest(unittest.TestCase):
         self.assertEqual((category["skus"], category["orders"], category["splits"]), (2, 2, 1))
         self.assertEqual((category["shipped"], category["domestic"], category["paidShipped"]), (10, 5, 5))
         self.assertEqual(sum(row["orders"] for row in data["rows"]), 3)
+        for bucket in data["weekly"]:
+            self.assertEqual((bucket["week"], bucket["orders"], bucket["splits"], bucket["splitRate"]),
+                             ("2026-11-29", 2, 1, 50.0))
         detail = selection(data, "品类 A", "sku", "x", "shipped", False, 5, 20)
         self.assertEqual((detail["page"], detail["total"], detail["rows"][0]["sku"]), (1, 1, "X"))
 

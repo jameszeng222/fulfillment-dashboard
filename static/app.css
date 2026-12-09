@@ -1512,7 +1512,10 @@ button, input, select { accent-color: var(--brand); }
 .heat-high { background: #e6efdc; color: #395939; }
 .heat-top { background: #d8eddf; color: #275640; }
 .heat-none { background: var(--surface-muted); color: var(--ink3); }
-:is(#skuKpis,#complaintKpis,#winitFeeKpis) { grid-template-columns: repeat(5,minmax(0,1fr)); }
+#skuKpis { grid-template-columns: repeat(4,minmax(0,1fr)); }
+:is(#complaintKpis,#winitFeeKpis) { grid-template-columns: repeat(5,minmax(0,1fr)); }
+.sku-trend-card { display: flex; flex-direction: column; }
+.sku-trend-card .chart { flex: 1 0 auto; }
 .sku-ranks { margin-top: 8px; }
 .sku-rank-row { display: grid; width: 100%; gap: 8px; grid-template-columns: minmax(0,1.2fr) minmax(44px,1fr) minmax(56px,auto); align-items: center; text-align: left; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; cursor: pointer; color: var(--ink); }
 .sku-rank-row:hover { color: var(--brand); }
