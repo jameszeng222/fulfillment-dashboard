@@ -302,9 +302,18 @@ def apply_delta(stage: Path, *, dry_run: bool = False) -> dict:
     return {"applied": True, "counts": counts, "measures": actual, "diff": diff, "hits": hits, "primary": primary}
 
 
-def main():
+def bind_runtime_paths():
+    """Load the managed site environment, then resolve databases under it (never the repo root)."""
     from deploy.run_site import configure
+    from app import core, datapaths
     configure()
+    core.DUCK_DB = datapaths.fact_database()
+    core.OPS_DB = datapaths.operations_database()
+    return core
+
+
+def main():
+    bind_runtime_paths()
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("watermark")
