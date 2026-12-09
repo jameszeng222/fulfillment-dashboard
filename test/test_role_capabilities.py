@@ -76,7 +76,7 @@ class RoleCapabilityTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['rows'][0]['units'],5)
         for suffix in ('days=367','size=101','page=501'):
             self.assertEqual(self.request('admin','/api/hub-warehouse?'+suffix)[0],422)
-        self.assertEqual(json.loads(self.request('cs','/api/me')[2])['businessReports'],{'complaints':True,'inventory':False})
+        self.assertEqual(json.loads(self.request('cs','/api/me')[2])['businessReports'],{'complaints':True,'inventory':False,'fees':False})
         version = hub_business.mapping_version()
         self.assertEqual(hub_business.product_join(version,'test-line')[1],[['P'],['A']])
         with patch.dict('os.environ',{'FULFILLMENT_OPEN_TEST':'true'}):

@@ -365,7 +365,7 @@ async function refreshDataRevision() {
       if (usesFilterMeta()) revalidateMeta().catch(() => {});
       const refresh = {dash: loadDash, channels: loadChannels,
         track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
-        us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, rules: loadRules}[VIEW];
+        us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, fees: loadHubFees, rules: loadRules}[VIEW];
       if (refresh) run(refresh);
       run(loadActivity);
       if (VIEW === 'us') loadVisibleRegionSegments();
@@ -818,7 +818,130 @@ async function loadHubWarehouse() {
   }
 }
 
-const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', complaints: '客诉分析', inventory: '海外仓库存', rules: '数据与规则' };
+let hubFeesRead, hubFeesPeriod = 'month';
+const formatMoney = (value, currency = '') => {
+  const num = Number(value);
+  if (value == null || !Number.isFinite(num)) return '—';
+  const text = num.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  return currency ? `${currency} ${text}` : text;
+};
+
+function setupHubFees() {
+  for (const id of ['hubFeesSource', 'hubFeesCurrency', 'hubFeesDays', 'hubFeesAdjustment']) {
+    document.getElementById(id).onchange = () => run(loadHubFees);
+  }
+  $('#hubFeesPeriod').onclick = event => {
+    const button = event.target.closest('[data-period]');
+    if (!button || button.dataset.period === hubFeesPeriod) return;
+    hubFeesPeriod = button.dataset.period;
+    $('#hubFeesPeriod').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
+    run(loadHubFees);
+  };
+}
+
+async function loadHubFees() {
+  hubFeesRead?.abort();
+  const read = hubFeesRead = new AbortController();
+  const status = $('#hubFeesStatus'), results = $('#hubFeesResults');
+  const source = $('#hubFeesSource').value, currency = $('#hubFeesCurrency').value;
+  const days = $('#hubFeesDays').value, include_adjustments = $('#hubFeesAdjustment').value;
+  status.hidden = false;
+  status.textContent = '正在读取费用汇总…';
+  results.setAttribute('aria-busy', 'true');
+  try {
+    const data = await api('/api/hub-fees?' + qs({source, currency, days, include_adjustments, period: hubFeesPeriod}),
+      {cache: 'no-store', signal: read.signal});
+    if (read.signal.aborted || VIEW !== 'fees') return;
+    const currSelect = $('#hubFeesCurrency');
+    currSelect.replaceChildren(new Option('全部币种', ''), ...(data.currencies || []).map(c => new Option(c, c)));
+    currSelect.value = currency;
+    $('#hubFeesMeta').textContent = data.latestDate
+      ? `账单截至 ${data.latestDate}${data.syncedAt ? ' · 同步 ' + syncTime(data.syncedAt) : ''}` : '';
+    const hasRows = Boolean(data.totalsByCurrency?.length);
+    results.hidden = !hasRows;
+    status.hidden = hasRows;
+    status.textContent = hasRows ? '' : '当前筛选范围内没有费用汇总记录。';
+    if (!hasRows) return;
+
+    const kpis = data.totalsByCurrency.map(item => [
+      `${item.currency} 净额`,
+      esc(formatMoney(item.amount, item.currency)),
+      `正常 ${formatMoney(item.regularAmount)} · 调账 ${formatMoney(item.adjustmentAmount)}`,
+      'wallet', item.currency === 'USD' ? 'blue' : 'green',
+    ]);
+    const totalRows = data.totalsByCurrency.reduce((acc, item) => acc + (item.rows || 0), 0);
+    kpis.push(['计费明细条数', fmt(totalRows), `${data.startDate} 至 ${data.endDate}`, 'list', 'violet']);
+    $('#hubFeesKpis').innerHTML = kpis.map(row => metricCard(...row)).join('');
+
+    $('#hubFeesSourceRows').innerHTML = (data.bySource || []).map(r => `<tr>
+      <td><b>${esc(r.label)}</b></td><td>${esc(r.currency)}</td>
+      <td class="mono">${esc(r.startDate)} 至 ${esc(r.endDate)}</td>
+      <td class="mono"><b>${esc(formatMoney(r.amount, r.currency))}</b></td>
+      <td class="mono">${esc(formatMoney(r.regularAmount))}</td>
+      <td class="mono">${esc(formatMoney(r.adjustmentAmount))}</td>
+      <td>${fmt(r.rows)}</td></tr>`).join('') || blankRow(7, '暂无汇总');
+
+    $('#hubFeesChargeRows').innerHTML = (data.charges || []).map(r => `<tr>
+      <td>${esc(r.label)}</td>
+      <td><b>${esc(r.name || r.charge)}</b><small class="cell-sub mono">${esc(r.charge)}</small></td>
+      <td>${esc(r.currency)}</td>
+      <td class="mono"><b>${esc(formatMoney(r.amount, r.currency))}</b></td>
+      <td class="mono">${esc(formatMoney(r.regularAmount))}</td>
+      <td class="mono">${esc(formatMoney(r.adjustmentAmount))}</td>
+      <td>${fmt(r.rows)}</td></tr>`).join('') || blankRow(7, '暂无费用项');
+
+    const {buckets = [], series = []} = data.trend || {};
+    if (buckets.length && series.length) {
+      try { await loadChartLibrary(); } catch { return; }
+      if (read.signal.aborted || VIEW !== 'fees') return;
+      const currencies = [...new Set(series.map(s => s.currency))];
+      const dualAxis = currencies.length > 1;
+      const axisIndex = new Map(currencies.map((c, idx) => [c, Math.min(idx, 1)]));
+      const yAxis = currencies.slice(0, 2).map((c, idx) => ({
+        type: 'value', name: c,
+        axisLabel: {color: chartTheme.muted, formatter: compactCount},
+        splitLine: idx === 0 ? {lineStyle: {color: chartTheme.grid}} : {show: false},
+      }));
+      const chart = initChart('hubFeesChart');
+      chart.resize();
+      chart.setOption({
+        animation: chartMotion, animationDuration: 220,
+        grid: {left: 12, right: dualAxis ? 18 : 12, top: 44, bottom: 12, containLabel: true},
+        legend: {top: 0, textStyle: {color: chartTheme.muted}},
+        tooltip: {
+          ...chartTip, trigger: 'axis',
+          formatter: points => [
+            esc(points[0]?.axisValue || ''),
+            ...points.map(pt => {
+              const item = series[pt.seriesIndex];
+              return `${pt.marker}${esc(pt.seriesName)}　<b>${esc(formatMoney(pt.value, item?.currency || ''))}</b>`;
+            }),
+          ].join('<br>'),
+        },
+        xAxis: {type: 'category', data: buckets, axisTick: {show: false}, axisLabel: {color: chartTheme.muted, hideOverlap: true}},
+        yAxis,
+        series: series.map(s => ({
+          name: `${s.label} (${s.currency})`,
+          type: 'bar',
+          stack: s.currency,
+          yAxisIndex: axisIndex.get(s.currency) || 0,
+          barMaxWidth: 28,
+          data: s.values,
+        })),
+      }, {notMerge: true});
+    }
+  } catch (error) {
+    if (!read.signal.aborted && VIEW === 'fees') {
+      results.hidden = true;
+      status.hidden = false;
+      status.textContent = '费用汇总未能载入，请重试。';
+    }
+  } finally {
+    if (hubFeesRead === read) results.removeAttribute('aria-busy');
+  }
+}
+
+const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', complaints: '客诉分析', inventory: '海外仓库存', fees: '费用汇总', rules: '数据与规则' };
 let VIEW = 'dash';
 let trackMode = 'tracking';
 
@@ -850,7 +973,7 @@ function displayView(v) {
 }
 
 function showView(v) {
-  if (['complaints','inventory'].includes(v) && ME?.businessReports?.[v] !== true) v = 'dash';
+  if (['complaints','inventory','fees'].includes(v) && ME?.businessReports?.[v] !== true) v = 'dash';
   if (ME.preview && ['rules', 'us', 'sku'].includes(v)) v = 'dash';
   displayView(v);
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
@@ -863,7 +986,7 @@ function showView(v) {
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
   const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
-  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, rules: loadRules}[v]);
+  run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: loadHubWarehouse, fees: loadHubFees, rules: loadRules}[v]);
   if (!ME.preview) run(loadActivity);
 }
 
@@ -5712,7 +5835,7 @@ run(async function boot() {
     setTrackMode(v === 'channel-exceptions' ? 'special-tracking' : v);
   if (v === 'regions-other') setRegionMarket('other');
   if (v === 'complaints-mom') {complaintMode='mom';jumpToComplaintMom=true;}
-  if (!['complaints','inventory'].includes(routeView(v))) displayView(routeView(v));
+  if (!['complaints','inventory','fees'].includes(routeView(v))) displayView(routeView(v));
   if (['channels-lastmile','channels-group'].includes(v)) {
     channelTabOverride = v.slice('channels-'.length);
     setChannelDimension(channelTabOverride);
@@ -5724,8 +5847,9 @@ run(async function boot() {
   }
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
     (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
-  for (const view of ['complaints','inventory']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
+  for (const view of ['complaints','inventory','fees']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
   if (ME.businessReports?.inventory) setupHubWarehouse();
+  if (ME.businessReports?.fees) setupHubFees();
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
   for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
