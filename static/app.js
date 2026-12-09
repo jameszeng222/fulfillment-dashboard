@@ -106,6 +106,10 @@ async function api(path, opts = {}) {
     headers.set('X-CSRF-Token', ME.csrf);
   }
   const r = await fetch(path, { credentials: 'same-origin', ...opts, headers });
+  return readApiResponse(r);
+}
+
+async function readApiResponse(r) {
   if (r.status === 401) { location.href = '/login'; throw new Error('未登录'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(Array.isArray(d.detail) ? d.detail.map(item => item.msg).join('；') :
@@ -414,7 +418,7 @@ function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', inventory: '库存与库龄', fees:'履约费用分析', complaints:'客诉分析', rules: '数据与规则' };
+const VIEW_META = { dash: '数据总览', track: '轨迹监控', channels: '渠道时效', us: '区域分析', sku: '拆单分析', inventory: '库存与库龄', fees:'履约费用', complaints:'客诉分析', rules: '数据与规则' };
 let VIEW = 'dash';
 let trackMode = 'tracking';
 
@@ -556,7 +560,7 @@ function multiFilter(def, onChange) {
   all.type = 'checkbox';
   const allLabel = el('label', 'multi-row multi-all', '<span>全部</span>');
   allLabel.prepend(all);
-  const total = el('small', '', fmt(def.total ?? META.range.orders));
+  const total = el('small', '', fmt(def.total ?? META?.range.orders));
   allLabel.append(total);
   const list = el('div', 'multi-options');
   const choices = el('div', 'multi-choices');
@@ -1454,12 +1458,14 @@ let winitAgePaintedQuery;
 let winitFeeReport;
 let winitFeeScope = '';
 let winitFeeRead;
+let initialFeeRead;
 let winitFeePage = 1;
 let winitFeePageSize = 40;
 let winitAgePeriod = 'week';
 let winitFeePeriod = 'week';
 let feeChannelKey = '';
 let feeChannelPicker;
+const feeSummaryTtl = 12 * 60 * 60 * 1000;
 const feeChannelDimensions = {lastmile:'C 端渠道', channel:'当前渠道', group:'自定义渠道', provider:'后台物流商'};
 const winitAgeLabels = ['0–30 天', '31–60 天', '61–90 天', '91–180 天', '181 天及以上'];
 const winitStatusText = {
@@ -1542,7 +1548,7 @@ function setupWinitControls(route) {
 
 async function loadFeeFilters() {
   if (winitFeeFilters) return;
-  await loadMeta();
+  if (!META && defaultFilterPreset('fulfillment-fees')) await loadMeta();
   if (winitFeeFilters || VIEW !== 'fees') return;
   const host = $('#winitFeeFilters');
   let dimension = 'lastmile';
@@ -1564,7 +1570,18 @@ async function loadFeeFilters() {
   ], reload);
   winitFeeFilters.q.maxLength = 120;
   updateDateOptions(winitFeeFilters, winitFeeFilters.date_basis.value);
-  attachFilterPresets('fulfillment-fees', '履约费用分析', host, winitFeeFilters, {onApply:reload});
+  attachFilterPresets('fulfillment-fees', '履约费用', host, winitFeeFilters, {onApply:reload});
+}
+
+function loadFeeFilterOptions() {
+  const status = $('#winitFeeMetaStatus');
+  return loadMeta().then(() => { status.hidden = true; }).catch(error => {
+    if (VIEW === 'fees') {
+      status.hidden = false;
+      feeRetry(status, '筛选选项暂时无法读取。', loadFeeFilterOptions);
+    }
+    throw error;
+  });
 }
 
 function readWinitFilters(refs) {
@@ -1682,13 +1699,13 @@ function winitChange(value, percent = true) {
   return value == null ? '—' : (value > 0 ? '+' : '') + (percent ? value.toFixed(1) + '%' : fmt(value));
 }
 
-function winitTrendOptions(rows, period, formatter) {
+function winitTrendOptions(rows, period, formatter, periodLabel = winitPeriodLabel) {
   return {
     animation:chartMotion, animationDuration:220,
     grid:{left:8, right:12, top:34, bottom:8, containLabel:true},
     tooltip:{...chartTip, trigger:'axis'},
     legend:{top:0, textStyle:{color:chartTheme.muted}},
-    xAxis:{type:'category', data:rows.map(row => winitPeriodLabel(row, period) + (row.partial ? '*' : '')),
+    xAxis:{type:'category', data:rows.map(row => periodLabel(row, period) + (row.partial ? '*' : '')),
       axisTick:{show:false}, axisLabel:{hideOverlap:true,color:chartTheme.muted}},
     yAxis:{type:'value', axisLabel:{color:chartTheme.muted,formatter}, splitLine:{lineStyle:{color:chartTheme.grid}}},
   };
@@ -1758,28 +1775,48 @@ async function loadWinitFeesReport(ledgerOnly = false) {
   const status = $('#winitFeeStatus');
   if (!winitFeeReport) status.textContent = '正在读取履约费用…';
   $('#winitFeeReport').setAttribute('aria-busy', 'true');
-  const readFees = path => api(path, {signal:read.signal, cache:'no-store'});
-  const firstPath = !winitFeeFilters && !defaultFilterPreset('fulfillment-fees') ?
-    feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, winitFeePage, winitFeePageSize) : null;
-  const firstRead = firstPath ? readFees(firstPath) : null;
-  firstRead?.catch(() => {});
   if (!winitFeeReport) loadChartLibrary().catch(() => {});
   try {
     await loadFeeFilters();
     if (read.signal.aborted || VIEW !== 'fees' || !winitFeeFilters) return;
-    const filters = {...readTimedFilters(winitFeeFilters), channel_key:feeChannelKey};
+    if (!META) {
+      const options = loadFeeFilterOptions();
+      const quickRange = winitFeeFilters.range_days.value;
+      if (quickRange && quickRange !== 'custom') await options;
+      else options.catch(() => {});
+    }
+    if (read.signal.aborted || VIEW !== 'fees') return;
+    const filters = readTimedFilters(winitFeeFilters);
+    filters.channel_key = feeChannelKey ||
+      (filters.dimension === 'lastmile' && filters.lastmile?.length === 1 ? filters.lastmile[0] : '');
     filters.currency ||= 'all';
     const scope = feeReportPath(filters);
-    ledgerOnly = ledgerOnly && scope === winitFeeScope;
+    ledgerOnly = ledgerOnly && scope === winitFeeScope && Boolean(winitFeeReport?.ledgerVersion);
     $('#winitFeeReport').setAttribute('aria-busy', String(!ledgerOnly));
-    if (ledgerOnly) status.textContent = '正在读取费用明细…';
-    else if (winitFeeReport && scope !== winitFeeScope) status.textContent = '正在更新筛选 · 下方为上次结果';
     if (ledgerOnly) {
       filters.ledger_only = 'true';
       filters.ledger_version = winitFeeReport.ledgerVersion;
     }
     const path = feeReportPath(filters, winitFeePage, winitFeePageSize);
-    const data = await (path === firstPath ? firstRead : readFees(path));
+    const cached = !ledgerOnly && !filters.q ? reportRecord(scope) : null;
+    if (ledgerOnly) {
+      status.textContent = '正在读取费用明细…';
+    } else if (winitFeeScope !== scope && cached && Date.now() - cached.at < feeSummaryTtl) {
+      renderWinitFeeSummary({...cached.data, cachedAt:cached.at}, scope);
+      $('#winitFeePager').hidden = true;
+      $('#winitFeeLedger').innerHTML = blankRow(7, '正在读取实时费用明细…');
+      status.textContent = `${winitFeeRangeText(cached.data)} · 汇总缓存 ${syncTime(new Date(cached.at).toISOString())} · 正在更新`;
+    } else if (winitFeeReport) {
+      status.textContent = '正在更新费用 · 下方为上次结果';
+    }
+    const preload = initialFeeRead;
+    initialFeeRead = null;
+    if (preload?.path !== path) preload?.controller.abort();
+    else read.signal.addEventListener('abort', () => preload.controller.abort(), {once:true});
+    const prefetched = preload?.path === path ? await preload.response : null;
+    if (read.signal.aborted || VIEW !== 'fees') return;
+    const signal = AbortSignal.any([read.signal, AbortSignal.timeout(22_000)]);
+    const data = await (prefetched ? readApiResponse(prefetched) : api(path, {signal, cache:'no-store'}));
     if (read.signal.aborted || VIEW !== 'fees') return;
     if (data.status !== 'ready') {
       status.textContent = winitStatusText[data.status] || '暂无费用';
@@ -1794,27 +1831,54 @@ async function loadWinitFeesReport(ledgerOnly = false) {
       renderWinitFeeLedger(data);
       return;
     }
-    winitFeeReport = data;
-    winitFeeScope = scope;
+    renderWinitFeeSummary(data, scope);
     status.textContent = winitFeeRangeText(data);
-    fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
-    winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);
-    $('#winitFeeKpis').innerHTML = [
-      ['履约单量',esc(fmt(data.orders)),'box','blue'],
-      ['已匹配费用',esc(fmt(data.billed)),'check','cyan'],
-      ['履约费用净额',esc(feeUsd(data.usd?.net)),'chart','green'],
-      ['尾程运费净额',esc(feeUsd(data.usd?.shipping)),'truck','blue'],
-      ['单均履约费用',esc(feeUsd(data.usd?.average)),'chart','green'],
-    ].map(([label,value,name,tone]) => metricCard(label,value,'',name,tone)).join('');
-    $('#winitFeeKpis').hidden = !data.orders;
-    renderFeeChannels(data);
     renderWinitFeeLedger(data);
-    renderWinitFeeTrends();
+    if (!filters.q) {
+      const {start, end, currencies, channelKey, channelOptions, charges, orders, billed, total, usd, usdTrend, usdCny, unconvertedCurrencies} = data;
+      const channels = data.channels.map(({key, orders, billed, usd}) => ({key, orders, billed, usd}));
+      persistReport(scope, {at:Date.now(), revision:dataRevision, data:{
+        start, end, currencies, channelKey, channelOptions, charges, orders, billed, total, usd, usdTrend, usdCny, unconvertedCurrencies, channels,
+      }});
+    }
   } catch (error) {
-    if (!read.signal.aborted) status.textContent = error.message || '费用读取失败，请调整筛选后重试';
+    if (!read.signal.aborted && VIEW === 'fees') {
+      const message = error.name === 'TimeoutError' ? '读取费用超时。' : '费用暂时无法读取。';
+      const previous = winitFeeReport?.cachedAt
+        ? ` 下方为 ${syncTime(new Date(winitFeeReport.cachedAt).toISOString())} 的汇总缓存。`
+        : winitFeeReport ? ' 下方为上次成功读取的结果。' : '';
+      feeRetry(status, message + previous, () => loadWinitFeesReport(ledgerOnly));
+      if (winitFeeReport && !winitFeeReport.ledgerVersion) {
+        $('#winitFeeLedger').innerHTML = blankRow(7, '实时费用明细暂时无法读取');
+      }
+    }
   } finally {
     if (winitFeeRead === read) $('#winitFeeReport').setAttribute('aria-busy', 'false');
   }
+}
+
+function feeRetry(host, message, retry) {
+  const button = el('button', 'btn ghost sm', '重试');
+  button.type = 'button';
+  button.onclick = () => run(retry);
+  host.replaceChildren(message + ' ', button);
+}
+
+function renderWinitFeeSummary(data, scope) {
+  winitFeeReport = data;
+  winitFeeScope = scope;
+  fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
+  winitFeeFilters.charge.setOptions(data.charges.map(row => ({v:row.charge,t:row.name || row.charge,n:row.rows})), data.total);
+  $('#winitFeeKpis').innerHTML = [
+    ['履约单量',esc(fmt(data.orders)),'box','blue'],
+    ['已匹配费用',esc(fmt(data.billed)),'check','cyan'],
+    ['履约费用净额',feeUsdKpi(data.usd?.net),'chart','green'],
+    ['尾程运费净额',feeUsdKpi(data.usd?.shipping),'truck','blue'],
+    ['单均履约费用',esc(feeUsd(data.usd?.average)),'chart','green'],
+  ].map(([label,value,name,tone]) => metricCard(label,value,'',name,tone)).join('');
+  $('#winitFeeKpis').hidden = !data.orders;
+  renderFeeChannels(data);
+  renderWinitFeeTrends();
 }
 
 function feeReportPath(filters, page, size) {
@@ -1842,6 +1906,13 @@ function feeSourceName(source) {
 const feeUsd = value => value == null ? '—' : 'USD ' + Number(value).toLocaleString('zh-CN', {
   minimumFractionDigits:2, maximumFractionDigits:2,
 });
+
+function feeUsdKpi(value) {
+  const exact = esc(feeUsd(value));
+  if (Math.abs(Number(value)) < 10_000) return exact;
+  const amount = (Number(value) / 10_000).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  return `<span title="${exact}">${amount}<small> 万美元</small></span>`;
+}
 
 function renderFeeChannels(data) {
   $('#feeChannelReport').hidden = false;
@@ -1905,16 +1976,58 @@ function renderWinitFeeTrends() {
       feeUsd(row.amount),
     ] : [`${row.observed} / ${row.days}`, feeUsd(row.amount), winitChange(row.change)];
     const partial = channel ? row.pricePartial : row.partial;
-    return `<tr><th scope="row">${winitPeriodLabel(row, winitFeePeriod)}${partial ? ' · 部分' : ''}</th>
+    return `<tr><th scope="row" title="${row.start} 至 ${row.end}">${feePeriodLabel(row, winitFeePeriod)}${partial ? ' · 部分' : ''}</th>
       ${cells.map(value => `<td>${esc(value)}</td>`).join('')}</tr>`;
   }).join('');
   const period = winitFeePeriod;
   const canCompare = rows.some(row => row.averageDelta != null);
+  const canChart = channel && rows.some(row => row.averageChange != null);
+  $('#winitFeeMomPanel').hidden = winitFeeFilters.dimension.value !== 'lastmile';
+  $('#winitFeeMomTitle').textContent = channel ? `${feeChannelName(channel)} 单票费用环比` : '单票费用环比';
+  $('#winitFeeMomChart').hidden = !canChart;
+  $('#winitFeeMomNote').textContent = !channel ? '选择一个 C 端渠道后查看。' : canChart
+    ? '与上一个相邻完整周期比较，单票费用以美元计。' : '当前筛选下没有可计算环比的相邻完整周期。';
   $('#winitFeeTrendNote').textContent = channel ?
     '单均费用按可折算成美元的已计费履约单计算。环比仅比较相邻完整周期，费用覆盖率差异会影响比较。'
       + (canCompare ? '' : ` ${period === 'month' ? '选择包含至少两个相邻完整月份的日期范围。' : '当前筛选暂无可比较的相邻完整周期。'}`) :
     '* 期间未结束或费用尚未覆盖全部履约单。环比按相邻完整周期计算。';
   void drawWinitTrends('fees');
+}
+
+function feePeriodLabel(row, period) {
+  if (period !== 'week') return winitPeriodLabel(row, period);
+  const match = META?.filterOptions.week?.find(week => week.start === row.start);
+  if (match) return match.v;
+  const start = new Date(row.start + 'T00:00:00Z');
+  const year = Math.max(start.getUTCFullYear(), Number(winitFeeReport.start?.slice(0, 4)) || 0);
+  const january = new Date(Date.UTC(year, 0, 1));
+  return 'W' + (1 + Math.floor(((start - january) / 86_400_000 + january.getUTCDay()) / 7));
+}
+
+function feePeriodDate(row) {
+  return row.start === row.end ? row.start : `${row.start} 至 ${row.end}`;
+}
+
+function drawWinitFeeMom(rows, period) {
+  const options = winitTrendOptions(rows.map(row => ({...row, partial:row.pricePartial})), period,
+    value => `${value}%`, feePeriodLabel);
+  initChart('winitFeeMomChart').setOption({
+    ...options,
+    grid:{...options.grid, top:12},
+    tooltip:{...options.tooltip, formatter:points => {
+      const index = points[0]?.dataIndex;
+      const row = rows[index];
+      if (!row) return '';
+      const title = `${feePeriodLabel(row, period)} · ${feePeriodDate(row)}`;
+      if (row.averageChange == null) return `${title}<br>暂无可比较的环比数据`;
+      const change = `${row.averageChange > 0 ? '+' : ''}${row.averageChange.toFixed(2)}%`;
+      return `${title}<br>本期 ${feeUsd(row.average)}<br>上期 ${feeUsd(rows[index - 1]?.average)}<br>环比 ${change}`;
+    }},
+    series:[{type:'bar', barMaxWidth:24, data:rows.map(row => ({value:row.averageChange,
+      itemStyle:{color:row.averageChange > 0 ? themeColor('--signal-rose') : chartTheme.accent}})),
+      markLine:{silent:true, symbol:'none', label:{show:false}, lineStyle:{color:chartTheme.muted, type:'solid'},
+        data:[{yAxis:0}]} }],
+  }, {notMerge:true});
 }
 
 async function drawWinitTrends(view) {
@@ -1928,13 +2041,19 @@ async function drawWinitTrends(view) {
   if (!rows?.length) return;
   const price = !age && !!winitFeeReport.channelKey;
   const seriesRows = price ? rows.map(row => ({...row, amount:row.average, partial:row.pricePartial})) : rows;
-  const options = winitTrendOptions(seriesRows, period, compactCount);
+  const options = winitTrendOptions(seriesRows, period, compactCount, age ? winitPeriodLabel : feePeriodLabel);
   if (price) Object.assign(options.yAxis, {scale:true, minInterval:0.01});
+  if (!age && period === 'week') options.tooltip.formatter = points => {
+    const point = points[0];
+    const row = seriesRows[point?.dataIndex];
+    return row ? `${feePeriodLabel(row, period)} · ${feePeriodDate(row)}<br>${point.marker}${point.seriesName} ${feeUsd(row.amount)}` : '';
+  };
   initChart(age ? 'winitRentTrend' : 'winitFeeTrend').setOption({
     ...options,
     animation: !age && chartMotion,
     series:[winitMoneyLine(age ? '仓租' : price ? '单均费用（USD）' : '履约费用净额', seriesRows, currency, age ? winitMoney : feeUsd)],
   }, {notMerge:true});
+  if (!age && !$('#winitFeeMomPanel').hidden && !$('#winitFeeMomChart').hidden) drawWinitFeeMom(rows, period);
   if (age) {
     const colors = [chartTheme.accent, '#66849b', '#a69371', '#a27356', '#8c6480'];
     initChart('winitAgeTrend').setOption({...winitTrendOptions(rows, period, compactCount), animation:false,
@@ -2080,6 +2199,7 @@ function dateBasisFilter() {
 }
 
 function updateDateOptions(filters, basis) {
+  if (!META) return;
   const options = META.dateOptions?.[basis];
   for (const key of ['month', 'week']) {
     filters[key]?.setOptions(options?.[key] || META.filterOptions[key] || [],
@@ -2100,7 +2220,7 @@ function commonDateFilters(datePreset = quickDateFilter()) {
     dateBasisFilter(),
     { type: 'time-range' },
     ...Object.entries(commonFilterLabels).map(([key, label]) =>
-      ({ type: 'multi', key, label, options: META.filterOptions[key] || [] })),
+      ({ type: 'multi', key, label, options: META?.filterOptions[key] || [] })),
   ];
 }
 
@@ -6344,7 +6464,17 @@ run(async function boot() {
     channelTabOverride = v.slice('channels-'.length);
     setChannelDimension(channelTabOverride);
   }
+  if (v === 'fees' && !defaultFilterPreset('fulfillment-fees')) {
+    const path = feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, winitFeePage, winitFeePageSize);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(22_000)]);
+    initialFeeRead = {path, controller, response:fetch(path, {credentials:'same-origin', cache:'no-store', signal}).catch(() => null)};
+  }
   ME = await api('/api/me');
+  if (ME.preview) {
+    initialFeeRead?.controller.abort();
+    initialFeeRead = null;
+  }
   if (ME.dataRevision) {
     dataRevision = ME.dataRevision;
     revisionCheckedAt = performance.now();

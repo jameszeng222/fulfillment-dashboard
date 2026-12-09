@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=complaint-rate-labels">
+<link rel="stylesheet" href="/static/app.css?v=fee-unit-comparison">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -58,7 +58,7 @@
       <button type="button" data-v="us"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg>区域分析</button>
       <button type="button" data-v="sku"><svg class="ui-icon" aria-hidden="true"><use href="#i-box"/></svg>拆单分析</button>
       <button type="button" data-v="inventory"><svg class="ui-icon" aria-hidden="true"><use href="#i-warehouse"/></svg>库存与库龄</button>
-      <button type="button" data-v="fees"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>履约费用分析</button>
+      <button type="button" data-v="fees"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg>履约费用</button>
       <button type="button" data-v="complaints"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg>客诉分析</button>
       <button type="button" data-v="rules"><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders"/></svg>数据与规则</button>
     </nav>
@@ -648,8 +648,9 @@
       </section>
 
       <section class="view" id="v-fees">
-        <div class="page-head"><h1>履约费用分析</h1></div>
+        <div class="page-head"><h1>履约费用</h1></div>
         <div class="filters toolbar" id="winitFeeFilters" aria-label="履约费用筛选"></div>
+        <p class="tip" id="winitFeeMetaStatus" role="status" hidden></p>
         <p class="tip" id="winitFeeStatus" role="status"></p>
         <div class="kpis" id="winitFeeKpis" hidden></div>
         <section class="card table-card" id="feeChannelReport" aria-labelledby="feeChannelTitle" hidden>
@@ -679,6 +680,11 @@
               <div><div id="winitFeeTrend" class="chart"></div></div>
               <div><h3>费用项净额</h3><div id="winitFeeBreakdown" class="winit-amount-rows"></div></div>
             </div>
+            <section class="fee-unit-comparison" id="winitFeeMomPanel" aria-labelledby="winitFeeMomTitle" hidden>
+              <h3 id="winitFeeMomTitle">单票费用环比</h3>
+              <p class="tip" id="winitFeeMomNote"></p>
+              <div class="chart" id="winitFeeMomChart" role="img" aria-label="单个 C 端渠道的单票费用环比" hidden></div>
+            </section>
             <div class="tblwrap winit-period-table"><table class="tbl">
               <thead><tr id="winitFeeTrendHead"></tr></thead>
               <tbody id="winitFeeTrendRows"></tbody>
@@ -1096,6 +1102,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=complaint-rate-labels" defer></script>
+<script src="/static/app.js?v=fee-unit-comparison" defer></script>
 </body>
 </html>
