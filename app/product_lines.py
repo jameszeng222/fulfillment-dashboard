@@ -9,6 +9,7 @@ from . import core
 
 
 WORKBOOK = core.ROOT / "reference" / "sku-product-lines.xlsx"
+UNMATCHED = "__unmapped__"
 
 
 def version():
@@ -42,11 +43,20 @@ def load(stamp):
     return dict(by_line)
 
 
-def join(stamp, line):
-    if not line:
+def join(stamp, line, *, include_line=False):
+    if not line and not include_line:
         return "", []
-    pairs = load(stamp).get(line, ())
+    mapping = load(stamp)
+    if include_line:
+        records = [(platform, sku, name) for name, keys in mapping.items() for platform, sku in keys]
+        columns = [list(values) for values in zip(*records)] if records else [[], [], []]
+        return """LEFT JOIN (SELECT unnest(?::VARCHAR[]) AS platform, unnest(?::VARCHAR[]) AS sku,
+                             unnest(?::VARCHAR[]) AS product_line) p
+                   ON p.platform=upper(trim(o.平台)) AND p.sku=upper(trim(s.sku))""", columns
+    unmatched = line == UNMATCHED
+    pairs = [key for keys in mapping.values() for key in keys] if unmatched else mapping.get(line, ())
     platforms = [platform for platform, _ in pairs]
     skus = [sku for _, sku in pairs]
-    return """SEMI JOIN (SELECT unnest(?::VARCHAR[]) AS platform, unnest(?::VARCHAR[]) AS sku) p
-              ON p.platform=upper(trim(o.平台)) AND p.sku=upper(trim(s.sku))""", [platforms, skus]
+    match = "ANTI" if unmatched else "SEMI"
+    return f"""{match} JOIN (SELECT unnest(?::VARCHAR[]) AS platform, unnest(?::VARCHAR[]) AS sku) p
+               ON p.platform=upper(trim(o.平台)) AND p.sku=upper(trim(s.sku))""", [platforms, skus]

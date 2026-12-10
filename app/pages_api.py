@@ -384,8 +384,10 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
 def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = "", wh: str = "",
                month: str = "", week: str = "", start: str = "", end: str = "", date_basis: DateBasis = DEFAULT_DATE_BASIS,
                cr: str = "", cn: str = "", lastmile: str = "", channel: str = "", channel_group: str = "",
-               category: str = "", product_line: str = "", mode: Literal["sku", "category"] = "sku", q: str = Query("", max_length=100),
-               sort: Literal["shipped", "paidShipped", "domestic", "domesticRate", "splitRate", "orders", "skus"] = "shipped",
+               category: str = "", product_line: str = "", mode: Literal["sku", "category", "product_line"] = "sku",
+               q: str = Query("", max_length=100),
+               sort: Literal["shipped", "paidShipped", "domestic", "domesticRate", "overseas", "overseasRate",
+                             "splitRate", "orders", "splits", "skus"] = "shipped",
                ascending: bool = False, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
     core.require_user(request)
     date_basis = date_basis or DEFAULT_DATE_BASIS
@@ -395,6 +397,11 @@ def sku_report(request: Request, days: int = Query(30, ge=0, le=366), pf: str = 
         clause, values = _cond(month=month,week=week,start=start,end=end,date_basis=date_basis)
         date_scope = (clause,tuple(values))
     line_version = product_lines.version()
+    if mode == "product_line":
+        data = sku_analysis.line_report(core.snapshot_key(), line_version, days, date_basis=date_basis, cond=cond,
+                                        args=tuple(args), date_scope=date_scope, product_line=product_line, category=category)
+        result = sku_analysis.line_selection(data, q.strip().casefold(), sort, ascending, page, size)
+        return {**result, "productLines": sorted(product_lines.load(line_version))}
     data = sku_analysis.report(core.snapshot_key(), days, date_basis=date_basis, cond=cond, args=tuple(args),
                                date_scope=date_scope, product_line=product_line,
                                line_version=line_version if product_line else None)

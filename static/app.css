@@ -1533,6 +1533,7 @@ button, input, select { accent-color: var(--brand); }
 .sku-ranks-scroll .sku-rank-row { block-size: var(--sku-rank-row-height); }
 .sku-ranks-scroll .rank-name { white-space: nowrap; }
 .sku-compare-chart { height: 256px; }
+.sku-line-chart { min-height: 190px; }
 .sku-compare-table { min-width: 920px; }
 .sku-compare-table tbody th { background: transparent; position: static; overflow-wrap: anywhere; }
 .sku-compare-table :is(th,td):not(:first-child) { text-align: right; }

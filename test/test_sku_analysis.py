@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import duckdb
 
-from app import core, report_snapshots
-from app.sku_analysis import calculate, report, selection, trends
+from app import core, product_lines, report_snapshots
+from app.sku_analysis import calculate, calculate_lines, line_selection, report, selection, trends
 
 
 class SkuAnalysisTest(unittest.TestCase):
@@ -159,6 +159,37 @@ class SkuAnalysisTest(unittest.TestCase):
         self.assertEqual(data["rows"][0]["sku"], "00ABC")
         self.assertEqual(empty["summary"]["shipped"], 0)
         self.assertEqual(trend["series"][0]["values"][-1], {"total": 2, "domestic": 2, "share": 100.0})
+
+    def test_product_line_rates_match_platform_and_deduplicate_orders_within_scope(self):
+        with duckdb.connect() as con:
+            con.execute("""
+                CREATE TABLE fct_order AS SELECT * FROM (VALUES
+                    ('F1','PC1','SO1','XC01','已完成',TIMESTAMP '2026-11-15',TIMESTAMP '2026-11-14'),
+                    ('F2','PC1','SO1','NF01','已完成',TIMESTAMP '2026-11-16',TIMESTAMP '2026-11-14'),
+                    ('F3','PC2','SO1','NF01','已完成',TIMESTAMP '2026-11-16',TIMESTAMP '2026-11-14'),
+                    ('F4','PC1','SO2','未知仓','已完成',TIMESTAMP '2026-11-16',TIMESTAMP '2026-11-14')
+                ) AS t(履约单号,平台,订单号,仓库,状态,签出时间,支付时间);
+                CREATE TABLE v_order_sku AS SELECT * FROM (VALUES
+                    ('F1',' A ','商品 A','头套',2), ('F2','A','商品 A','头套',3),
+                    ('F2','B','商品 B','头套',1), ('F3','A','商品 A','头套',4), ('F4','A','商品 A','头套',5)
+                ) AS t(履约单号,sku,商品名称,类目,数量);
+            """)
+            mapping = {"品线甲": [("PC1", "A")], "品线乙": [("PC1", "B")]}
+            with patch.object(product_lines, "load", return_value=mapping):
+                report_data = calculate_lines(con, None)
+                category_only = calculate_lines(con, None, category="不存在")
+                unmatched = calculate_lines(con, None, product_line=product_lines.UNMATCHED)
+                drill = calculate(con, 0, product_line=product_lines.UNMATCHED)
+        rows = {row["productLine"]: row for row in report_data["rows"]}
+        self.assertEqual((rows["品线甲"]["shipped"], rows["品线甲"]["overseasRate"], rows["品线甲"]["splitRate"]), (10, 30, 50))
+        self.assertEqual((rows["品线乙"]["orders"], rows["品线乙"]["splits"]), (1, 1))
+        self.assertEqual((report_data["summary"]["orders"], report_data["summary"]["splits"],
+                          report_data["summary"]["shipped"]), (3, 1, 15))
+        self.assertEqual(unmatched["rows"], [rows[product_lines.UNMATCHED]])
+        self.assertEqual(drill["summary"]["shipped"], 4)
+        self.assertEqual(category_only["rows"], [])
+        result = line_selection(report_data, "未匹配", "overseasRate", False, 1, 10)
+        self.assertEqual(result["rows"], unmatched["rows"])
 
     def test_trends_use_sunday_weeks_and_keep_partial_week_out_of_comparison(self):
         con = duckdb.connect()
