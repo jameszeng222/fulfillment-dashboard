@@ -16,6 +16,7 @@ from . import core
 
 LOG = logging.getLogger(__name__)
 SKU = "sku.json.gz"
+PRODUCT_LINE = "sku-lines.json.gz"
 TRACK = "trajectory.parquet"
 
 
@@ -48,8 +49,7 @@ def _staged(stage, report):
     return directory() / f"stage-{stage.name}-{report}"
 
 
-def _sku(con, target, previous=None):
-    from . import sku_analysis
+def _compressed_report(target, build, previous=None):
 
     if previous is not None and previous.is_file():
         try:
@@ -58,7 +58,7 @@ def _sku(con, target, previous=None):
         except FileNotFoundError:
             pass
     with gzip.open(target, "wt", encoding="utf-8", compresslevel=3) as output:
-        json.dump(sku_analysis.calculate(con, 0), output, ensure_ascii=False, separators=(",", ":"))
+        json.dump(build(), output, ensure_ascii=False, separators=(",", ":"))
 
 
 def _optional(report, destination, build):
@@ -76,7 +76,7 @@ def _optional(report, destination, build):
 
 
 def prepare(con, stage, previous, orders_changed, numbers):
-    from . import trajectory_snapshot
+    from . import product_lines, sku_analysis, trajectory_snapshot
 
     try:
         directory().mkdir(exist_ok=True)
@@ -85,8 +85,14 @@ def prepare(con, stage, previous, orders_changed, numbers):
         return {}
     reports = {}
     if _optional(SKU, _staged(stage, SKU),
-                 lambda target: _sku(con, target, None if orders_changed else path_for(previous, SKU))):
+                 lambda target: _compressed_report(target, lambda: sku_analysis.calculate(con, 0),
+                                                   None if orders_changed else path_for(previous, SKU))):
         reports[SKU] = ""
+    line_version = product_lines.version()
+    if _optional(PRODUCT_LINE, _staged(stage, PRODUCT_LINE), lambda target: _compressed_report(
+            target, lambda: sku_analysis.calculate_lines(con, line_version),
+            None if orders_changed else path_for(previous, PRODUCT_LINE, line_version))):
+        reports[PRODUCT_LINE] = line_version
     try:
         config, groups = current_rules()
         settings = rules_key(config, groups)
@@ -108,7 +114,7 @@ def publish(stage, reports, staged_revision):
         return
     if revision[1:] != staged_revision[1:]:
         return
-    for report in (SKU, TRACK):
+    for report in (SKU, PRODUCT_LINE, TRACK):
         if report not in reports:
             continue
         try:
@@ -119,7 +125,7 @@ def publish(stage, reports, staged_revision):
 
 def _prune(keep):
     cache = directory()
-    for report in (SKU, TRACK):
+    for report in (SKU, PRODUCT_LINE, TRACK):
         files = sorted(cache.glob(f"v1-*-{report}"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
         for path in files[4:]:
             if path in keep:
@@ -140,8 +146,9 @@ def refresh():
     """Fill missing reports for existing facts, rule edits, or interrupted builds."""
     from . import product_lines, sku_analysis, trajectory_snapshot
 
+    line_version = product_lines.version()
     try:
-        product_lines.load(product_lines.version())
+        product_lines.load(line_version)
     except Exception as error:
         LOG.warning("预读品线对照表失败 (%s)", type(error).__name__)
 
@@ -151,9 +158,10 @@ def refresh():
     config, groups = current_rules()
     settings = rules_key(config, groups)
     sku = path_for(revision, SKU)
+    lines = path_for(revision, PRODUCT_LINE, line_version)
     track = path_for(revision, TRACK, settings)
-    if sku.is_file() and track.is_file():
-        _prune((sku, track))
+    if sku.is_file() and lines.is_file() and track.is_file():
+        _prune((sku, lines, track))
         return
     directory().mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="report-build-", dir=directory()) as workspace:
@@ -162,7 +170,10 @@ def refresh():
         if revision != core.snapshot_key():
             return
         with duckdb.connect(str(facts), read_only=True, config={"threads": 4}) as con:
-            sku_ready = not sku.is_file() and _optional(SKU, facts.with_name(SKU), lambda target: _sku(con, target))
+            sku_ready = not sku.is_file() and _optional(SKU, facts.with_name(SKU), lambda target: _compressed_report(
+                target, lambda: sku_analysis.calculate(con, 0)))
+            lines_ready = not lines.is_file() and _optional(PRODUCT_LINE, facts.with_name(PRODUCT_LINE), lambda target: _compressed_report(
+                target, lambda: sku_analysis.calculate_lines(con, line_version)))
             track_ready = not track.is_file() and _optional(
                 TRACK, facts.with_name(TRACK), lambda target: trajectory_snapshot.build(con, config, groups, target))
         if revision != core.snapshot_key():
@@ -170,9 +181,12 @@ def refresh():
         if sku_ready:
             facts.with_name(SKU).replace(sku)
             sku_analysis.report.cache_clear()
+        if lines_ready and line_version == product_lines.version():
+            facts.with_name(PRODUCT_LINE).replace(lines)
+            sku_analysis.line_report.cache_clear()
         if track_ready and settings == rules_key(*current_rules()):
             facts.with_name(TRACK).replace(track)
-    _prune((sku, track))
+    _prune((sku, lines, track))
 
 
 async def maintain():

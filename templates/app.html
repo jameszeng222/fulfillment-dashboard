@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=20261210-hub-parity2">
+<link rel="stylesheet" href="/static/app.css?v=sku-product-line-analysis">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -527,12 +527,13 @@
         <div class="tabs" id="skuModes" role="group" aria-label="拆单分析维度">
           <button type="button" data-mode="sku" aria-pressed="true">SKU</button>
           <button type="button" data-mode="category" aria-pressed="false">品类</button>
+          <button type="button" data-mode="product_line" aria-pressed="false">品线</button>
         </div>
         <div class="filters" id="skuFilters"></div>
         <p class="tip" id="skuStatus" role="status"></p>
         <div class="workspace-stack" id="skuResults" hidden>
           <div class="kpis sku-kpis" id="skuKpis"></div>
-          <div class="grid overview-lead">
+          <div class="grid overview-lead" id="skuOverview">
             <section class="card plot-card sku-trend-card">
               <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>SKU 周度发货趋势</h2></div>
               <div class="chart attainment-chart" id="skuTrend" role="img" aria-label="按周日到周六汇总国内和海外发货件数及拆单率"></div>
@@ -547,6 +548,11 @@
               <div id="skuRanks" class="sku-ranks" role="region" aria-labelledby="skuRankTitle"></div>
             </section>
           </div>
+          <section class="card plot-card" id="skuLineOverview" aria-labelledby="skuLineTitle" hidden>
+            <div class="ct"><h2 id="skuLineTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>各品线海外发货占比与拆单率</h2></div>
+            <div class="chart sku-line-chart" id="skuLineChart" role="img" aria-label="各品线海外发货占比与拆单率对比"></div>
+            <p class="tip" id="skuLineEmpty" hidden>当前筛选无匹配品线</p>
+          </section>
           <section class="card plot-card" id="skuComparePanel" aria-labelledby="skuCompareTitle">
             <div class="ct"><div>
               <h2 id="skuCompareTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>重点 SKU 国内发货环比</h2>
@@ -582,7 +588,8 @@
           <div class="pager" id="skuPager"></div>
           <details class="tip regional-notes"><summary>指标口径</summary>
             <p>国内发货占比按出库件数计算。「已付款出库件数」统计有付款时间记录的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
-            <p>拆单率以筛选范围内可识别的 ERP 订单为分母。汇总、SKU、品类和周趋势各按自己的统计范围对订单去重，整张订单产生多张有效履约单即为拆单。</p>
+            <p>拆单率以筛选范围内可识别的 ERP 订单为分母。汇总、SKU、品类、品线和周趋势各按自己的统计范围对订单去重，整张订单产生多张有效履约单即为拆单。</p>
+            <p id="skuLineDefinition" hidden>海外发货占比为海外仓发货件数 ÷ 出库件数。品线按平台和实发 SKU 匹配，缺失或匹配冲突的记录列为「未匹配品线」。同一订单涉及多个品线时，会分别计入各品线，汇总按订单去重。</p>
             <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
           </details>
         </div>
@@ -1106,6 +1113,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=20261210-hub-parity2" defer></script>
+<script src="/static/app.js?v=sku-product-line-views" defer></script>
 </body>
 </html>
