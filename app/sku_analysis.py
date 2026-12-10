@@ -15,6 +15,14 @@ ORDER_COUNTS = """
 """
 
 
+def _prepared_report(path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as cached:
+            return json.load(cached)
+    except (OSError, EOFError, ValueError):
+        return None
+
+
 def _exclude_mainland_packaging(con):
     fields = core.columns(con, "fct_order")
     country_fields = [f"nullif(lower(trim(o.{field})), '')"
@@ -31,25 +39,21 @@ def _exclude_mainland_packaging(con):
 @lru_cache(maxsize=12)
 def report(_snapshot, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
     if _snapshot and not (days or date_basis != "shipped" or cond or date_scope or product_line):
-        path = report_snapshots.path_for(_snapshot, report_snapshots.SKU)
-        try:
-            if path.is_file():
-                with gzip.open(path, "rt", encoding="utf-8") as cached:
-                    return json.load(cached)
-        except (OSError, EOFError, ValueError):
-            pass
+        cached = _prepared_report(report_snapshots.path_for(_snapshot, report_snapshots.SKU))
+        if cached is not None:
+            return cached
     with core.duck() as con:
         return calculate(con, days, date_basis=date_basis, cond=cond, args=args, date_scope=date_scope,
                          product_line=product_line, line_version=line_version)
 
 
-def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
+def _prepare_items(con, days, date_basis, cond, args, date_scope, product_line, line_version, *, include_line=False):
     facts = core.active_facts(core.order_facts(con))
     field = DATE_BASIS_FIELDS[date_basis]
     start, end = con.execute(f"""SELECT min({field})::DATE, max({field})::DATE
         FROM {facts} WHERE 签出时间 IS NOT NULL""").fetchone()
     if end is None or not core.columns(con, "v_order_sku"):
-        return {"start": None, "end": None, "rows": [], "categories": [], "summary": None, "weekly": []}
+        return None
     if date_scope is not None:
         period, period_args = date_scope
         start, end = con.execute(f"""
@@ -66,26 +70,42 @@ def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=N
         groups = f"""(SELECT coalesce(trim(平台),'') AS platform,trim(订单号) AS order_no,
                            CASE WHEN count(*)>1 THEN 'split' ELSE 'single' END AS kind
                     FROM {facts} WHERE nullif(trim(订单号),'') IS NOT NULL GROUP BY 1,2)"""
-    line_join, line_args = product_lines.join(line_version, product_line)
+    line_join, line_args = product_lines.join(line_version, product_line, include_line=include_line)
+    line_expr = f"coalesce(p.product_line, '{product_lines.UNMATCHED}')"
+    line_column = f', {line_expr} AS product_line' if include_line else ''
+    filter_line = include_line and product_line
+    line_condition = f" AND {line_expr}=?" if filter_line else ""
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE sku_items AS
         SELECT o.履约单号 AS fulfillment, upper(trim(s.sku)) AS sku,
                coalesce(trim(o.平台),'') AS platform, nullif(trim(o.订单号),'') AS order_no,
                o.{field}::DATE AS period_date, o.签出时间 AS shipped_at, o.支付时间 IS NOT NULL AS paid,
                {warehouse_region('o.仓库')} AS region, coalesce(g.kind<>'single',false) AS split,
-               nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units
+               nullif(trim(s.类目),'') AS category, nullif(trim(s.商品名称),'') AS name, s.数量 AS units{line_column}
         FROM {facts} o JOIN v_order_sku s USING (履约单号)
         {line_join}
         LEFT JOIN {groups} g ON g.platform=coalesce(trim(o.平台),'') AND g.order_no=trim(o.订单号)
         WHERE o.签出时间 IS NOT NULL AND o.{field} IS NOT NULL AND nullif(trim(s.sku),'') IS NOT NULL AND s.数量>0
-          {_exclude_mainland_packaging(con)} {time_limit}{cond}
-    """, [*line_args, *bounds, *args])
+          {_exclude_mainland_packaging(con)} {time_limit}{cond}{line_condition}
+    """, [*line_args, *bounds, *args, *([product_line] if filter_line else [])])
+    return start, end
+
+
+def _prepare_labels(con):
     con.execute("""
         CREATE OR REPLACE TEMP TABLE sku_labels AS
         SELECT sku, arg_min(name, (-epoch_us(shipped_at), name)) AS name,
                coalesce(arg_min(category, (-epoch_us(shipped_at), category)), '未填写品类') AS category
         FROM sku_items GROUP BY sku
     """)
+
+
+def calculate(con, days, *, date_basis="shipped", cond="", args=(), date_scope=None, product_line="", line_version=None):
+    bounds = _prepare_items(con, days, date_basis, cond, args, date_scope, product_line, line_version)
+    if bounds is None:
+        return {"start": None, "end": None, "rows": [], "categories": [], "summary": None, "weekly": []}
+    start, end = bounds
+    _prepare_labels(con)
     sku_counts = dict(con.execute("""
         SELECT category, count(*) FROM sku_labels GROUP BY GROUPING SETS ((category),())
     """).fetchall())
@@ -140,7 +160,7 @@ def selection(data, category, mode, query, sort, ascending, page, size):
     source = skus if mode == "sku" else categories
     source = [row for row in source if query in " ".join(
         str(row.get(key) or "") for key in ("sku", "name", "category")).casefold()]
-    source.sort(key=lambda row: (row[sort] is None, (row[sort] or 0) * (1 if ascending else -1)))
+    source.sort(key=lambda row: (row.get(sort) is None, (row.get(sort) or 0) * (1 if ascending else -1)))
     total = len(source)
     page = min(page, max(1, (total+size-1)//size))
     metrics = ("domestic", "splitRate", "shipped", "paidShipped")
@@ -163,6 +183,60 @@ def selection(data, category, mode, query, sort, ascending, page, size):
             "weekly": weekly,
             "compareSkus": [{"sku": row["sku"], "name": row["name"]} for row in top_domestic],
             "ranks": ranks, "rows": source[(page-1)*size:page*size], "total": total, "page": page, "size": size}
+
+
+@lru_cache(maxsize=12)
+def line_report(_snapshot, line_version, days, *, date_basis="shipped", cond="", args=(), date_scope=None,
+                product_line="", category=""):
+    if _snapshot and not (days or date_basis != "shipped" or cond or date_scope or product_line or category):
+        cached = _prepared_report(report_snapshots.path_for(_snapshot, report_snapshots.PRODUCT_LINE, line_version))
+        if cached is not None:
+            return cached
+    with core.duck() as con:
+        return calculate_lines(con, line_version, days, date_basis=date_basis, cond=cond, args=args,
+                               date_scope=date_scope, product_line=product_line, category=category)
+
+
+def calculate_lines(con, line_version, days=0, *, date_basis="shipped", cond="", args=(), date_scope=None,
+                    product_line="", category=""):
+    bounds = _prepare_items(con, days, date_basis, cond, args, date_scope, product_line, line_version, include_line=True)
+    if bounds is None:
+        return {"start": None, "end": None, "rows": [], "categories": [], "summary": None}
+    start, end = bounds
+    _prepare_labels(con)
+    categories = [name for name, in con.execute("SELECT DISTINCT category FROM sku_labels ORDER BY 1").fetchall()]
+    restriction = "SEMI JOIN sku_labels l ON l.sku=i.sku AND l.category=?" if category else ""
+    cursor = con.execute(f"""
+        SELECT i.product_line AS "productLine", count(DISTINCT i.sku) AS skus,
+               coalesce(sum(units),0)::BIGINT AS shipped,
+               coalesce(sum(units) FILTER (WHERE region='overseas'),0)::BIGINT AS overseas,
+               {ORDER_COUNTS}
+        FROM sku_items i {restriction}
+        GROUP BY GROUPING SETS ((i.product_line),())
+        ORDER BY shipped DESC, i.product_line
+    """, [category] if category else [])
+    names = [field[0] for field in cursor.description]
+    rows, summary = [], None
+    for values in cursor.fetchall():
+        row = dict(zip(names, values, strict=True))
+        row["overseasRate"] = round(row["overseas"] * 100 / row["shipped"], 1) if row["shipped"] else None
+        row["splitRate"] = round(row["splits"] * 100 / row["orders"], 1) if row["orders"] else None
+        if row["productLine"] is None:
+            summary = row
+        else:
+            rows.append(row)
+    return {"start": start.isoformat() if start else None, "end": end.isoformat() if end else None,
+            "rows": rows, "categories": categories, "summary": summary}
+
+
+def line_selection(data, query, sort, ascending, page, size):
+    comparison = [row for row in data["rows"] if query in (
+        "未匹配品线" if row["productLine"] == product_lines.UNMATCHED else row["productLine"].casefold())]
+    rows = sorted(comparison, key=lambda row: (row.get(sort) is None, (row.get(sort) or 0) * (1 if ascending else -1)))
+    total = len(rows)
+    page = min(page, max(1, (total + size - 1) // size))
+    return {**data, "comparison": comparison, "rows": rows[(page - 1) * size:page * size],
+            "total": total, "page": page, "size": size}
 
 
 def _advance(start, period, count):
