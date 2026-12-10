@@ -4738,7 +4738,7 @@ function skuCompareChart(id) {
 
 async function drawSkuComparison(result) {
   try { await loadChartLibrary(); } catch { return; }
-  if (VIEW !== 'sku' || result !== skuCompareResult || $('#skuCompareCharts').hidden) return;
+  if (VIEW !== 'sku' || skuView.mode === 'product_line' || result !== skuCompareResult || $('#skuCompareCharts').hidden) return;
   const {data,period,items} = result;
   const names = new Map(items.map(item => [item.sku,skuProductName(item)]));
   const colors = [chartTheme.accent,'#577a9a','#9b744d','#7e6687','#66736c'];
@@ -4817,7 +4817,7 @@ async function drawSkuLineChart(report) {
 
 async function drawSkuTrend(report) {
   try { await loadChartLibrary(); } catch { return; }
-  if (VIEW !== 'sku' || skuView.mode === 'product_line' || skuReport !== report) return;
+  if (VIEW !== 'sku' || skuView.mode === 'product_line' || skuReport !== report || !report.weekly) return;
   const chart = initChart('skuTrend');
   chart.resize();
   const fields = [['国内发货','domestic',chartTheme.accent], ['海外发货','overseas',chartTheme.volume]];
