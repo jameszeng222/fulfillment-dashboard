@@ -120,8 +120,13 @@ async function api(path, opts = {}) {
 async function readApiResponse(r) {
   if (r.status === 401) { resumeSignIn(); throw new Error('未登录'); }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(Array.isArray(d.detail) ? d.detail.map(item => item.msg).join('；') :
-    d.detail || d.message || ('HTTP ' + r.status));
+  if (!r.ok) {
+    const error = new Error(Array.isArray(d.detail) ? d.detail.map(item => item.msg).join('；') :
+      d.detail || d.message || ('HTTP ' + r.status));
+    error.status = r.status;
+    error.detail = d.detail;
+    throw error;
+  }
   if (d.snapshotAt && d.snapshotAt !== snapshotAt) {
     snapshotAt = d.snapshotAt;
     setTopMeta(META?.range.end || d.asof);
@@ -229,7 +234,7 @@ function cacheClock(at) {
     hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false});
 }
 
-async function presentReport(key, path, render, options = {}, {force = false, oldVisible = false, requireCurrentRevision = false} = {}) {
+async function presentReport(key, path, render, options = {}, {force = false, oldVisible = false, requireCurrentRevision = false, read = fetchReport} = {}) {
   path = reportPath(path);
   const id = Symbol(), generation = readGeneration, revision = dataRevision;
   pendingRequests.set(key, id);
@@ -242,7 +247,7 @@ async function presentReport(key, path, render, options = {}, {force = false, ol
     reportStatus(key, reportFresh(cached) && !force ? `更新于 ${cacheClock(cached.at)}` : `更新于 ${cacheClock(cached.at)} · 正在同步`);
   } else reportStatus(key, oldVisible ? '正在更新筛选 · 下方为上次结果' : '正在读取数据');
   try {
-    const record = await fetchReport(path, options, force);
+    const record = await read(path, options, force, current);
     if (!current()) return null;
     if (!cached || cached.data !== record.data) render(record.data);
     reportStatus(key, `更新于 ${cacheClock(record.at)}`);
@@ -4168,6 +4173,7 @@ const skuLineColumns = [
   ['orders','ERP 订单'], ['splits','拆单订单'], ['splitRate','拆单率'],
 ];
 const skuUnmatchedLine = '__unmapped__';
+let nativeProductLines;
 const skuLineName = key => key === skuUnmatchedLine ? '未匹配品线' : key;
 
 function selectSkuMode(mode) {
@@ -4386,6 +4392,58 @@ function skuReportPath(filters) {
   }));
 }
 
+async function fetchSkuLines(path, options, force, current) {
+  if (nativeProductLines !== false) {
+    try {
+      const record = await fetchReport(path, options, force);
+      nativeProductLines = true;
+      return record;
+    } catch (error) {
+      const unsupported = error.status === 422 && Array.isArray(error.detail) &&
+        error.detail.some(item => item.loc?.join('.') === 'query.mode' &&
+          ['literal_error','type_error.enum'].includes(item.type));
+      if (!unsupported) throw error;
+      nativeProductLines = false;
+    }
+  }
+  const url = new URL(path, location.origin);
+  const params = url.searchParams;
+  const query = (params.get('q') || '').trim().toLowerCase();
+  const sort = params.get('sort') || 'shipped';
+  const ascending = params.get('ascending') === 'true';
+  const pageWanted = Number(params.get('page')) || 1;
+  const selected = params.get('product_line') || '';
+  for (const [key,value] of Object.entries({mode:'sku', sort:'shipped', ascending:'false', page:'1', size:'1', q:''})) {
+    params.set(key, value);
+  }
+  const summaryPath = () => reportPath(url.pathname + '?' + params.toString());
+  const total = await fetchReport(summaryPath(), options, force);
+  const report = total.data;
+  const names = report.productLines.filter(name => (!selected || name === selected) && name.toLowerCase().includes(query));
+  const withShare = stats => stats && ({...stats, overseasRate: stats.shipped ? 100 * stats.overseas / stats.shipped : null});
+  const comparison = [];
+  let oldest = total.at;
+  // Each filtered summary deduplicates orders on the server. The overall summary is queried separately.
+  for (const name of names) {
+    if (!current()) break;
+    params.set('product_line', name);
+    const record = selected === name ? total : await fetchReport(summaryPath(), options, force);
+    if (record.revision !== total.revision || record.data.start !== report.start || record.data.end !== report.end) {
+      throw new Error('数据版本已更新，请重新加载品线分析。');
+    }
+    oldest = Math.min(oldest, record.at);
+    if (record.data.summary?.shipped) comparison.push({...withShare(record.data.summary), productLine:name});
+  }
+  comparison.sort((a,b) => b.shipped - a.shipped || a.productLine.localeCompare(b.productLine));
+  const sorted = [...comparison].sort((a,b) => {
+    if (a[sort] == null || b[sort] == null) return Number(a[sort] == null) - Number(b[sort] == null);
+    return (a[sort] - b[sort]) * (ascending ? 1 : -1);
+  });
+  const size = 20, page = Math.min(pageWanted, Math.max(1, Math.ceil(sorted.length / size)));
+  return {at:oldest, revision:total.revision, data:{...report, summary:withShare(report.summary), comparison,
+    matchedOnly:true, rows:sorted.slice((page-1)*size, page*size), total:sorted.length, page, size}};
+}
+
 async function loadSku() {
   const status = $('#skuStatus');
   try {
@@ -4432,7 +4490,7 @@ async function loadSku() {
     }
     return await presentReport('sku', skuReportPath(filters), report => {
       if (VIEW === 'sku' && mode === skuView.mode) renderSku(report, mode, filters);
-    }, {}, {oldVisible});
+    }, {}, {oldVisible, read:mode === 'product_line' ? fetchSkuLines : fetchReport});
   } catch {
     if (VIEW !== 'sku') return;
     const retry = el('button','btn ghost sm','重试');
@@ -4451,7 +4509,7 @@ function renderSku(report, mode, filters) {
   const productLine = skuFilters.product_line.value;
   skuFilters.category.replaceChildren(new Option('品类：全部', ''), ...report.categories.map(name => new Option(name,name)));
   skuFilters.product_line.replaceChildren(new Option('品线：全部', ''), ...(report.productLines || []).map(name => new Option(name,name)));
-  skuFilters.product_line.add(new Option(skuLineName(skuUnmatchedLine), skuUnmatchedLine));
+  if (nativeProductLines) skuFilters.product_line.add(new Option(skuLineName(skuUnmatchedLine), skuUnmatchedLine));
   setSkuClassification('category',category);
   setSkuClassification('product_line',productLine);
   $('#skuPageRange').textContent = report.start ? report.start + ' 至 ' + report.end : '';
@@ -4476,6 +4534,7 @@ function renderSku(report, mode, filters) {
   $('#skuComparePanel').hidden = inProductLine;
   $('#skuLineOverview').hidden = !inProductLine;
   $('#skuLineDefinition').hidden = !inProductLine;
+  $('#skuLineCoverage').hidden = !inProductLine || !report.matchedOnly;
   $('#skuRankTitle').textContent = inCategory ? '重点品类' : '重点 SKU';
   $('#skuTableTitle').textContent = inProductLine ? '品线明细' : inCategory ? '品类明细' : 'SKU 明细';
   const columns = inProductLine ? skuLineColumns : inCategory ? [['skus','SKU 数'], ...skuColumns] : skuColumns;

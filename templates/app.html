@@ -551,6 +551,7 @@
           <section class="card plot-card" id="skuLineOverview" aria-labelledby="skuLineTitle" hidden>
             <div class="ct"><h2 id="skuLineTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>各品线海外发货占比与拆单率</h2></div>
             <div class="chart sku-line-chart" id="skuLineChart" role="img" aria-label="各品线海外发货占比与拆单率对比"></div>
+            <p class="tip" id="skuLineCoverage" hidden>图表和明细仅列出已匹配的品线。选择全部品线时，顶部汇总包含未匹配商品。</p>
             <p class="tip" id="skuLineEmpty" hidden>当前筛选无匹配品线</p>
           </section>
           <section class="card plot-card" id="skuComparePanel" aria-labelledby="skuCompareTitle">
@@ -589,7 +590,7 @@
           <details class="tip regional-notes"><summary>指标口径</summary>
             <p>国内发货占比按出库件数计算。「已付款出库件数」统计有付款时间记录的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
             <p>拆单率以筛选范围内可识别的 ERP 订单为分母。汇总、SKU、品类、品线和周趋势各按自己的统计范围对订单去重，整张订单产生多张有效履约单即为拆单。</p>
-            <p id="skuLineDefinition" hidden>海外发货占比为海外仓发货件数 ÷ 出库件数。品线按平台和实发 SKU 匹配，缺失或匹配冲突的记录列为「未匹配品线」。同一订单涉及多个品线时，会分别计入各品线，汇总按订单去重。</p>
+            <p id="skuLineDefinition" hidden>海外发货占比为海外仓发货件数 ÷ 出库件数。品线按平台和实发 SKU 匹配，缺失或匹配冲突的记录归为未匹配。同一订单涉及多个品线时，会分别计入各品线，汇总按订单去重。</p>
             <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
           </details>
         </div>
@@ -1113,6 +1114,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=sku-product-line-views" defer></script>
+<script src="/static/app.js?v=hub-product-line-views-1" defer></script>
 </body>
 </html>
