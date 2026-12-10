@@ -1,5 +1,6 @@
 """Exercise the role editor with synthetic accounts and no network."""
 import json
+import hashlib
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -73,6 +74,30 @@ class PermissionsTests(unittest.TestCase):
         self.assertFalse(payload["can_manage"])
         self.assertNotIn("csrf", payload)
         self.assertTrue(json.loads(self.viewer.request("/api/me")[2])["siteAccess"])
+
+    def test_carrier_bundle_is_private_admin_only_and_hash_pinned(self):
+        origin = "https://biz.htwig.com:18700"
+        path = BASE + "/carrier-import"
+        body = json.dumps("synthetic payload").encode()
+        digest = hashlib.sha256(body).hexdigest()
+        folder = self.db.parent / "carrier-import"
+        with patch.dict("os.environ", {"OPS_SITE_ORIGIN": origin, "OPS_DATA_DIR": str(self.db.parent),
+                                      "OPS_CARRIER_HISTORY_SHA256": digest}):
+            headers = {**self.headers(self.admin), "origin": origin, "content-type": "application/zip"}
+            self.assertEqual(Browser().request(path)[0], 401)
+            self.assertEqual(self.viewer.request(path, "POST", "synthetic payload", headers)[0], 403)
+            self.assertEqual(self.admin.request(path, "POST", "synthetic payload")[0], 403)
+            self.assertEqual(self.admin.request(path, "POST", "synthetic payload",
+                             {**headers, "origin": "https://untrusted.example"})[0], 403)
+            self.assertEqual(self.admin.request(path, "POST", "other", headers)[0], 422)
+            self.assertFalse((folder / "pending.zip").exists())
+            for _ in range(2):
+                status, _, result = self.admin.request(path, "POST", "synthetic payload", headers)
+                self.assertEqual(status, 202)
+                self.assertEqual(json.loads(result)["status"], "queued")
+                self.assertEqual((folder / "pending.zip").read_bytes(), body)
+            self.assertEqual(json.loads(self.admin.request(path)[2])["sha256"], digest)
+            self.assertEqual([f.name for f in folder.iterdir()], ["pending.zip"])
 
     def test_only_eligible_hub_accounts_are_manageable(self):
         local = self.add_user("local-admin", "admin", provider=None)

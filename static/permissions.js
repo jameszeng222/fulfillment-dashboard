@@ -28,6 +28,39 @@ function showAccessError(error) {
   el('accessError').hidden = !error;
 }
 
+function showCarrierImport(result) {
+  const labels = {empty:'待上传', queued:'数据包已接收，等待受管启动后导入', completed:'已写入本站数据库',
+    failed:'导入失败，请核对批次和站点记录', applying:'正在导入'};
+  el('carrierImportStatus').textContent = labels[result.status] || '状态未知';
+  el('carrierImportResult').textContent = result.tables || result.error
+    ? JSON.stringify(result.error || {tables: result.tables, fee_reconciliation: result.fee_reconciliation}, null, 2) : '';
+}
+
+el('refreshCarrierImport').onclick = async () => {
+  try { showCarrierImport(await requestAccess('/carrier-import')); }
+  catch (error) { el('carrierImportStatus').textContent = error.message; }
+};
+
+el('carrierImportForm').onsubmit = async event => {
+  event.preventDefault();
+  const file = el('carrierBundle').files[0];
+  if (!file) return;
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true;
+  el('carrierImportStatus').textContent = '正在上传并校验文件…';
+  try {
+    const response = await fetch('/api/permissions/carrier-import', {method:'POST', credentials:'same-origin',
+      headers:{'Content-Type':'application/zip','X-CSRF-Token':csrf}, body:file});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || '上传失败');
+    showCarrierImport(result);
+  } catch (error) {
+    el('carrierImportStatus').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
 function roleName(role) {
   return Object.hasOwn(roles, role) ? roles[role] : '未识别';
 }

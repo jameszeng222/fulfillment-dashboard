@@ -46,6 +46,15 @@
     </form>
     <p id="searchNotice" role="status"></p>
     <div id="matchedAccounts"></div>
+    <h2>物流数据增量导入</h2>
+    <p>上传本站批准的万邑通、云途和 17TRACK 数据包。下一次受管启动时写入数据库，完成后可在这里核对行数和金额。</p>
+    <form id="carrierImportForm" class="access-form">
+      <label>迁移包 <input type="file" id="carrierBundle" accept=".zip" required></label>
+      <button class="btn" type="submit">上传数据包</button>
+      <button class="btn ghost" id="refreshCarrierImport" type="button">查看导入结果</button>
+    </form>
+    <p id="carrierImportStatus" role="status"></p>
+    <pre id="carrierImportResult" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
   </section>
   <p class="err" id="accessError" role="alert" hidden></p>
   <section class="card" aria-labelledby="rolesHeading">

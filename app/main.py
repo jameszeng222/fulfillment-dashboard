@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import cloud_login, cloud_sharing, complaints, core, hub_business, permissions, fee_initial, fee_snapshot, fulfillment_costs, ops_auth, ops_assistant, report_snapshots, tracking_full, winit, winit_analysis, winit_sync, yunexpress
 from .ops_gateway import GatewayError
+from .carrier_import_api import router as carrier_import_router
 
 
 def report_gate(key):
@@ -76,6 +77,7 @@ app.include_router(complaints.router, dependencies=[Depends(report_gate('complai
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
 app.include_router(permissions.router)
+app.include_router(carrier_import_router)
 app.include_router(cloud_login.router)
 app.include_router(cloud_sharing.router)
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
