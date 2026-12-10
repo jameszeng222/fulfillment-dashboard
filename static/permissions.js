@@ -19,7 +19,11 @@ async function requestAccess(path, method = 'GET', data) {
     throw new Error('权限或安全校验失败，请刷新页面后重试。');
   }
   const payload = await response.json();
-  if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : '请检查输入后重试。');
+  if (!response.ok) {
+    const error = new Error(typeof payload.detail === 'string' ? payload.detail : '请检查输入后重试。');
+    error.status = response.status;
+    throw error;
+  }
   return payload;
 }
 
@@ -143,7 +147,14 @@ requestAccess('/me').then(result => {
   const {display_name, id, role} = result.account;
   el('currentAccess').textContent = `${display_name} · 本站账号 #${id} · ${roleName(role)}`;
   el('manageAccess').hidden = !result.can_manage || location.pathname !== '/permissions';
-  if (!el('manageAccess').hidden) el('accessHeading').textContent = '权限管理';
+  if (el('manageAccess').hidden) return;
+  el('accessHeading').textContent = '权限管理';
+  requestAccess('/carrier-import').then(state => {
+    showCarrierImport(state);
+    el('carrierImportSection').hidden = false;
+  }).catch(error => {
+    if (error.status !== 404) showAccessError(error);
+  });
 }).catch(error => {
   el('currentAccess').textContent = '无法读取当前账号。';
   showAccessError(error);
