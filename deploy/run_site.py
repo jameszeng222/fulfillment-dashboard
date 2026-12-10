@@ -155,6 +155,8 @@ def main() -> None:
     if not fact_database().is_file():
         raise SystemExit("缺少履约事实库，停止启动。请按现有授权的数据流程准备站点数据。")
     init_database()
+    from app.carrier_history import apply_pending
+    apply_pending()
     log(f"启动 HTTPS 服务，端口 {os.environ['PORT']}")
     reexec(args)
 
