@@ -2,6 +2,8 @@
 
 [打开 HT履约及海外仓管理平台](https://fulfillment-monitor.pages.dev/) · [运维交接文档](交接文档.md) · [Cloudflare 部署说明](cloudflare/README.md) · [部署记录](https://github.com/jameszeng222/fulfillment-dashboard/actions)
 
+智能中枢是日常开发主线。新功能请从 [`ops/logistics-dashboard-hub`](https://github.com/jameszeng222/fulfillment-dashboard/tree/ops/logistics-dashboard-hub) 建分支，PR 也提交到该分支。`main` 用于 Cloudflare 专属维护与按需移植，两站独立发布。
+
 | 页面 | 用途 |
 |---|---|
 | 数据总览 | 查看履约规模、妥投覆盖、日月趋势、拆单率、平台分布和各国时效。点击国家进入区域分析。 |
@@ -98,6 +100,6 @@ node --test test/cloudflare-edge.mjs
 ~~~
 
 - 界面在 `templates/` 和 `static/`，应用接口在 `app/`，滚动更新入口是 `sync_control_tower.ps1`。
-- **`main` 是正式发布分支**。发布相关文件更新后，由 [GitHub Actions](https://github.com/jameszeng222/fulfillment-dashboard/actions/workflows/deploy-fulfillment-monitor.yml) 部署 Cloudflare Pages。
+- **`main` 是 Cloudflare 的正式发布分支**。发布相关文件更新后，由 [GitHub Actions](https://github.com/jameszeng222/fulfillment-dashboard/actions/workflows/deploy-fulfillment-monitor.yml) 部署 Cloudflare Pages。
 - 修改本机 Python API 后，同时更新生产电脑上的工作区并重启 Origin 任务。边缘发布与本机数据服务分别验收。
 - 原静态看板已退役。详细的任务配置、备份和故障排查见[交接文档](交接文档.md)。
