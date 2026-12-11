@@ -104,6 +104,7 @@ def me(request: Request, response: Response):
     return {**u, **session, "capabilities": capabilities,
             "dataRevision": _revision(),
             "siteAccess": permissions.has_access_link(u),
+            "wmsFulfillmentSync": core.managed_hub_site() and capabilities["sync"] and not u.get("openTest"),
             "businessReports": hub_business.capabilities(u),
             "cloudSharing": u["role"] == "admin" and cloud_login.enabled() and not core.public_preview_enabled(),
             "opsAssistant": ops_assistant.can_use(u) and any(ops_assistant.configured().values())}

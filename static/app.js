@@ -6625,6 +6625,7 @@ run(async function boot() {
     initialFeeRead = {path, controller, response, summary:requestInitialFeeSummary(controller.signal)};
   }
   ME = await api('/api/me');
+  $('#wmsFulfillmentCard').hidden = !ME.wmsFulfillmentSync;
   if (ME.preview) {
     initialFeeRead?.controller.abort();
     initialFeeRead = null;
@@ -6872,6 +6873,29 @@ run(async function boot() {
     await reloadRules();
     toast('已刷新数据与规则');
   });
+  $('#wmsFulfillmentForm').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const result = $('#wmsFulfillmentResult');
+    const buttons = [...form.querySelectorAll('button')];
+    const data = new FormData(form);
+    const write = event.submitter?.value === 'apply';
+    buttons.forEach(button => { button.disabled = true; });
+    result.textContent = '正在核对 WMS 履约单…';
+    try {
+      const reply = await api('/api/wms/fulfillment-sync', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({start: data.get('start') + ':00+08:00',
+          end: data.get('end') + ':00+08:00', apply: write}),
+      });
+      result.textContent = `查询 ${reply.read} 单，发现 ${reply.new} 单，已入库并回查 ${reply.verified} 单。`;
+      if (reply.committed) await reloadRules();
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  };
   $('#exportTrack').onclick = function () {
     run(() => trackExportQuery ? downloadReport(this, 'track', trackExportQuery) : toast('当前没有可导出的数据'));
   };
