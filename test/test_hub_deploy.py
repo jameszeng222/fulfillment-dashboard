@@ -2,9 +2,11 @@
 import asyncio
 import os
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app import core, main
 from app.datapaths import fact_database, operations_database
@@ -12,6 +14,32 @@ from deploy import run_site
 
 
 class HubDeploymentTest(unittest.TestCase):
+    def test_config_fills_missing_posix_home_for_duckdb_extensions(self):
+        lookup = Mock(return_value=SimpleNamespace(pw_dir="/home/site-service"))
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.dict(sys.modules, {"pwd": SimpleNamespace(getpwuid=lookup)}),
+            patch.object(run_site.os, "name", "posix"),
+            patch.object(run_site.os, "getuid", return_value=1234, create=True),
+        ):
+            for missing_home in ({}, {"HOME": ""}, {"HOME": "  "}):
+                with self.subTest(missing_home=missing_home), patch.dict(os.environ, missing_home, clear=True):
+                    lookup.reset_mock()
+                    run_site.configure()
+                    lookup.assert_called_once_with(1234)
+                    self.assertEqual(os.environ["HOME"], "/home/site-service")
+
+            lookup.reset_mock()
+            os.environ["HOME"] = "/managed/site-home"
+            run_site.configure()
+            lookup.assert_not_called()
+            self.assertEqual(os.environ["HOME"], "/managed/site-home")
+
+            del os.environ["HOME"]
+            lookup.side_effect = KeyError(1234)
+            run_site.configure()
+            self.assertNotIn("HOME", os.environ)
+
     def test_config_disables_local_access_and_resolves_data_paths(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "OPS_DATA_DIR": folder, "OPS_LOCAL_LOGIN": "true", "FULFILLMENT_OPEN_TEST": "true",

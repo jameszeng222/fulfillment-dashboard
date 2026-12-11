@@ -78,6 +78,17 @@ def ensure_runtime() -> None:
 
 def configure() -> None:
     """Fill non-secret defaults. Platform-provided values always win."""
+    # DuckDB needs HOME to find extensions when launched by the site service.
+    if os.name == "posix" and not os.environ.get("HOME", "").strip():
+        import pwd
+
+        try:
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:
+            home = ""
+        if home.startswith("/"):
+            os.environ["HOME"] = home
+
     redirect = os.environ.get("OPS_REDIRECT_URI", "").strip()
     parts = urlsplit(redirect)
     if "OPS_SITE_ORIGIN" not in os.environ or not os.environ["OPS_SITE_ORIGIN"].strip():
