@@ -24,10 +24,11 @@ sys.path.insert(0, str(ROOT))
 from app.datapaths import fact_database, operations_database
 
 VENV = ROOT / ".venv"
-PACKAGES = ("fastapi", "uvicorn", "duckdb", "pandas", "openpyxl")
+PACKAGES = ("fastapi", "uvicorn", "duckdb", "pandas", "openpyxl", "mcp")
 DEFAULT_ORIGIN = "https://biz.htwig.com:18700"
 CALLBACK_PATH = "/ops/auth/callback"
 SERVICES = {
+    "OPS_SITE_MCP_URL": "https://ops.htwig.com:10000/api/assistant/ai/sites/11/mcp",
     "OPS_SITE_AI_URL": "https://ops.htwig.com:10000/api/assistant/ai/v1",
     "OPS_SITE_SKILLS_URL": "https://ops.htwig.com:10000/api/assistant/ai/sites/11/skills",
 }

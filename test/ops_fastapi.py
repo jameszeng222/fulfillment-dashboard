@@ -638,6 +638,21 @@ class OpsTests(unittest.TestCase):
         self.assertIn("/api/track-analysis", schema["paths"])
         self.assertNotIn("mcp", json.loads(self.browser.request("/api/ops/assistant")[2])["features"])
 
+    def test_site_inventory_lookup_requires_session_role_and_csrf(self):
+        path = "/api/ops/inventory-lookup"
+        body = {"platform": "PC1", "sku": "stock-1"}
+        self.assertEqual(self.browser.request(path, "POST", body)[0], 401)
+        csrf = self.login()
+        with patch.dict("os.environ", {"FULFILLMENT_HUB_SITE": "true", "OPS_ASSISTANT_ROLES": "admin,viewer"}), \
+             patch("app.ops_inventory_mcp.query_stock", return_value={"available": 4}) as query:
+            self.assertEqual(self.browser.request(path, "POST", body)[0], 403)
+            status, _, payload = self.browser.request(path, "POST", body, csrf)
+            self.assertEqual((status, json.loads(payload)), (200, {"result": {"available": 4}}))
+            with core.ops() as db:
+                db.execute("UPDATE users SET role='viewer' WHERE username='operator'")
+            self.assertEqual(self.browser.request(path, "POST", body, csrf)[0], 403)
+            query.assert_awaited_once_with("PC1", "stock-1")
+
     def test_origin_is_derived_when_only_oauth_env_is_injected(self):
         with patch.dict("os.environ", {"OPS_SITE_ORIGIN": ""}):
             self.assertEqual(ops_gateway.site_origin(), SITE)

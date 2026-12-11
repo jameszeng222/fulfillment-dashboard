@@ -14,7 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import core
+from . import core, hub_business
 from .ops_auth import require_csrf
 from .ops_gateway import (
     GatewayError, bounded_read, https_url, json_request, required_url, setting, upstream,
@@ -251,8 +251,31 @@ class Prompt(BaseModel):
 @router.get("/api/ops/assistant")
 def assistant_me(request: Request):
     user = authorize(request)
-    return {"user": user, "features": configured(), "quotaRequestUrl": https_url("OPS_QUOTA_REQUEST_URL"),
+    inventory = hub_business.eligible(user) and user["role"] in hub_business.ACCESS["inventory"]
+    return {"user": user, "features": configured(), "inventoryLookup": inventory,
+            "quotaRequestUrl": https_url("OPS_QUOTA_REQUEST_URL"),
             "csrf": core.csrf_token(request.cookies[core.SESSION_COOKIE])}
+
+
+class InventoryQuery(BaseModel):
+    platform: str = Field(min_length=1, max_length=160)
+    sku: str = Field(min_length=1, max_length=160)
+
+
+@router.post("/api/ops/inventory-lookup")
+async def inventory_lookup(body: InventoryQuery, request: Request):
+    user = authorize(request)
+    hub_business.require_role(request, "inventory")
+    if not hub_business.eligible(user):
+        raise GatewayError("MCP_DISABLED", "当前站点未启用中枢库存查询。", 503)
+    platform, sku = body.platform.strip(), body.sku.strip()
+    if not platform or not sku:
+        raise GatewayError("INVENTORY_INPUT", "请输入平台编码和完整 SKU。", 422)
+    from .ops_inventory_mcp import query_stock
+    result = await query_stock(platform, sku)
+    if result is None:
+        raise GatewayError("MCP_FORBIDDEN", "本站尚未获授 WMS 库存查询工具。", 403)
+    return {"result": result}
 
 
 @router.get("/api/ai/models")

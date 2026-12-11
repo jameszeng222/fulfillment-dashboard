@@ -10,7 +10,8 @@
 
 - 登录：`OPS_CLIENT_ID`、`OPS_CLIENT_SECRET`、`OPS_REDIRECT_URI`、`OPS_AUTHORIZE_URL`、`OPS_TOKEN_URL`、`OPS_USERINFO_URL`。回调为 `https://biz.htwig.com:18700/ops/auth/callback`；如配置 `OPS_SITE_ORIGIN`，须与回调的 HTTPS 源一致。
 - 本站 OAuth 会话使用受管运行环境现有的 `SESSION_TTL_SEC`（默认 `2592000`，即 30 天，允许 `60–2592000`）。中枢访问令牌仅用于登录时核验身份，不存储，也不限制已签发的本站会话。已签发会话不会自动延期；重新登录后获取新时长。不做滑动续期。退出本站立即结束会话，角色变更继续即时生效，停用站内账号或移除当前中枢绑定后不能继续使用该会话。仅在中枢平台撤销进站授权时，本站不会主动收到撤销通知，旧会话最迟于本站期限届满失效；需立即阻断时应同时停用本站业务账号。
-- 可选助手：`OPS_SITE_AI_URL`、`OPS_SITE_AI_KEY`、`OPS_SITE_SKILLS_URL`、`OPS_ASSISTANT_ROLES`。没有受管 AI 配置时，登录和看板仍可用。通用 MCP 工具列表、调用和参数透传均不提供；日后如需要某个 MCP 能力，单独设计固定业务接口并校验角色和字段。
+- 助手通过 `OPS_SITE_AI_URL` 和 `OPS_SITE_AI_KEY` 调用模型，通过 `OPS_SITE_SKILLS_URL` 获取技能。额度申请页面由 `OPS_QUOTA_REQUEST_URL` 指定。
+- 受管部署注入 `OPS_SITE_MCP_KEY`。助手的「WMS 库存」使用 `OPS_SITE_MCP_URL`，需要本站管理员或物流角色及助手访问权。输入平台编码和完整 SKU 后，服务端发现本站授权工具，并用 `wms__get_warehouse_inventory` 返回第一页（最多 20 条）。如提示未获授权，请核对站点 11 的工具分配。
 - 默认事实库 `data/履约单.duckdb`，默认操作库 `data/ops.db`；可在运行环境使用 `OPS_DATA_DIR`、`OPS_FACT_DB`、`OPS_OPS_DB` 覆盖。事实库缺失时停止启动；操作库缺失时才建空库，不创建本地口令账号。升级不搬运、不替换现有库。
 - Linux 中枢不启动 Windows 17TRACK 拉取执行器。界面显示不可用，手工提交返回 `503`，不会排队。筛选轨迹分析单次最多处理 10,000 笔；AI 解读只接收去掉样单编号和地点的统计。
 
