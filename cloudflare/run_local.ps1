@@ -45,6 +45,9 @@ try {
         exit $LASTEXITCODE
     }
     $env:FULFILLMENT_OPEN_TEST = 'true'
+    if (Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8770 -State Listen -ErrorAction SilentlyContinue) {
+        exit 0
+    }
     & $PythonPath -m uvicorn app.cloudflare_origin:application --host 127.0.0.1 --port 8770 --lifespan on --no-access-log
     exit $LASTEXITCODE
 } finally {

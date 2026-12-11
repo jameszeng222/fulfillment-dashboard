@@ -121,6 +121,21 @@ async function readApiResponse(r) {
   return d;
 }
 
+function watchOfflineRecovery() {
+  let checking = false;
+  const check = async () => {
+    if (document.hidden || checking) return;
+    checking = true;
+    try {
+      const response = await fetch('/api/me', {credentials:'same-origin', cache:'no-store', signal:AbortSignal.timeout(6000)});
+      if (response.ok && (await response.json()).preview === false) location.reload();
+    } catch { /* A later check can recover when the origin is back. */ }
+    finally { checking = false; }
+  };
+  setInterval(check, 15_000);
+  document.addEventListener('visibilitychange', check);
+}
+
 function reportPath(path) {
   const url = new URL(path, location.origin);
   for (const [key, value] of url.searchParams) {
@@ -6565,6 +6580,7 @@ run(async function boot() {
     initialFeeRead = {path, controller, response, summary:requestInitialFeeSummary(controller.signal)};
   }
   ME = await api('/api/me');
+  if (ME.preview && ME.snapshotAt) watchOfflineRecovery();
   if (ME.preview) {
     initialFeeRead?.controller.abort();
     initialFeeRead = null;

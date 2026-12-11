@@ -5,7 +5,7 @@ import re
 
 from fastapi.responses import JSONResponse
 
-from . import cloud_login, core
+from . import billing_worker, cloud_login, core
 from .main import app
 from .ops_auth import enabled, local_login_enabled
 from .ops_gateway import setting, site_origin
@@ -51,7 +51,12 @@ def check_operating_mode():
 async def application(scope, receive, send):
     if scope["type"] == "lifespan":
         check_operating_mode()
-    elif scope["type"] == "http":
+        billing_worker.start()
+        try:
+            return await app(scope, receive, send)
+        finally:
+            billing_worker.stop()
+    if scope["type"] == "http":
         keys = [value for name, value in scope["headers"] if name == HEADER]
         supplied = keys[0] if len(keys) == 1 else b""
         expected = configured_key()

@@ -45,5 +45,7 @@ GitHub 变量 `FULFILLMENT_PRIVATE_WORKER_BOUND` 设为 `true` 后 Actions 会�
 - 核对 Pages 部署记录和 Windows 运行工作区的提交。Python 改动需要重启 `履约监控-Cloudflare-Origin`，并核对任务状态和本机 8770 监听。
 - 费用或库存改动发布后，打开履约费用分析并选择单个渠道，验证周月趋势和覆盖率。再抽查订单费用及海外仓数据同步状态。[履约费用分析](https://fulfillment-monitor.pages.dev/#fees) · [海外仓数据同步](https://fulfillment-monitor.pages.dev/#rules-winit-sync)
 - 如果 Pages 已部署而业务请求失败，检查 Origin 和 Tunnel 两项任务、Origin 的最近运行结果和日志。万邑通、云途及历史回补随 Origin 启动运行。[运维交接文档](../交接文档.md)
+- 在负责源站的 Windows 账号下运行 `./cloudflare/enable_origin_recovery.ps1 -TaskName '履约监控-Cloudflare-Origin'`，为现有 Origin 任务补上每分钟启动触发器。任务运行期间由计划任务的单实例设置去重。本机源站崩溃后由下一次触发恢复，浏览器里的离线快照页会定期检查完整页面是否可用。
+- Cloudflare 源站将费用查询和费用关联快照生成放在独立子进程。账单进程异常退出时，下次查询会重建该进程。源站日志记录失败的费用任务类型及异常时调用栈。
 
 本地 Windows 更新任务仍负责导入履约单和接收轨迹。主库、管理操作库、原始轨迹描述和连接密钥由本机保管。
