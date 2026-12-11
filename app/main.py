@@ -28,6 +28,10 @@ def report_gate(key):
 def tracked(dispatch):
     """Hub runs local report maintenance only; source-side pullers stay off unless configured."""
     import os
+    if core.managed_hub_site() and dispatch in (fee_snapshot.maintain, fee_initial.maintain):
+        # Keep incremental billing writes from triggering two concurrent full-cache rebuilds.
+        # The authenticated report continues to use its scoped live-DB lookup.
+        return False
     if dispatch is tracking_full.dispatch:
         return True
     if dispatch.__module__.endswith("winit_sync") or dispatch.__module__.endswith("yunexpress"):
