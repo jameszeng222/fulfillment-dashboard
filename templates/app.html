@@ -866,6 +866,16 @@
         </div>
         <div class="workspace-stack" id="rules-data">
           <div class="kpis" id="dataKpi"></div>
+          <section class="card" id="wmsFulfillmentCard" hidden>
+            <div class="ct"><h2>WMS 新增履约单</h2></div>
+            <form id="wmsFulfillmentForm">
+              <label>创建起点（北京时间）<input type="datetime-local" name="start" required></label>
+              <label>创建终点（北京时间）<input type="datetime-local" name="end" required></label>
+              <button class="btn ghost" type="submit" value="check">检查新单</button>
+              <button class="btn" type="submit" value="apply">同步新单</button>
+            </form>
+            <p class="tip" id="wmsFulfillmentResult" role="status">选择已结束的时段，最多一小时、400 单。</p>
+          </section>
           <div class="card"><div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg></span>数据来源</h2></div><dl class="source-list" id="sourceHealth"></dl></div>
           <div class="card table-card">
             <div class="ct table-head"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-history"/></svg></span>最近 ERP 导入记录</h2></div>
@@ -1114,6 +1124,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-product-line-views-1" defer></script>
+<script src="/static/app.js?v=hub-wms-fulfillment-1" defer></script>
 </body>
 </html>
