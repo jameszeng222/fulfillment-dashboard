@@ -49,7 +49,10 @@ def role_details(role):
 
 def duck() -> duckdb.DuckDBPyConnection:
     """事实层只读连接。每次请求新建，用完即关（DuckDB 连接不是线程安全的）。"""
-    return duckdb.connect(str(DUCK_DB), read_only=True, config={"threads": min(8, os.cpu_count() or 4)})
+    settings = {"threads": min(8, os.cpu_count() or 4)}
+    if managed_hub_site():
+        settings.update(threads=2, memory_limit="512MB")
+    return duckdb.connect(str(DUCK_DB), read_only=True, config=settings)
 
 
 def snapshot_key(path=None):
