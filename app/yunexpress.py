@@ -153,15 +153,14 @@ def ledger_entries(tracking, result):
 
 
 def due_waybills(now, limit, *, recent_days=None):
-    shipped_filter = "" if recent_days is None else "AND 签出时间 >= ?::DATE"
+    shipped_filter = "" if recent_days is None else "AND shipped >= ?::DATE"
     candidate_limit = "" if recent_days is None else "LIMIT 10001"
     params = [] if recent_days is None else [datetime.now(BEIJING).date() - timedelta(days=recent_days)]
     with core.duck() as db:
         facts = core.active_facts(core.order_facts(db))
         candidates = db.execute(f"""SELECT 单号归一, max(cast(签出时间 AS DATE)) AS shipped
             FROM {facts} WHERE regexp_full_match(单号归一,'YT[0-9]+')
-            {shipped_filter}
-            GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL AND bool_or(
+            GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL {shipped_filter} AND bool_or(
                 lower(replace(trim(物流商),' ',''))='yunexpress' OR
                 contains(coalesce(当前渠道,''),'云途') OR
                 lower(replace(trim(C端承运商),' ',''))='yunexpress')
