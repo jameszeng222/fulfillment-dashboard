@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from getpass import getpass
 from hashlib import md5, sha256
+from itertools import islice
 import json
 import logging
 import os
@@ -219,10 +220,13 @@ def record_day(db, dataset, day, rows):
                (dataset, str(day), rows, core.now_iso()))
 
 
-def sync_fees(client, days):
+def sync_fees(client, days, *, row_limit=None):
     for day in days:
-        rows = list(client.pages("sms.incomeSettlement.pageChargeDetails",
-                                 {"deducationTimeStart": str(day), "deducationTimeEnd": str(day)}, "fees"))
+        pages = client.pages("sms.incomeSettlement.pageChargeDetails",
+                             {"deducationTimeStart": str(day), "deducationTimeEnd": str(day)}, "fees")
+        rows = list(pages if row_limit is None else islice(pages, row_limit + 1))
+        if row_limit is not None and len(rows) > row_limit:
+            raise ValueError("万邑通当日费用超过增量上限。")
         entries, removed = [], []
         for row in rows:
             if text(row, "docType") != "1000810":
@@ -314,7 +318,7 @@ def sync_age(client, warehouses, days):
             mark_success(db, "age", last_day or day)
 
 
-def refresh(dataset, count=None):
+def refresh(dataset, count=None, *, fee_row_limit=None):
     lock_path = core.OPS_DB.with_name(f"winit-{dataset}-sync-lock.db")
     with closing(sqlite3.connect(lock_path, timeout=1)) as lock:
         try:
@@ -323,7 +327,7 @@ def refresh(dataset, count=None):
             if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                 raise
             raise ValueError("另一个万邑通同步正在运行，请稍后重试。") from None
-        refresh_locked(dataset, count)
+        refresh_locked(dataset, count, fee_row_limit=fee_row_limit)
 
 
 def configured_client():
@@ -337,7 +341,7 @@ def configured_client():
     return client, warehouses
 
 
-def refresh_locked(dataset, count):
+def refresh_locked(dataset, count, *, fee_row_limit=None):
     winit.init_store()
     try:
         client, warehouses = configured_client()
@@ -348,7 +352,7 @@ def refresh_locked(dataset, count):
             overlap = 2 if dataset == "fees" else 7
             count = max(overlap, min(90, (today - date.fromisoformat(last[0])).days + overlap))
         if dataset == "fees":
-            sync_fees(client, day_range(today, count or 2))
+            sync_fees(client, day_range(today, count or 2), row_limit=fee_row_limit)
         elif dataset == "outbounds":
             sync_outbounds(client, day_range(today, count or 7))
         elif dataset == "stock":

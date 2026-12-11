@@ -152,18 +152,28 @@ def ledger_entries(tracking, result):
     return entries
 
 
-def due_waybills(now, limit):
+def due_waybills(now, limit, *, recent_days=None):
+    shipped_filter = "" if recent_days is None else "AND shipped >= ?::DATE"
+    candidate_limit = "" if recent_days is None else "LIMIT 10001"
+    params = [] if recent_days is None else [datetime.now(BEIJING).date() - timedelta(days=recent_days)]
     with core.duck() as db:
         facts = core.active_facts(core.order_facts(db))
         candidates = db.execute(f"""SELECT 单号归一, max(cast(签出时间 AS DATE)) AS shipped
             FROM {facts} WHERE regexp_full_match(单号归一,'YT[0-9]+')
-            GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL AND bool_or(
+            GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL {shipped_filter} AND bool_or(
                 lower(replace(trim(物流商),' ',''))='yunexpress' OR
                 contains(coalesce(当前渠道,''),'云途') OR
                 lower(replace(trim(C端承运商),' ',''))='yunexpress')
-            ORDER BY shipped DESC,单号归一""").fetchall()
+            ORDER BY shipped DESC,单号归一 {candidate_limit}""", params).fetchall()
+    if recent_days is not None and len(candidates) > 10000:
+        raise ValueError("云途近期运单超过增量候选上限。")
     with core.ops() as db:
-        checks = dict(db.execute("SELECT tracking,next_check FROM yunexpress_fee_check"))
+        if recent_days is None:
+            checks = dict(db.execute("SELECT tracking,next_check FROM yunexpress_fee_check"))
+        else:
+            checks = dict(db.execute("""SELECT tracking,next_check FROM yunexpress_fee_check
+                WHERE next_check>? AND tracking IN (SELECT value FROM json_each(?))""",
+                                     (now, json.dumps([number for number, _ in candidates]))))
     return [(tracking, shipped) for tracking, shipped in candidates if checks.get(tracking, 0) <= now][:limit]
 
 
@@ -183,7 +193,7 @@ def save_check(tracking, shipped, rows, status):
                    (tracking, now, now + delay, status))
 
 
-def sync_batch(client, limit=BATCH_SIZE):
+def sync_batch(client, limit=BATCH_SIZE, *, recent_days=None):
     lock_path = core.OPS_DB.with_name("yunexpress-fees-sync-lock.db")
     with closing(sqlite3.connect(lock_path, timeout=1)) as lock:
         try:
@@ -192,7 +202,7 @@ def sync_batch(client, limit=BATCH_SIZE):
             if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                 raise
             return 0
-        batch = due_waybills(int(time()), limit)
+        batch = due_waybills(int(time()), limit, recent_days=recent_days)
         for tracking, shipped in batch:
             response = client.fees(tracking)
             if response is None:
