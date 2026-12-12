@@ -33,7 +33,7 @@ function showAccessError(error) {
 }
 
 function showCarrierImport(result) {
-  const labels = {empty:'待上传', queued:'数据包已接收，等待受管启动后导入', completed:'已写入本站数据库',
+  const labels = {sample_completed:'单条库存试导完成，整包已保留', sample_failed:'单条试导失败，整包已保留', empty:'待上传', queued:'数据包已接收，等待受管启动后导入', completed:'已写入本站数据库',
     failed:'导入失败，请核对批次和站点记录', applying:'正在导入'};
   el('carrierImportStatus').textContent = labels[result.status] || '状态未知';
   el('carrierImportResult').textContent = result.tables || result.error

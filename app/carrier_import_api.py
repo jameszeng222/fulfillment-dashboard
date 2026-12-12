@@ -25,6 +25,8 @@ def require_admin(request, *, mutation=False):
 def status():
     folder = history.queue_directory()
     result = history.read_result(folder)
+    if result.get("status") in ("sample_completed", "sample_failed") and result.get("sha256") == history.approved_sha():
+        return result
     if (folder / "pending.zip").is_file():
         return {"status": "queued", "sha256": history.approved_sha()}
     return result or {"status": "empty"}

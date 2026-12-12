@@ -357,12 +357,49 @@ def save_result(directory, data):
     path.replace(directory / "result.json")
 
 
+def sample_stock(archive, sha):
+    """Commit at most one deterministic stock row. Leave the full batch queued."""
+    from . import core
+    if not core.managed_hub_site():
+        raise RuntimeError("A managed site is required")
+    with archive.open("rb") as stream, TemporaryDirectory(dir=archive.parent) as tmp:
+        if digest(stream) != sha:
+            raise ValueError("Carrier bundle SHA-256 mismatch")
+        stream.seek(0)
+        with ZipFile(stream) as z:
+            part = json.loads(z.read("manifest.json"))["datasets"]["winit_stock"]["parts"][0]
+            path = Path(tmp) / "stock.parquet"
+            with z.open(part["file"]) as src, path.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+        with closing(duckdb.connect()) as con:
+            con.execute("CREATE TEMP TABLE src_winit_stock AS SELECT * FROM read_parquet(?) "
+                        "ORDER BY day, warehouse, sku, specification, returns LIMIT 1", [str(path)])
+            if con.execute("SELECT count(*) FROM src_winit_stock").fetchone()[0] != 1:
+                raise ValueError("Expected one stock row")
+            uri = core.OPS_DB.resolve().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=15)) as ops, ops:
+                ops.execute("PRAGMA foreign_keys=ON")
+                ops.execute("BEGIN IMMEDIATE")
+                counts = merge_keyed_sqlite(ops, con, "winit_stock")
+    return {"status": "sample_completed", "sha256": sha, "tables": {"winit_stock": counts}}
+
+
 def apply_pending():
     directory = queue_directory()
     archive = directory / "pending.zip"
     if not archive.is_file():
         return
     sha = approved_sha()
+    if sha == BASELINE_SHA:
+        previous = read_result(directory)
+        if previous.get("status") == "sample_completed" and previous.get("sha256") == sha:
+            return
+        try:
+            result = sample_stock(archive, sha)
+        except Exception as exc:
+            result = {"status": "sample_failed", "sha256": sha, "error": type(exc).__name__}
+        save_result(directory, result)
+        return
     save_result(directory, {"status": "applying", "sha256": sha})
     try:
         result = apply(archive, sha)
