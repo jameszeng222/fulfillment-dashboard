@@ -75,6 +75,32 @@ class WinitTest(unittest.TestCase):
             report = self.inventory()
         self.assertEqual((report["date"], report["total"]), ("2026-12-06", 0))
 
+    def test_outbound_count_tracks_orders_across_days_and_preserves_zero(self):
+        client = winit_sync.WinitClient({})
+        with patch.object(client, "get", side_effect=[
+            {"total": 1, "list": [{"documentNo": "A", "packageList": [{"trackingNos": ["1", "2"]}]}]},
+            {"total": 1, "list": [{"documentNo": "B"}]},
+            {"total": 0, "list": []},
+        ]) as get:
+            self.assertEqual(winit_sync.sync_outbounds(client, [date(2026, 2, 13), date(2026, 3, 9)]), 2)
+            self.assertEqual(get.call_args.args[1]["pageSize"], 50)
+            self.assertEqual(winit_sync.sync_outbounds(client, [date(2026, 3, 10)]), 0)
+        winit_sync.record_periodic_start("outbounds")
+        winit_sync.record_periodic_finish("outbounds", "ok", 21600, 0)
+        with core.ops() as db:
+            self.assertEqual(db.execute("SELECT success_rows FROM winit_periodic_sync").fetchone()[0], 0)
+
+    def test_periodic_store_migrates_without_losing_last_success(self):
+        with core.ops() as db:
+            db.execute("DROP TABLE winit_periodic_sync")
+            db.execute("CREATE TABLE winit_periodic_sync(dataset PRIMARY KEY, started_at, succeeded_at, next_at, status)")
+            db.execute("INSERT INTO winit_periodic_sync VALUES ('fees','a','b','c','ok')")
+        winit.init_store()
+        winit.init_store()
+        with core.ops() as db:
+            row = db.execute("SELECT succeeded_at,success_rows FROM winit_periodic_sync").fetchone()
+            self.assertEqual(tuple(row), ("b", None))
+
     def test_pagination_accepts_empty_stock_but_refuses_truncated_pages(self):
         client = winit_sync.WinitClient({})
         with patch.object(client, "get", return_value={"page": {"TotalRows": 0}, "list": None}):
@@ -120,7 +146,9 @@ class WinitTest(unittest.TestCase):
         winit_sync.queue_history(date(2026, 1, 1), date(2026, 6, 6))
         day = winit_sync.pending_dates("fees")[0]
         winit_sync.record_periodic_start("fees")
-        winit_sync.record_periodic_finish("fees", "ok", 900)
+        winit_sync.record_periodic_finish("fees", "ok", 900, 42)
+        winit_sync.record_periodic_start("fees")
+        winit_sync.record_periodic_finish("fees", "retrying", 120, None)
         winit_sync.record_periodic_start("fees")
         with core.ops() as db:
             winit_sync.record_day(db, "fees", day, 8)
@@ -134,6 +162,7 @@ class WinitTest(unittest.TestCase):
         history = next(row for row in report["history"] if row["dataset"] == "fees")
         self.assertEqual((fees["status"], fees["intervalMinutes"], fees["nextAt"]), ("running", 15, None))
         self.assertIsNotNone(fees["lastSuccessAt"])
+        self.assertEqual(fees["lastSuccessRows"], 42)
         self.assertEqual((history["completed"], history["rows"]), (1, 8))
         self.assertEqual(report["age"], {"date": "2026-12-05", "rows": 1, "warehouses": 1})
         self.assertEqual(response.headers["cache-control"], "private, no-store")
