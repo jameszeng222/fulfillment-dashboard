@@ -5921,7 +5921,8 @@ function renderWinitSync(data) {
     const [tone, label] = winitScheduleStates[row.status] || winitScheduleStates.waiting;
     const interval = row.intervalMinutes >= 60 ? `${row.intervalMinutes / 60} 小时` : `${row.intervalMinutes} 分钟`;
     return `<tr><th scope="row">${winitSyncLabels[row.dataset]}</th><td>${syncBadge(tone, label)}</td>
-      <td>${interval}</td><td>${syncTime(row.lastSuccessAt)}</td><td>${syncTime(row.nextAt)}</td>
+      <td>${interval}</td><td>${syncTime(row.lastSuccessAt)}</td>
+      <td>${row.lastSuccessRows == null ? '—' : fmt(row.lastSuccessRows) + ' 条'}</td><td>${syncTime(row.nextAt)}</td>
       <td>${esc(row.dataDate) || '—'}</td></tr>`;
   }).join('');
   $('#winitSyncHistory').innerHTML = ['fees', 'outbounds', 'age'].map(dataset => {
@@ -5930,7 +5931,7 @@ function renderWinitSync(data) {
     return `<tr><th scope="row">${winitSyncLabels[dataset]}</th><td>${esc(row.start_day)} 至 ${esc(row.end_day)}</td>
       <td>${fmt(row.completed)} / ${fmt(row.days)} 天
         <progress class="winit-backfill-progress" aria-label="${winitSyncLabels[dataset]}历史回补进度" value="${row.completed}" max="${row.days}"></progress></td>
-      <td>${fmt(row.rows)} 条</td><td>${row.retrying ? syncBadge('h', `${fmt(row.retrying)} 天`) : '—'}</td>
+      <td>${fmt(row.rows)} 条</td><td title="${esc(row.retry_dates || '')}">${row.retrying ? syncBadge('h', `${fmt(row.retrying)} 天`) : '—'}</td>
       <td>${syncTime(row.last_completed_at)}</td></tr>`;
   }).join('') || blankRow(6, '暂无历史回补计划');
   $('#winitSyncAge').innerHTML = sourceRows([

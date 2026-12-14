@@ -833,7 +833,7 @@
               <p class="tip" id="winitSyncObserved" role="status">正在读取同步状态…</p>
             </div>
             <div class="tblwrap"><table class="tbl winit-table">
-              <thead><tr><th scope="col">数据</th><th scope="col">状态</th><th scope="col">同步间隔</th><th scope="col">最近成功</th><th scope="col">下次同步</th><th scope="col">数据日期</th></tr></thead>
+              <thead><tr><th scope="col">数据</th><th scope="col">状态</th><th scope="col">同步间隔</th><th scope="col">最近成功</th><th scope="col" title="最近一次成功同步处理的记录，含重复更新">同步条数</th><th scope="col">下次同步</th><th scope="col">数据日期</th></tr></thead>
               <tbody id="winitSyncSchedule"></tbody>
             </table></div>
           </section>
@@ -1104,6 +1104,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=origin-recovery" defer></script>
+<script src="/static/app.js?v=winit-count" defer></script>
 </body>
 </html>

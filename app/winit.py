@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS winit_sync_day (
 );
 CREATE TABLE IF NOT EXISTS winit_periodic_sync (
     dataset TEXT PRIMARY KEY, started_at TEXT NOT NULL, succeeded_at TEXT, next_at TEXT,
-    status TEXT NOT NULL
+    status TEXT NOT NULL, success_rows INTEGER
 );
 CREATE TABLE IF NOT EXISTS winit_account (id INTEGER PRIMARY KEY CHECK (id=1), identity TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS winit_fee (
@@ -94,6 +94,9 @@ def configured():
 def init_store():
     with core.ops() as db:
         db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
+        if not any(col[1] == "success_rows" for col in db.execute("PRAGMA table_info(winit_periodic_sync)")):
+            db.execute("ALTER TABLE winit_periodic_sync ADD COLUMN success_rows INTEGER")
 
 
 class AgeAmountSum:
@@ -151,6 +154,7 @@ def history_progress(db):
     return [dict(row) for row in db.execute("""SELECT p.dataset,p.start_day,p.end_day,
         CAST(julianday(p.end_day)-julianday(p.start_day)+1 AS INTEGER) AS days,
         count(d.rows) AS completed,sum(d.day IS NOT NULL AND d.rows IS NULL) AS retrying,
+        group_concat(CASE WHEN d.rows IS NULL THEN d.day END, ', ') AS retry_dates,
         coalesce(sum(d.rows),0) AS rows,min(CASE WHEN d.rows IS NOT NULL THEN d.day END) AS oldest,
         max(CASE WHEN d.rows IS NOT NULL THEN d.attempted_at END) AS last_completed_at
         FROM winit_backfill_plan p LEFT JOIN winit_sync_day d
@@ -177,6 +181,7 @@ def sync_status(request: Request, response: Response):
         row = periodic.get(dataset, {})
         schedule.append({"dataset": dataset, "intervalMinutes": seconds // 60,
                          "status": row.get("status", "waiting") if ready else "unconfigured",
+                         "lastSuccessRows": row.get("success_rows"),
                          "lastSuccessAt": row.get("succeeded_at"), "startedAt": row.get("started_at"),
                          "nextAt": row.get("next_at"), "dataDate": snapshots.get(dataset)})
     return {"status": "ready", "now": core.now_iso(), "schedule": schedule, "history": history,

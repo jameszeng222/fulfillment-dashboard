@@ -121,6 +121,7 @@ class WinitClient:
 
     def get(self, action, data):
         global NEXT_REQUEST
+        timeout = 45 if action == "queryOutboundOrderList" else 25
         for attempt in range(3):
             with REQUEST_PACE:
                 sleep(max(0, NEXT_REQUEST - monotonic()))
@@ -130,7 +131,7 @@ class WinitClient:
                               separators=(",", ":")).encode("utf-8")
             try:
                 with opener.open(Request(self.url, data=body, headers={"Content-Type": "application/json; charset=utf-8"},
-                                         method="POST"), timeout=25) as response:
+                                         method="POST"), timeout=timeout) as response:
                     payload = json.loads(bounded_read(response, 12 * 1024 * 1024), parse_float=Decimal)
                 if not isinstance(payload, dict) or str(payload.get("code")) != "0":
                     code = str(payload.get("code", "")) if isinstance(payload, dict) else ""
@@ -153,13 +154,18 @@ class WinitClient:
             sleep(2 ** attempt)
 
     def pages(self, action, parameters, style):
-        size = {"fees": 200, "age": 500, "stock": 500, "outbounds": 100}[style]
+        size = {"fees": 200, "age": 500, "stock": 500, "outbounds": 50}[style]
         previous = total = None
         seen = 0
         for page in range(1, 5001):
             args = ({"pageParams": {"pageNo": page, "pageSize": size}} if style == "fees" else
                     {("pageNo" if style == "age" else "pageNum"): page, "pageSize": size})
-            data = self.get(action, {**parameters, **args})
+            try:
+                data = self.get(action, {**parameters, **args})
+            except ValueError as error:
+                if style == "outbounds":
+                    LOG.warning("WINIT outbounds %s page %d: %s", parameters.get("dateOrderedStartDate"), page, error)
+                raise
             meta = data.get("pageParams") or data.get("page") or data
             page_total = integer(meta.get("totalCount", meta.get("TotalRows", meta.get("total"))))
             if page_total is not None:
@@ -220,6 +226,7 @@ def record_day(db, dataset, day, rows):
 
 
 def sync_fees(client, days):
+    total = 0
     for day in days:
         rows = list(client.pages("sms.incomeSettlement.pageChargeDetails",
                                  {"deducationTimeStart": str(day), "deducationTimeEnd": str(day)}, "fees"))
@@ -245,9 +252,12 @@ def sync_fees(client, days):
             db.executemany("INSERT OR REPLACE INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)", entries)
             record_day(db, "fees", day, len(entries))
             mark_success(db, "fees", day)
+        total += len(entries)
+    return total
 
 
 def sync_outbounds(client, days):
+    total = 0
     for day in days:
         rows = list(client.pages("queryOutboundOrderList",
                                  {"dateOrderedStartDate": str(day), "dateOrderedEndDate": str(day)}, "outbounds"))
@@ -267,6 +277,8 @@ def sync_outbounds(client, days):
                                    [(document, name, normalized(number)) for number in numbers])
             record_day(db, "outbounds", day, len(rows))
             mark_success(db, "outbounds", day)
+        total += len(rows)
+    return total
 
 
 def sync_stock(client, warehouses, day):
@@ -286,9 +298,11 @@ def sync_stock(client, warehouses, day):
         db.execute("DELETE FROM winit_stock WHERE day=?", (str(day),))
         db.executemany("INSERT INTO winit_stock VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", entries)
         mark_success(db, "stock", day)
+    return len(entries)
 
 
 def sync_age(client, warehouses, days):
+    total = 0
     for day in days:
         entries = []
         for warehouse in warehouses:
@@ -312,6 +326,8 @@ def sync_age(client, warehouses, days):
             last_day = db.execute("SELECT max(day) FROM winit_age").fetchone()[0]
             db.execute("UPDATE winit_sync_state SET snapshot_day=? WHERE dataset='age'", (last_day,))
             mark_success(db, "age", last_day or day)
+        total += len(entries)
+    return total
 
 
 def refresh(dataset, count=None):
@@ -323,7 +339,7 @@ def refresh(dataset, count=None):
             if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                 raise
             raise ValueError("另一个万邑通同步正在运行，请稍后重试。") from None
-        refresh_locked(dataset, count)
+        return refresh_locked(dataset, count)
 
 
 def configured_client():
@@ -348,13 +364,13 @@ def refresh_locked(dataset, count):
             overlap = 2 if dataset == "fees" else 7
             count = max(overlap, min(90, (today - date.fromisoformat(last[0])).days + overlap))
         if dataset == "fees":
-            sync_fees(client, day_range(today, count or 2))
+            return sync_fees(client, day_range(today, count or 2))
         elif dataset == "outbounds":
-            sync_outbounds(client, day_range(today, count or 7))
+            return sync_outbounds(client, day_range(today, count or 7))
         elif dataset == "stock":
-            sync_stock(client, warehouses, today)
+            return sync_stock(client, warehouses, today)
         else:
-            sync_age(client, warehouses, day_range(today - timedelta(days=1), count or 3))
+            return sync_age(client, warehouses, day_range(today - timedelta(days=1), count or 3))
     except Exception:
         with core.ops() as db:
             db.execute("""INSERT INTO winit_sync_state(dataset,synced_at,error) VALUES (?, NULL, 'sync_failed')
@@ -369,12 +385,13 @@ def record_periodic_start(dataset):
                    (dataset, core.now_iso()))
 
 
-def record_periodic_finish(dataset, status, delay):
+def record_periodic_finish(dataset, status, delay, rows):
     next_at = (datetime.now().astimezone() + timedelta(seconds=delay)).isoformat(timespec="seconds")
     with core.ops() as db:
         db.execute("""UPDATE winit_periodic_sync SET status=?,next_at=?,
+            success_rows=CASE WHEN ?='ok' THEN ? ELSE success_rows END,
             succeeded_at=coalesce(?,succeeded_at) WHERE dataset=?""",
-                   (status, next_at, core.now_iso() if status == "ok" else None, dataset))
+                   (status, next_at, status, rows, core.now_iso() if status == "ok" else None, dataset))
 
 
 async def sync_periodically(dataset, interval):
@@ -384,14 +401,15 @@ async def sync_periodically(dataset, interval):
             continue
         try:
             await asyncio.to_thread(record_periodic_start, dataset)
-            await asyncio.to_thread(refresh, dataset)
+            rows = await asyncio.to_thread(refresh, dataset)
         except Exception as error:
             LOG.warning("WINIT %s 同步失败 (%s)", dataset, type(error).__name__)
+            rows = None
             delay, status = min(120, interval), "retrying"
         else:
             delay, status = interval, "ok"
         try:
-            await asyncio.to_thread(record_periodic_finish, dataset, status, delay)
+            await asyncio.to_thread(record_periodic_finish, dataset, status, delay, rows)
         except sqlite3.Error as error:
             LOG.warning("WINIT %s 同步状态写入失败 (%s)", dataset, type(error).__name__)
         await asyncio.sleep(delay)
