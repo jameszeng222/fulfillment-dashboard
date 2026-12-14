@@ -3,8 +3,9 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import faulthandler
 import logging
-from multiprocessing import get_context
-from threading import Lock
+from multiprocessing import get_context, parent_process
+import os
+from threading import Lock, Thread
 
 
 LOG = logging.getLogger("uvicorn.error")
@@ -32,8 +33,17 @@ def stop():
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _exit_with_parent(parent):
+    # An orphan can retain the Windows log handle and block the next scheduled start.
+    parent.join()
+    os._exit(0)
+
+
 def _enable_crash_trace():
     faulthandler.enable()
+    parent = parent_process()
+    if os.name == "nt" and parent is not None:
+        Thread(target=_exit_with_parent, args=(parent,), daemon=True).start()
 
 
 def run(operation, function, *args):
