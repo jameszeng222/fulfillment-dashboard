@@ -1948,3 +1948,37 @@ button, input, select { accent-color: var(--brand); }
 .complaint-problems td:first-child { min-width: 200px; }
 .complaint-tag-plot { height: 180px; margin-inline: 16px; }
 @media (max-width: 1320px) { .masthead .nav { grid-row: 2; grid-column: 1 / -1; display:flex; flex-wrap:wrap; } }
+
+/* Channel status, compact on desktop and labelled on narrow panels. */
+.sync-center{container-type:inline-size;font-variant-numeric:tabular-nums}
+.sc-head,.sc-head label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sc-head{justify-content:space-between;padding:4px 2px 14px}
+.sc-head label,#wmsFulfillmentCard summary{cursor:pointer;font-weight:600}
+.sc-head label{font-size:13px;color:var(--ink2)}
+.sc-head input{accent-color:var(--brand);width:15px;height:15px}
+.sc-head h2{margin:0;font-size:17px}
+.sc-head h2::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:9px;background:#17966c}
+.sc-head .sc-offline::before{background:#c44545}
+.sc-head .tip{margin:5px 0 0}
+.sc-section{display:grid;grid-template-columns:14% 1fr;border-bottom:1px solid var(--line);padding:0 10px;align-items:start}
+.sc-line{display:grid;grid-template-columns:1.05fr 1.45fr 1.85fr 1.4fr .85fr .85fr;align-items:center;gap:6px;font-size:13px;min-height:43px;overflow-wrap:anywhere}
+.sc-line+.sc-line{border-top:1px solid var(--line)}
+.sc-line>:nth-child(5){text-align:right;padding-right:12px}
+.sc-label{background:var(--table-head);color:var(--ink3);align-items:center;border-radius:7px 7px 0 0;font-weight:600}
+.sc-label,.sc-label .sc-line{font-size:12px;min-height:35px}
+.sc-group{font-size:14px;font-weight:700;padding:12px 0}
+.sc-group button{display:block;cursor:pointer;background:none;border:none;font-size:12px;color:var(--brand);padding:4px 0 0}
+.sc-tag{justify-self:start;padding:3px 8px;font-size:12px;font-weight:600;border-radius:6px}
+.sc-ok{color:#146649;background:#e5f6ed}
+.sc-warn{color:#8a5104;background:#fff2d6}
+.sc-err{color:#ae3333;background:#ffeded}
+.sc-run{color:#285f9e;background:#ebf4ff}
+#wmsFulfillmentCard[open] summary{margin-bottom:16px}
+@container(max-width:850px){
+  .sc-section{display:block;padding:0 4px 5px}
+  .sc-label{display:none}
+  .sc-group{display:flex;justify-content:space-between;padding:10px 0;color:var(--brand)}
+  .sc-line{grid-template-columns:1fr 1fr;padding:9px 0;gap:7px 12px}
+  .sc-line [data-title]{font-size:12px;display:flex;flex-direction:column;text-align:left}
+  .sc-line [data-title]::before{content:attr(data-title);color:var(--ink3);font-size:11px}
+}

@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=sku-product-line-analysis">
+<link rel="stylesheet" href="/static/app.css?v=sync-center-1215">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -804,6 +804,7 @@
       <section class="view" id="v-rules">
         <div class="page-head"><h1>数据与规则</h1><button type="button" class="btn ghost intent-action" id="refreshRules">刷新数据</button></div>
         <div class="tabs" id="ruleTabs" aria-label="数据与规则分类">
+          <button type="button" class="tab-toned tone-blue" data-rule-pane="center" aria-pressed="false" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-sync"/></svg>数据同步</button>
           <button type="button" class="tab-toned tone-green" data-rule-pane="data" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-check"/></svg>数据健康</button>
           <button type="button" class="tab-toned tone-blue" data-rule-pane="definitions" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-book"/></svg>数据口径</button>
           <button type="button" class="tab-toned tone-cyan" data-rule-pane="sync" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-sync"/></svg>17TRACK 同步</button>
@@ -813,7 +814,41 @@
           <button type="button" class="tab-toned tone-violet" data-rule-pane="sla" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg>渠道 SLA</button>
           <button type="button" class="tab-toned tone-blue" data-rule-pane="dictionary" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg>17TRACK 字典</button>
         </div>
+        <div class="workspace-stack" id="rules-center" hidden>
+          <section class="card sync-center" aria-label="渠道同步状态">
+            <div class="sc-head">
+              <div><h2 id="scHealth" role="status">正在读取同步状态…</h2><p class="tip" id="scTime"></p></div>
+              <label><input type="checkbox" id="scFilter"> 只看需关注</label>
+            </div>
+            <div id="scRows"></div>
+            <p class="tip">频率为正常检查间隔，积压时加快处理。履约时间为已核对的截止点，万邑通日期为最近快照或业务日。</p>
+          </section>
+          <details class="card" id="wmsFulfillmentCard" hidden>
+            <summary>履约手动同步与历史回补</summary>
+            <div class="ct sync-card-head"><h2>履约增量</h2>
+              <button class="btn" type="button" id="wmsAuto">开启本页自动同步</button>
+            </div>
+            <p class="tip">创建和签出每 5 分钟检查，签收每 15 分钟检查，未完成单每 2 小时抽查。积压时按断点追赶。使用本页自动同步或手动历史回补时，请保持登录并打开页面。</p>
+            <p class="tip" id="wmsEstimate"></p>
+            <p class="tip" role="status" id="wmsAutoNote">自动同步未开启</p>
+            <h3>历史回补记录</h3>
+            <div class="tblwrap"><table class="tbl"><thead><tr><th>任务</th><th>最近状态</th><th>最近成功</th><th>检查截至</th><th>本次处理</th><th>耗时</th><th>积压</th></tr></thead>
+              <tbody id="hubTaskRows"></tbody></table></div>
+            <button class="btn ghost" type="button" id="wmsRepair">回补 12 月 9 日起的履约缺口</button>
+            <p class="tip" id="repairNote" role="status">按创建、签出、签收分别核对，与增量轮流写入。暂停后可继续。</p>
+            <h3>手动核对与同步</h3>
+            <form id="wmsFulfillmentForm">
+              <label>时间字段<select name="lane"><option value="created">创建</option><option value="shipped">签出</option><option value="signed">签收</option></select></label>
+              <label>起点（北京时间）<input type="datetime-local" name="start" required></label>
+              <label>终点（北京时间）<input type="datetime-local" name="end" required></label>
+              <button class="btn ghost" type="submit" value="check">检查增量</button>
+              <button class="btn" type="submit" value="apply">同步增量</button>
+            </form>
+            <p class="tip" id="wmsFulfillmentResult" role="status">选择已结束的时段，最多一小时、400 单。</p>
+          </details>
+        </div>
         <div class="workspace-stack" id="rules-sync" hidden>
+          <div class="sc-back" hidden><button type="button" class="btn ghost sm">← 返回数据同步</button></div>
           <section class="card" aria-labelledby="fullPullTitle">
             <div class="ct sync-card-head">
               <div><h2 id="fullPullTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg></span>全量拉取</h2>
@@ -849,6 +884,7 @@
           </div>
         </div>
         <div class="workspace-stack" id="rules-winit-sync" hidden>
+          <div class="sc-back" hidden><button type="button" class="btn ghost sm">← 返回数据同步</button></div>
           <section class="card table-card" aria-labelledby="winitSyncTitle">
             <div class="ct table-head">
               <h2 id="winitSyncTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-sync"/></svg></span>万邑通定时同步</h2>
@@ -878,27 +914,6 @@
         </div>
         <div class="workspace-stack" id="rules-data">
           <div class="kpis" id="dataKpi"></div>
-          <section class="card" id="wmsFulfillmentCard" hidden>
-            <div class="ct sync-card-head"><h2>全部授权平台履约增量与物流同步</h2>
-              <button class="btn" type="button" id="wmsAuto">开启本页自动同步</button>
-            </div>
-            <p class="tip">创建和签出每 5 分钟检查，签收每 15 分钟检查，未完成单每 2 小时抽查。积压时按断点追赶。使用本页自动同步或手动历史回补时，请保持登录并打开页面。</p>
-            <p class="tip" id="wmsEstimate"></p>
-            <p class="tip" role="status" id="wmsAutoNote">自动同步未开启</p>
-            <div class="tblwrap"><table class="tbl"><thead><tr><th>任务</th><th>最近状态</th><th>最近成功</th><th>检查截至</th><th>本次处理</th><th>耗时</th><th>积压</th></tr></thead>
-              <tbody id="hubTaskRows"></tbody></table></div>
-            <button class="btn ghost" type="button" id="wmsRepair">回补 12 月 9 日起的履约缺口</button>
-            <p class="tip" id="repairNote" role="status">按创建、签出、签收分别核对，与增量轮流写入。暂停后可继续。</p>
-            <h3>手动核对与同步</h3>
-            <form id="wmsFulfillmentForm">
-              <label>时间字段<select name="lane"><option value="created">创建</option><option value="shipped">签出</option><option value="signed">签收</option></select></label>
-              <label>起点（北京时间）<input type="datetime-local" name="start" required></label>
-              <label>终点（北京时间）<input type="datetime-local" name="end" required></label>
-              <button class="btn ghost" type="submit" value="check">检查增量</button>
-              <button class="btn" type="submit" value="apply">同步增量</button>
-            </form>
-            <p class="tip" id="wmsFulfillmentResult" role="status">选择已结束的时段，最多一小时、400 单。</p>
-          </section>
           <div class="card"><div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg></span>数据来源</h2></div><dl class="source-list" id="sourceHealth"></dl></div>
           <div class="card table-card">
             <div class="ct table-head"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-history"/></svg></span>最近 ERP 导入记录</h2></div>
@@ -1147,6 +1162,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=wms-speed-20261214-1" defer></script>
+<script src="/static/app.js?v=sync-center-1215" defer></script>
 </body>
 </html>

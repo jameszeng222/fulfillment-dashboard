@@ -11,10 +11,13 @@ from .ops_gateway import GatewayError
 
 @contextmanager
 def exclusive(name):
-    with closing(sqlite3.connect(core.OPS_DB.with_name(name + ".lock.db"), timeout=0 if name == "hub-wms" else 30)) as lock:
+    timeout = {"hub-wms": 0, "hub-facts": 60}.get(name, 30)
+    with closing(sqlite3.connect(core.OPS_DB.with_name(name + ".lock.db"), timeout=timeout)) as lock:
         try:
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
             raise GatewayError("SYNC_BUSY", "同步任务正在运行，请稍后重试。", 409) from exc
         yield
 
@@ -26,7 +29,9 @@ def facts_writer():
             try:
                 db = duckdb.connect(str(core.DUCK_DB), config={"threads": 2, "memory_limit": "768MB"})
                 break
-            except (duckdb.IOException, duckdb.ConnectionException):
+            except (duckdb.IOException, duckdb.ConnectionException) as exc:
+                if not any(key in str(exc).lower() for key in ("lock", "different configuration")):
+                    raise
                 if attempt == 49:
                     raise GatewayError("WMS_DB_BUSY", "履约库暂时正忙，请稍后重试。", 409) from None
                 time.sleep(min(.15 * (attempt + 1), .75))
@@ -44,11 +49,9 @@ def queue_alerts(db, source):
 def refresh_alerts():
     import alerts
     from . import rules
-    with closing(core.duck()) as reader:
-        if not core.columns(reader, "hub_alert_queue") or not reader.execute(
-                "SELECT 1 FROM hub_alert_queue LIMIT 1").fetchone():
-            return {"processed": 0}
     with facts_writer() as db, core.ops() as ops:
+        if not core.columns(db, "hub_alert_queue"):
+            return {"processed": 0}
         db.begin()
         db.execute("CREATE TEMP TABLE alert_scope AS SELECT * FROM hub_alert_queue ORDER BY 履约单号 LIMIT 4000")
         size = db.execute("SELECT count(*) FROM alert_scope").fetchone()[0]
