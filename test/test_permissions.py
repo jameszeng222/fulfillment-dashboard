@@ -72,7 +72,17 @@ class PermissionsTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["account"], {"id": str(self.viewer_id), "display_name": "同名", "role": "viewer", "self": True})
         self.assertFalse(payload["can_manage"])
-        self.assertNotIn("csrf", payload)
+        # A viewer may request access, but cannot read the matrix or decide requests.
+        self.assertEqual(payload["csrf"], self.headers(self.viewer)["x-csrf-token"])
+        self.assertNotIn("matrix", payload)
+        path = BASE + "/requests"
+        body = {"reason": "申请查看库存报表"}
+        self.assertEqual(self.viewer.request(path, "POST", body)[0], 403)
+        self.assertEqual(self.viewer.request(path, "POST", body, self.headers(self.viewer))[0], 200)
+        self.assertEqual(self.viewer.request(path, "POST", body, self.headers(self.viewer))[0], 409)
+        self.assertEqual(self.viewer.request(path)[0], 403)
+        self.assertEqual(self.viewer.request(path + "/1", "PUT", {"decision": "reject"},
+                                             self.headers(self.viewer))[0], 403)
         self.assertTrue(json.loads(self.viewer.request("/api/me")[2])["siteAccess"])
 
     def test_carrier_bundle_is_private_admin_only_and_hash_pinned(self):
