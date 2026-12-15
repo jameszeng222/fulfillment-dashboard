@@ -14,7 +14,7 @@ from app.carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, DELIVERY_CLOCK, DE
 
 TRACK_BATCH = 4000
 YUN_BATCH = 48
-WINIT_ROW_LIMIT = 25000
+WINIT_ROW_LIMIT = 100000
 
 
 def write_tracks(by_number, batch, totals):
@@ -54,7 +54,7 @@ def write_tracks(by_number, batch, totals):
             raise
 
 
-def sync_tracking(limit=TRACK_BATCH):
+def sync_tracking(limit=TRACK_BATCH, *, historical=False):
     if not 1 <= limit <= TRACK_BATCH:
         raise ValueError("Invalid tracking batch limit")
     token = os.environ.get("TRACK17_TOKEN", "").strip()
@@ -64,7 +64,7 @@ def sync_tracking(limit=TRACK_BATCH):
         run_id = tracking_sync.begin_poll()
         try:
             with closing(core.duck()) as db:
-                candidates = tracking_freshness.candidates(db, limit)
+                candidates = tracking_freshness.candidates(db, limit, historical=historical)
             by_number = {row[0]: row[1:] for row in candidates}
             totals = Counter()
             for batch in track_batches(candidates, token):
@@ -75,7 +75,13 @@ def sync_tracking(limit=TRACK_BATCH):
                     # Give waiting report readers a turn before reacquiring the DuckDB file.
                     sleep(.8)
             with closing(core.duck()) as db:
-                overdue = tracking_freshness.coverage(db)["overdueAttempts"]
+                if historical:
+                    overdue = db.execute(tracking_freshness.scope(db, historical=True) + """
+                        SELECT count(DISTINCT number) FROM scope
+                        WHERE checked_at IS NULL OR checked_at<=now-INTERVAL '7 days'
+                    """).fetchone()[0]
+                else:
+                    overdue = tracking_freshness.coverage(db)["overdueAttempts"]
             result = {"queried": len(candidates), "overdue": overdue,
                       **{k: totals[k] for k in ("accepted", "with_events", "verified", "unmatched",
                                                 "empty", "read_error", "carrier_conflict", "older")}}
@@ -90,11 +96,11 @@ def sync_tracking(limit=TRACK_BATCH):
         return result
 
 
-def sync_yunexpress():
+def sync_yunexpress(*, historical=False):
     if not all(os.environ.get("YUNEXPRESS_" + key) for key in ("APP_ID", "APP_SECRET", "SOURCE_KEY")):
         raise RuntimeError("missing YunExpress config")
     return {"checked": yunexpress.sync_batch(yunexpress.Client(yunexpress.load_config()),
-                                             YUN_BATCH, recent_days=30)}
+                                             16 if historical else YUN_BATCH, recent_days=30, historical=historical)}
 
 
 def sync_winit(dataset="fees"):

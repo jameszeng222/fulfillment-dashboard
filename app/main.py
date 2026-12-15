@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import cloud_login, cloud_sharing, complaints, core, hub_business, permissions, fee_initial, fee_snapshot, fulfillment_costs, ops_auth, ops_assistant, report_snapshots, tracking_full, winit, winit_analysis, winit_sync, yunexpress
-from . import billing_worker
+from . import billing_worker, hub_fees
 from .ops_gateway import GatewayError
 from .carrier_import_api import router as carrier_import_router
 from .wms_fulfillment_api import router as wms_fulfillment_router
@@ -37,8 +37,7 @@ def tracked(dispatch):
     """Hub runs local report maintenance only; source-side pullers stay off unless configured."""
     import os
     if core.managed_hub_site() and dispatch in (fee_snapshot.maintain, fee_initial.maintain):
-        # Keep incremental billing writes from triggering two concurrent full-cache rebuilds.
-        # The authenticated report continues to use its scoped live-DB lookup.
+        # The hub builds both in one local worker and never uploads to the edge.
         return False
     if dispatch is tracking_full.dispatch:
         return True
@@ -59,7 +58,7 @@ async def lifespan(_app):
     await asyncio.to_thread(winit.init_store)
     await asyncio.to_thread(winit.warm_age_daily)
     hub = core.managed_hub_site()
-    workers = []
+    workers = [asyncio.create_task(hub_fees.maintain())] if hub else []
     if hub:
         billing_worker.start()
     try:
