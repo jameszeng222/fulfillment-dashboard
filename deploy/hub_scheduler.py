@@ -8,12 +8,17 @@ from time import time, sleep
 
 from app import core, hub_progress, winit
 from app.hub_writer import exclusive, refresh_alerts
+from app.ops_gateway import GatewayError
+from app.sync_center import PERIODS, WMS_SECONDS
 from deploy.carrier_incremental import sync_tracking, sync_winit, sync_yunexpress, TRACK_BATCH
+
+
+def contention(exc):
+    return isinstance(exc, GatewayError) and exc.code in ("SYNC_BUSY", "FACTS_BUSY", "WMS_DB_BUSY")
 
 
 def run_wms(lane):
     from app.wms_fulfillment_api import step, progress_for, failure_summary
-    from app.ops_gateway import GatewayError
 
     job = "wms_" + lane
     try:
@@ -22,6 +27,9 @@ def run_wms(lane):
             try:
                 result = asyncio.run(step(lane, "hub-scheduler", start))
             except Exception as error:
+                if contention(error):
+                    hub_progress.record(job, start, None, state="waiting")
+                    return 15
                 failure_summary(job, error)
                 hub_progress.record(job, start, 0, state="failed")
                 return 120
@@ -37,9 +45,9 @@ def run_wms(lane):
 class Scheduler:
     def __init__(self, limit, *, wms=False):
         self.jobs = {
-            "track17": (partial(sync_tracking, limit), 300),
-            "yunexpress": (sync_yunexpress, 180),
-            "alerts": (refresh_alerts, 60),
+            "track17": (partial(sync_tracking, limit), PERIODS["track17"]),
+            "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
+            "alerts": (refresh_alerts, PERIODS["alerts"]),
             **{"winit_" + k: (partial(sync_winit, k), v) for k, v in winit.SYNC_INTERVALS.items()},
         }
         self.wms = wms
@@ -79,6 +87,10 @@ class Scheduler:
             delay = self.delay(job, result)
             state = "partial" if result.get("read_error") else "ok"
         except Exception as exc:
+            if contention(exc):
+                hub_progress.record(job, start, None, state="waiting")
+                print(job, "waiting", exc.code, "next_seconds", 15, flush=True)
+                return 15
             frames = traceback.extract_tb(exc.__traceback__)
             print(job, type(exc).__name__, [(frame.name,frame.lineno) for frame in frames[-4:]], flush=True)
             delay = 120 if job.startswith("winit_") else self.jobs[job][1]
@@ -97,7 +109,7 @@ class Scheduler:
         running = {}
         heartbeat = 0
         if self.wms:
-            due.update({f"wms_{k}": 0 for k in ("created", "shipped", "signed", "review")})
+            due.update({f"wms_{k}": 0 for k in WMS_SECONDS})
         with ThreadPoolExecutor(max_workers=5) as pool:
             while True:
                 if self.wms and time() >= heartbeat:

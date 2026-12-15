@@ -22,7 +22,9 @@ def record(job, start, count, *, cursor=None, state="ok", due=None, span=None):
             cursor_ms=coalesce(excluded.cursor_ms,hub_progress.cursor_ms),
             success=coalesce(excluded.success,hub_progress.success),
             attempted=excluded.attempted,processed=excluded.processed,
-            state=excluded.state,duration=excluded.duration,due=excluded.due""",
+            state=excluded.state,duration=excluded.duration,
+            due=CASE WHEN excluded.state IN ('waiting','running','failed') THEN hub_progress.due
+                     ELSE excluded.due END""",
             (job, cursor, now if state == "ok" else None, now, count, state, max(0,now-int(start)), due))
 
 

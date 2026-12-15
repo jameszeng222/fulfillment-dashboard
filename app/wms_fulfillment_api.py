@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, StrictBool
 
 from . import permissions, core, hub_progress, ops_auth, wms_fulfillment
 from .hub_writer import exclusive
+from .sync_center import WMS_SECONDS as INTERVAL, overview
 from .ops_assistant import PrivateJSON
 from .ops_gateway import GatewayError
 from deploy.import_wms_fulfillment import apply
@@ -56,7 +57,8 @@ def sync_status(request: Request):
                 row["percent"] = round(100*done/max(1,done+(row["due"] or 0)*1000), 1)
     now = int(time())
     heartbeat = next((r["success"] for r in tasks if r["job"] == "wms_worker"), None)
-    return {"tasks": tasks, "now": now, "worker": bool(heartbeat and 0 <= now - heartbeat < 150)}
+    return {"tasks": tasks, "now": now, "worker": bool(heartbeat and 0 <= now - heartbeat < 150),
+            "channels": overview(tasks, now)}
 
 
 @router.post("/api/wms/fulfillment-sync")
@@ -85,9 +87,6 @@ async def sync_wms(request: Request, window: Window):
                 return result
             except (TypeError, ValueError, KeyError, OverflowError):
                 raise GatewayError("WMS_INVALID_DATA", "WMS 履约单或 SKU 明细校验未通过。") from None
-
-
-INTERVAL = {"created": 300, "shipped": 300, "signed": 900, "review": 7200}
 
 
 def review_orders(start, end, after):

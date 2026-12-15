@@ -13,7 +13,7 @@ from app.carrier_delivery import DELIVERED_BJ, DELIVERY_CLOCK, reporting_facts
 from app.order_time import wms_clock_basis
 from app.ops_gateway import GatewayError
 from app.waybill import key_sql, shipped_waybill_sql
-from app.wms_fulfillment import MAX_ITEMS, MAX_ORDERS, local_time, project
+from app.wms_fulfillment import MAX_ITEMS, MAX_ORDERS, local_time, project, postal_zones
 from build_orders import DDL
 from deploy.apply_hub_fulfillment import _apply_tables, _columns, _fields, _one
 
@@ -48,7 +48,9 @@ def item_rows(records):
         created = local_time(order["createTime"])
         shipped = local_time(order["signOffTime"])
         signed = local_time(order["signTime"])
-        if not created or shipped and shipped < created or signed and signed < (shipped or created):
+        # Preserve anomalous raw signatures. build_orders validates the clock and
+        # excludes these from delivery KPIs without blocking the entire window.
+        if not created or shipped and shipped < created:
             raise ValueError("Invalid WMS chronology")
         items = order["performDetails"]
         state = ("已取消" if order["performOrderState"] == "CANCELED"
@@ -108,20 +110,40 @@ def stage_items(con, rows):
         FROM (SELECT DISTINCT 履约单号 FROM in_items) i LEFT JOIN fct_order o USING (履约单号)""").fetchone()
 
 
-def stage_orders(con):
-    # The API supplies epoch milliseconds. The raw WMS clock above is already in Beijing time.
+def stage_orders(con, records):
+    # Some overseas warehouse signatures encode a destination wall clock in the
+    # epoch field. Reuse the site's warehouse/carrier policy before validating.
+    con.execute("CREATE TEMP TABLE zones(履约单号 VARCHAR, zone VARCHAR)")
+    allowed = set(postal_zones().values())
+    zones = [(r["performOrderNo"], r["destinationZone"]) for r in records if r.get("destinationZone") in allowed]
+    if zones:
+        con.executemany("INSERT INTO zones VALUES (?,?)", zones)
     con.execute("""
-        CREATE TEMP TABLE in_clock AS SELECT 履约单号, max(签收时间_ts) AS signed_local,
-             'Asia/Shanghai' AS zone, max(签收时间_ts) AS signed_beijing
-        FROM in_items GROUP BY 1 HAVING max(签收时间_ts) IS NOT NULL
+        CREATE TEMP TABLE wms_raw AS SELECT i.*, o.目的国中文 AS 目的国家中文名称,
+             o.C端承运商 AS "C端显示物流服务商名称" FROM in_items i LEFT JOIN fct_order o USING (履约单号)
     """)
-    con.execute("""
-        CREATE TEMP TABLE wms_raw AS SELECT i.*, NULL::VARCHAR AS 目的国家中文名称,
-             NULL::VARCHAR AS "C端显示物流服务商名称" FROM in_items i
+    con.execute(f"""
+        CREATE TEMP TABLE in_clock AS WITH base AS (
+            SELECT DISTINCT 履约单号, 仓库代码 AS 仓库, "C端显示物流服务商名称" AS C端承运商,
+                   签收时间_ts AS signed_local FROM wms_raw WHERE 签收时间_ts IS NOT NULL
+        ), clocks AS (
+            SELECT b.履约单号, b.signed_local,
+                   CASE WHEN {wms_clock_basis("b")}='目的地当地时间'
+                        THEN coalesce(z.zone,nullif(c.zone,'Asia/Shanghai')) ELSE 'Asia/Shanghai' END AS zone
+            FROM base b LEFT JOIN zones z USING (履约单号) LEFT JOIN fct_delivery_clock c USING (履约单号)
+        ), instants AS (
+            SELECT *, timezone(zone,signed_local) AS instant FROM clocks
+        )
+        SELECT 履约单号,signed_local,zone,CASE WHEN timezone(zone,instant)=signed_local
+            AND timezone(zone,instant-INTERVAL '1 hour')<>signed_local
+            AND timezone(zone,instant+INTERVAL '1 hour')<>signed_local
+            THEN timezone('Asia/Shanghai',instant) END AS signed_beijing FROM instants
     """)
     waybill = shipped_waybill_sql()
     ddl = DDL.format(waybill=waybill, waybill_key=key_sql(waybill), current_channel="max(当前渠道)",
-                     clock_basis="CASE WHEN b.签收时区='Asia/Shanghai' THEN '北京时间' END",
+                     clock_basis="""CASE WHEN b.签出时间 IS NULL OR b.状态='已取消' THEN NULL
+                                      WHEN b.签收时区='Asia/Shanghai' THEN '北京时间'
+                                      ELSE '目的地当地时间' END""",
                      export_cutoff="NULL::TIMESTAMP")
     ddl = (ddl.replace("CREATE OR REPLACE TABLE fct_order", "CREATE TEMP TABLE wms_orders")
            .replace("FROM 履约单明细", "FROM wms_raw").replace("LEFT JOIN fct_delivery_clock", "LEFT JOIN in_clock"))
@@ -165,7 +187,7 @@ def apply(records, *, actor, commit):
                 changed = new + updated
                 result = {"read": total, "new": new, "updated": updated, "verified": 0, "committed": False}
                 if changed:
-                    stage_orders(db)
+                    stage_orders(db, records)
                 if changed and commit:
                     actual = _apply_tables(db, {"orders": [changed]})
                     if actual["new_orders"] != new or actual["updated_orders"] != updated:
@@ -191,6 +213,8 @@ def apply(records, *, actor, commit):
                     pass
                 raise
     except (duckdb.IOException, duckdb.ConnectionException) as error:
+        if not any(key in str(error).lower() for key in ("lock", "different configuration")):
+            raise
         raise GatewayError("WMS_DB_BUSY", "履约库暂时正忙，请稍后重试。", 409) from error
 
 

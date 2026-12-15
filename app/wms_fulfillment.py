@@ -1,7 +1,10 @@
 """Fixed WMS fulfillment query. Keep recipient and free-text order fields out of storage."""
 from datetime import datetime, timedelta, timezone
 import asyncio
+import csv
+from functools import lru_cache
 import json
+from pathlib import Path
 import re
 
 from .ops_gateway import GatewayError, required_url, setting
@@ -28,11 +31,29 @@ ORDER_FIELDS = (
 ITEM_FIELDS = ("skuCode", "skuProductName", "categoryNameCn", "batchCode", "amount", "isCanceled")
 
 
+@lru_cache(maxsize=1)
+def postal_zones():
+    with (Path(__file__).resolve().parents[1] / "reference/us-postal-timezones.csv").open(encoding="utf8") as f:
+        return {r["postal_code"]: r["iana_zone"] for r in csv.DictReader(f)}
+
+
+def destination_zone(record):
+    # Discard address data at the boundary. Keep only the reference time zone.
+    address = record.get("address") or {}
+    if not isinstance(address, dict):
+        return None
+    country = str(record.get("countryCode") or address.get("country") or record.get("country")).strip().upper()
+    if country in ("US", "USA", "UNITED STATES", "美国"):
+        code = re.fullmatch(r"(\d{5})(?:-\d{4})?", str(address.get("postalCode") or "").strip())
+        if code:
+            return postal_zones().get(code[1])
+
+
 def project(record):
     items = record.get("performDetails")
     if not isinstance(items, list):
         raise ValueError("Missing WMS item details")
-    return {**{name: record.get(name) for name in ORDER_FIELDS},
+    return {**{name: record.get(name) for name in ORDER_FIELDS}, "destinationZone": destination_zone(record),
             "performDetails": [{name: item.get(name) for name in ITEM_FIELDS} for item in items]}
 
 
