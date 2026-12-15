@@ -1,4 +1,4 @@
-"""Insert bounded WMS orders into the hub's existing fulfillment tables."""
+"""Merge bounded WMS orders into the hub's existing fulfillment tables."""
 from contextlib import closing
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 
 from app import core
+from app.hub_writer import facts_writer, queue_alerts, refresh_scans
 from app.carrier_delivery import DELIVERED_BJ, DELIVERY_CLOCK, reporting_facts
 from app.order_time import wms_clock_basis
 from app.ops_gateway import GatewayError
@@ -79,12 +80,32 @@ def stage_items(con, rows):
     names = _fields(ITEM_COLUMNS)
     con.execute(f"CREATE TEMP TABLE wms_items AS SELECT {names} FROM 履约单明细 LIMIT 0")
     con.executemany(f"INSERT INTO wms_items VALUES ({','.join('?' for _ in ITEM_COLUMNS)})", rows)
+    # Refuse ambiguous mappings. Keep terminal states and later timestamps on replay.
+    if _one(con, """SELECT count(*) FROM wms_items i JOIN fct_order o USING (履约单号)
+                   WHERE o.平台 IS DISTINCT FROM i.平台 OR
+                   (o.订单号 IS NOT NULL AND i.订单号 IS NOT NULL AND o.订单号<>i.订单号)"""):
+        raise ValueError("WMS identity conflict")
     con.execute("""
-        CREATE TEMP TABLE in_items AS SELECT i.* FROM wms_items i
-        ANTI JOIN fct_order USING (履约单号)
-        ANTI JOIN 履约单明细 USING (履约单号)
+        CREATE TEMP TABLE eligible AS
+        SELECT DISTINCT i.履约单号 FROM wms_items i LEFT JOIN fct_order o USING (履约单号)
+        WHERE o.履约单号 IS NULL OR (
+          (o.状态 IS DISTINCT FROM '已取消' OR i.出库单状态='已取消')
+          AND (o.签收北京时间 IS NULL OR i.签收时间_ts>=o.签收北京时间)
+          AND (o.签出时间 IS NULL OR i.签出时间_ts>=o.签出时间 OR i.出库单状态='已取消'))
     """)
-    return _one(con, "SELECT count(DISTINCT 履约单号) FROM in_items")
+    if _one(con, """SELECT count(*) FROM eligible e SEMI JOIN 履约单明细 USING (履约单号)
+                   ANTI JOIN fct_order USING (履约单号)"""):
+        raise ValueError("WMS orphan items")
+    con.execute(f"""
+        CREATE TEMP TABLE in_items AS
+        WITH incoming AS (SELECT * FROM wms_items SEMI JOIN eligible USING (履约单号)),
+             existing AS (SELECT {names} FROM 履约单明细 SEMI JOIN eligible USING (履约单号)),
+             changed AS ((SELECT * FROM incoming EXCEPT ALL SELECT * FROM existing)
+                         UNION ALL (SELECT * FROM existing EXCEPT ALL SELECT * FROM incoming))
+        SELECT * FROM incoming SEMI JOIN changed USING (履约单号)
+    """)
+    return con.execute("""SELECT count(*) FILTER (WHERE o.履约单号 IS NULL), count(o.履约单号)
+        FROM (SELECT DISTINCT 履约单号 FROM in_items) i LEFT JOIN fct_order o USING (履约单号)""").fetchone()
 
 
 def stage_orders(con):
@@ -105,6 +126,12 @@ def stage_orders(con):
     ddl = (ddl.replace("CREATE OR REPLACE TABLE fct_order", "CREATE TEMP TABLE wms_orders")
            .replace("FROM 履约单明细", "FROM wms_raw").replace("LEFT JOIN fct_delivery_clock", "LEFT JOIN in_clock"))
     con.execute(ddl)
+    con.execute("""
+        UPDATE wms_orders w SET 目的国中文=o.目的国中文, C端承运商=o.C端承运商,
+            支付时间=coalesce(w.支付时间,o.支付时间), 订单号=coalesce(w.订单号,o.订单号),
+            平台订单号=coalesce(w.平台订单号,o.平台订单号)
+        FROM fct_order o WHERE w.履约单号=o.履约单号
+    """)
     reported = reporting_facts(con, "wms_orders", page_only=True)
     con.execute(f"""
         CREATE TEMP TABLE in_orders AS SELECT
@@ -113,6 +140,12 @@ def stage_orders(con):
              a.{DELIVERED_BJ} AS 统计妥投北京时间, NULL::TIMESTAMP AS analytics_pickup,
              NULL::TIMESTAMP AS analytics_online, '' AS analytics_state, '未识别' AS analytics_region
         FROM wms_orders o JOIN {reported} a USING (履约单号)
+    """)
+    con.execute("""
+        UPDATE in_orders s SET analytics_state=a.analytics_state, analytics_region=a.analytics_region,
+             analytics_pickup=CASE WHEN s.单号归一=a.单号归一 THEN a.analytics_pickup END,
+             analytics_online=CASE WHEN s.单号归一=a.单号归一 THEN a.analytics_online END
+        FROM fct_analytics a WHERE a.履约单号=s.履约单号
     """)
     for name, table in (("status", "trk_status"), ("events", "trk_event"), ("ledger", "sync_ledger")):
         con.execute(f"CREATE TEMP TABLE in_{name} AS SELECT * FROM {table} LIMIT 0")
@@ -123,23 +156,26 @@ def apply(records, *, actor, commit):
         raise GatewayError("WMS_WRONG_SITE", "站点履约库或操作库不可用。", 503)
     rows, total = item_rows(records)
     if not rows:
-        return {"read": 0, "new": 0, "verified": 0, "committed": False}
+        return {"read": 0, "new": 0, "updated": 0, "verified": 0, "committed": False}
     try:
-        with closing(duckdb.connect(str(core.DUCK_DB), read_only=not commit)) as db:
+        with (facts_writer() if commit else closing(core.duck())) as db:
             db.begin()
             try:
-                new = stage_items(db, rows)
-                result = {"read": total, "new": new, "verified": 0, "committed": False}
-                if new:
+                new, updated = stage_items(db, rows)
+                changed = new + updated
+                result = {"read": total, "new": new, "updated": updated, "verified": 0, "committed": False}
+                if changed:
                     stage_orders(db)
-                if new and commit:
-                    actual = _apply_tables(db, {"orders": [new]})
-                    if actual["new_orders"] != new or actual["updated_orders"]:
-                        raise ValueError("Unexpected WMS insert counts")
+                if changed and commit:
+                    actual = _apply_tables(db, {"orders": [changed]})
+                    if actual["new_orders"] != new or actual["updated_orders"] != updated:
+                        raise ValueError("Unexpected WMS merge counts")
                     verified = _one(db, """SELECT count(*) FROM wms_orders w JOIN fct_order f USING (履约单号)
                                         WHERE w.件数=f.件数 AND w.明细行数=f.明细行数""")
-                    if verified != new:
+                    if verified != changed:
                         raise ValueError("WMS fulfillment read-back did not match")
+                    refresh_scans(db, "in_orders")
+                    queue_alerts(db, "in_orders")
                     result.update(verified=verified, committed=True)
                     with core.ops() as ops:
                         ops.execute("BEGIN IMMEDIATE")
