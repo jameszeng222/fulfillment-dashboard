@@ -54,7 +54,9 @@ def sync_status(request: Request):
                 origin = int(datetime.fromisoformat(REPAIR_START[lane]).timestamp()*1000)
                 done = max(0, row["cursor_ms"]-origin)
                 row["percent"] = round(100*done/max(1,done+(row["due"] or 0)*1000), 1)
-    return {"tasks": tasks, "now": int(time())}
+    now = int(time())
+    heartbeat = next((r["success"] for r in tasks if r["job"] == "wms_worker"), None)
+    return {"tasks": tasks, "now": now, "worker": bool(heartbeat and 0 <= now - heartbeat < 150)}
 
 
 @router.post("/api/wms/fulfillment-sync")
@@ -131,12 +133,12 @@ async def step(lane, actor, now, request=None):
         if not numbers and row:
             numbers = await anyio.to_thread.run_sync(review_orders, start, end, "")
     else:
-        if end - cursor > 86400000:
-            raise GatewayError("WMS_GAP", "暂停超过一天，请从检查截至时间起手动按时段补齐缺口。", 409)
+        # Resume at the persisted cursor even across a multi-day outage. Each
+        # request still reads at most one hour including the overlap.
         behind = end - cursor
         start = cursor - 60000
         if behind > 2 * interval * 1000 or previous.get("state") == "failed":
-            end = cursor + window_size(previous, interval*1000, behind)
+            end = min(start + 3600000, cursor + window_size(previous, interval*1000, behind))
         else:
             end = min(end, cursor + interval * 1000)
     while True:
@@ -148,7 +150,7 @@ async def step(lane, actor, now, request=None):
             if error.code != "WMS_WINDOW_TOO_LARGE" or numbers is not None or end - cursor <= 1000:
                 raise
             end = cursor + (end - cursor) // 2
-            start = cursor
+            start = max(start, cursor - (end - cursor))
     if records is None:
         raise GatewayError("WMS_FORBIDDEN", "本站尚未获得 WMS 履约单工具授权。", 403)
     if request is not None:

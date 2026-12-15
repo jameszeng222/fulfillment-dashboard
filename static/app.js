@@ -6797,6 +6797,14 @@ function setupHubSync() {
   }
   async function refresh() {
     const data = await api('/api/wms/sync-status', {cache:'no-store'});
+    button.disabled = !!data.worker;
+    if (data.worker) {
+      active = false;
+      controls();
+      note.textContent = '后台调度在线，关闭本页后仍会检查。各任务执行结果见下表。';
+    } else if (!active) {
+      note.textContent = '未检测到后台 WMS 调度，可临时开启本页自动同步。';
+    }
     const rows = Object.fromEntries(data.tasks.map(row => [row.job,row]));
     for (const lane of lanes) {
       const live = rows['wms_' + lane], old = rows['repair_' + lane];

@@ -1,5 +1,6 @@
-"""Foreground site worker. No WMS calls. Run one instance under the managed launcher."""
+"""Single managed site worker. Enable WMS with --wms after checking site grants."""
 import argparse
+import asyncio
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -10,14 +11,38 @@ from app.hub_writer import exclusive, refresh_alerts
 from deploy.carrier_incremental import sync_tracking, sync_winit, sync_yunexpress, TRACK_BATCH
 
 
+def run_wms(lane):
+    from app.wms_fulfillment_api import step, progress_for, failure_summary
+    from app.ops_gateway import GatewayError
+
+    job = "wms_" + lane
+    try:
+        with exclusive("hub-wms"):
+            start = time()
+            try:
+                result = asyncio.run(step(lane, "hub-scheduler", start))
+            except Exception as error:
+                failure_summary(job, error)
+                hub_progress.record(job, start, 0, state="failed")
+                return 120
+            if result.get("waiting"):
+                return 60
+            return 2 if progress_for(job).get("due") else 60
+    except GatewayError as error:
+        if error.code == "SYNC_BUSY":
+            return 15
+        raise
+
+
 class Scheduler:
-    def __init__(self, limit):
+    def __init__(self, limit, *, wms=False):
         self.jobs = {
             "track17": (partial(sync_tracking, limit), 300),
             "yunexpress": (sync_yunexpress, 180),
             "alerts": (refresh_alerts, 60),
             **{"winit_" + k: (partial(sync_winit, k), v) for k, v in winit.SYNC_INTERVALS.items()},
         }
+        self.wms = wms
         self.previous = None
         self.stalled = 0
         self.rounds = 0
@@ -70,13 +95,28 @@ class Scheduler:
             if last.get(key, {}).get("state") in ("failed", "running"):
                 due[key] = 0
         running = {}
+        heartbeat = 0
+        if self.wms:
+            due.update({f"wms_{k}": 0 for k in ("created", "shipped", "signed", "review")})
         with ThreadPoolExecutor(max_workers=5) as pool:
             while True:
+                if self.wms and time() >= heartbeat:
+                    hub_progress.record("wms_worker", time(), 0)
+                    heartbeat = time() + 60
                 for job in list(running):
                     if running[job].done():
-                        due[job] = time() + running.pop(job).result()
+                        try:
+                            delay = running.pop(job).result()
+                        except Exception as error:
+                            print(job, "worker_error", type(error).__name__, flush=True)
+                            delay = 120
+                        due[job] = time() + delay
                 for job in sorted(due, key=due.get):
                     if job in running or time() < due[job]:
+                        continue
+                    if job.startswith("wms_"):
+                        if not any(k.startswith("wms_") for k in running):
+                            running[job] = pool.submit(run_wms, job[4:])
                         continue
                     # Slow outbound pages must not starve stock, age and fee refreshes.
                     # WinitClient.get still shares the same request pacing lock across workers.
@@ -91,12 +131,19 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--track-limit", type=int, choices=(160, 800, TRACK_BATCH), default=TRACK_BATCH)
     parser.add_argument("--once", choices=tuple(Scheduler(160).jobs))
+    parser.add_argument("--wms", action="store_true", help="Run WMS lanes in the same foreground scheduler")
     args = parser.parse_args()
+    if args.wms and args.once:
+        parser.error("--wms requires continuous scheduling")
+    if args.wms:
+        from app.ops_gateway import https_url, setting
+        if not https_url("OPS_SITE_MCP_URL") or not setting("OPS_SITE_MCP_KEY"):
+            parser.error("WMS requires the managed site MCP configuration")
     if not core.managed_hub_site() or not core.DUCK_DB.is_file() or not core.OPS_DB.is_file():
         raise SystemExit("managed_site_database_missing")
     winit.init_store()
     with exclusive("hub-scheduler"):
-        scheduler = Scheduler(args.track_limit)
+        scheduler = Scheduler(args.track_limit, wms=args.wms)
         if args.once:
             scheduler.run(args.once)
             if next(r for r in hub_progress.status() if r["job"] == args.once)["state"] != "ok":
