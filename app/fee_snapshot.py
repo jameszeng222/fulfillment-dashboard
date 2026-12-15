@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import duckdb
 
-from . import core
+from . import billing_worker, core
 
 
 LOG = logging.getLogger(__name__)
@@ -114,6 +114,6 @@ async def maintain():
         await asyncio.sleep(delay)
         delay = 45
         try:
-            await asyncio.to_thread(refresh)
-        except (duckdb.Error, OSError, sqlite3.Error) as error:
+            await asyncio.to_thread(billing_worker.run, "费用关联快照", refresh)
+        except (billing_worker.BillingWorkerUnavailable, duckdb.Error, OSError, sqlite3.Error) as error:
             LOG.warning("费用关联快照更新失败 (%s)", type(error).__name__)

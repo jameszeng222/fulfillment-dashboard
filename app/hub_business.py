@@ -39,6 +39,10 @@ def _tables(db):
     return {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
+def permitted(user, key):
+    return key in user["rights"] if "rights" in user else user["role"] in ACCESS[key]
+
+
 def capabilities(user):
     if not eligible(user):
         return {}
@@ -52,12 +56,12 @@ def capabilities(user):
         "inventory": REQUIRED_TABLES["inventory"] in tables,
         "fees": REQUIRED_TABLES["fees"] in tables,
     }
-    return {key: user["role"] in ACCESS[key] and available[key] for key in ACCESS}
+    return {key: permitted(user, key) and available[key] for key in ACCESS}
 
 
 def require_role(request, key):
     user = core.require_user(request)
-    if key not in ACCESS or user.get("preview") or user.get("openTest") or user["role"] not in ACCESS[key]:
+    if key not in ACCESS or user.get("preview") or user.get("openTest") or not permitted(user, key):
         raise HTTPException(403, "当前账号无此报表访问权限")
     return user
 

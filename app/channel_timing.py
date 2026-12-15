@@ -130,7 +130,7 @@ def _archive_transport_source(con, archive):
         return "SELECT tracking_no, scan_utc FROM archive_transport_scans"
 
 
-def online_scan_join(con, waybill="o.单号归一"):
+def online_scan_join(con, waybill="o.单号归一", *, scope=None):
     """Match by normalized waybill. Return a single China-time scan per waybill."""
     sources = []
     if core.columns(con, "trk_milestone"):
@@ -151,7 +151,10 @@ def online_scan_join(con, waybill="o.单号归一"):
             sources.append(source)
     if not sources:
         return "LEFT JOIN (SELECT NULL::TIMESTAMP AS start_at) scan ON false"
+    if scope not in (None, "carrier_scope", "in_orders", "alert_orders"):
+        raise ValueError("Invalid online scan scope")
+    restrict = f"SEMI JOIN {scope} i ON scans.tracking_no=i.单号归一" if scope else ""
     return f"""LEFT JOIN (
         SELECT tracking_no, min(scan_utc)::TIMESTAMP + INTERVAL '8 hours' AS start_at
-        FROM ({" UNION ALL ".join(sources)}) scans GROUP BY tracking_no
+        FROM ({" UNION ALL ".join(sources)}) scans {restrict} GROUP BY tracking_no
     ) scan ON scan.tracking_no={waybill}"""

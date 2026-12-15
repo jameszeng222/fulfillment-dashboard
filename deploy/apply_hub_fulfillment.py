@@ -237,9 +237,7 @@ def _apply_tables(con, files_meta: dict):
     con.execute(f"UPDATE {a.INFO} SET archive_version = ?", [channel_timing.transport_archive_version()])
 
     con.execute("CREATE TEMP TABLE track_scope AS SELECT o.* FROM fct_order o SEMI JOIN in_orders USING (履约单号)")
-    projection = tl.projection(con)
-    assert projection.count("FROM fct_order o") == 1
-    con.execute("CREATE TEMP TABLE next_track AS " + projection.replace("FROM fct_order o", "FROM track_scope o"))
+    con.execute("CREATE TEMP TABLE next_track AS " + tl.projection(con, orders="track_scope"))
     assert _one(con, "SELECT count(*) FROM next_track") == files_meta["orders"][0]
     con.execute(f"DELETE FROM {tl.TABLE} WHERE 履约单号 IN (SELECT 履约单号 FROM in_orders)")
     _insert(con, tl.TABLE, "next_track")

@@ -1,6 +1,10 @@
 """REST API：订单查询、预警处理、统计。"""
 from __future__ import annotations
 
+import json
+import re
+import time
+import anyio
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -45,8 +49,8 @@ def _revision():
 
 @router.get("/data-revision")
 def data_revision(request: Request):
-    core.require_reader(request)
-    return {"revision": _revision()}
+    user = core.require_reader(request)
+    return {"revision": _revision(), "accessRevision": user.get("accessRevision")}
 
 # ---------------------------------------------------------------- 认证
 
@@ -307,6 +311,77 @@ def list_orders(request: Request,
                        "rows": rows.to_dict("records")})
 
 
+def cached_drawer(db, number, warehouse, tracking):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='wms_drawer' AND type='table'").fetchone():
+        return None
+    row = db.execute("""SELECT fields, fetched FROM wms_drawer
+                        WHERE number=? AND warehouse=? AND tracking=?""",
+                     (number, warehouse, normalize_waybill(tracking))).fetchone()
+    if row:
+        return {"fields": json.loads(row["fields"]), "fetched": row["fetched"]}
+
+
+def drawer_scope(number):
+    con = core.duck()
+    try:
+        row = con.execute(f"""SELECT try_cast(创建日期 AS DATE),仓库,快递单号 FROM {core.active_facts()}
+                              WHERE 履约单号=? LIMIT 1""", [number]).fetchone()
+    finally:
+        con.close()
+    if not row or not row[0] or not row[1]:
+        raise HTTPException(404, "找不到可核对的履约单")
+    return row
+
+
+def drawer_user(request):
+    if not core.managed_hub_site():
+        raise HTTPException(404)
+    user = core.require_user(request)
+    if user.get("openTest") or "track" not in user.get("rights", ()):
+        raise HTTPException(403, "需要轨迹监控权限")
+    ops_auth.require_csrf(request, strict=True)
+    return user["username"]
+
+
+@router.post("/orders/{order_no}/wms-detail")
+async def wms_detail(order_no: str, request: Request, response: Response, refresh: bool = False):
+    from . import wms_fulfillment as wms
+    response.headers["Cache-Control"] = "private, no-store"
+    actor = drawer_user(request)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,64}", order_no):
+        raise HTTPException(422, "履约单号格式无效")
+    day, warehouse, tracking = await anyio.to_thread.run_sync(drawer_scope, order_no)
+    with core.ops() as db:
+        old = cached_drawer(db, order_no, warehouse, tracking)
+    if old and time.time() - old["fetched"] < (10 if refresh else 900):
+        return old
+    start = int(datetime.combine(day, datetime.min.time(), tzinfo=wms.BEIJING).timestamp()*1000)
+    try:
+        result = await wms.fetch(start, start+86399999, numbers=[order_no], drawer=True)
+    except Exception:
+        raise HTTPException(502, "WMS 暂时无法查询，请稍后重试") from None
+    if not result:
+        raise HTTPException(503, "站点暂未获得 WMS 履约单查询权限")
+    wh, waybill, fields = result
+    if wh != warehouse or normalize_waybill(waybill) != normalize_waybill(tracking):
+        raise HTTPException(409, "WMS 仓库或运单号与本站不一致，未写入")
+    if not fields:
+        raise HTTPException(404, "WMS 暂无可补充字段")
+    if drawer_user(request) != actor:
+        raise HTTPException(403)
+    now = int(time.time())
+    with core.ops() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS wms_drawer(
+            number TEXT PRIMARY KEY, warehouse TEXT NOT NULL, tracking TEXT NOT NULL,
+            fields TEXT NOT NULL, fetched INTEGER NOT NULL)""")
+        prior = cached_drawer(db, order_no, warehouse, tracking)
+        merged = {**(prior["fields"] if prior else {}), **fields}
+        db.execute("INSERT OR REPLACE INTO wms_drawer VALUES (?,?,?,?,?)",
+                   (order_no, warehouse, normalize_waybill(tracking), json.dumps(merged, ensure_ascii=False), now))
+    return {"fields": merged, "fetched": now}
+
+
 @router.get("/orders/{order_no}")
 def order_detail(order_no: str, request: Request, q: str = ""):
     preview = core.require_reader(request)["preview"]
@@ -426,6 +501,9 @@ def order_detail(order_no: str, request: Request, q: str = ""):
         })
 
     with core.ops() as o:
+        drawer = cached_drawer(o, order_no, detail.get("仓库"), detail.get("快递单号")) if core.managed_hub_site() else None
+        if drawer:
+            detail.update(drawer["fields"])
         notes = [dict(r) for r in o.execute(
             "SELECT ts, actor, body FROM order_notes WHERE order_no=? ORDER BY ts DESC",
             (order_no,)).fetchall()]
@@ -435,7 +513,7 @@ def order_detail(order_no: str, request: Request, q: str = ""):
                 ORDER BY coalesce(a.handle_at, a.cleared_at, a.synced_at) DESC NULLS LAST, a.rule""",
             (order_no,)).fetchall()]
 
-    return core.clean({"order": detail, "skus": skus, "milestones": milestones, "events": events,
+    return core.clean({"order": detail, "wmsFetched": drawer["fetched"] if drawer else None, "skus": skus, "milestones": milestones, "events": events,
                        "eventSource": event_source,
                        "verification": verification,
                        "notes": notes, "alerts": alerts})

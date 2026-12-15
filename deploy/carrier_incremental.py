@@ -1,78 +1,42 @@
-"""Run small, independent carrier batches against the managed hub databases."""
+"""Run bounded, independent carrier batches against the managed hub databases."""
 import argparse
+from time import sleep
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
+from collections import Counter
 import json
 import os
 
-import duckdb
-
-import track17
+from app.hub_writer import exclusive, facts_writer, queue_alerts, refresh_scans
+from rolling_update import track_batches, apply_track_batch
 from app import core, track_lookup, tracking_freshness, tracking_sync, winit_sync, yunexpress
 from app.carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, DELIVERY_CLOCK, DELIVERY_SOURCE, reporting_facts
 
-TRACK_BATCH = 20
-YUN_BATCH = 8
+TRACK_BATCH = 4000
+YUN_BATCH = 48
 WINIT_ROW_LIMIT = 25000
 
 
-def track_candidates():
-    with closing(core.duck()) as db:
-        checks = tracking_freshness.TABLE
-        join = f"LEFT JOIN {checks} v ON v.number=t.单号" if core.columns(db, checks) else ""
-        checked = "greatest(t.查询时间,v.checked_at)" if join else "t.查询时间"
-        return dict(db.execute(f"""
-            WITH cutoff AS (SELECT max(签出时间) - INTERVAL '21 days' AS start_at FROM fct_order)
-            SELECT t.单号,t.carrier FROM trk_status t {join}
-            WHERE t.carrier > 0 AND t.是否签收 IS DISTINCT FROM TRUE
-              AND coalesce({checked},TIMESTAMP '2000-01-01') < localtimestamp - INTERVAL '110 minutes'
-              AND EXISTS (SELECT 1 FROM fct_order o, cutoff
-                          WHERE o.单号归一=t.单号 AND o.签出时间>=cutoff.start_at
-                            AND o.状态 IS DISTINCT FROM '已取消')
-            ORDER BY {checked} NULLS FIRST,t.单号 LIMIT ?
-        """, [TRACK_BATCH]).fetchall())
-
-
-def write_tracks(candidates, accepted):
-    counts = {"updated": 0, "new_events": 0}
-    if not candidates:
-        return counts
-    with closing(duckdb.connect(str(core.DUCK_DB))) as db:
+def write_tracks(by_number, batch, totals):
+    numbers = batch[0]
+    with facts_writer() as db:
         db.begin()
         try:
-            now = datetime.now()
-            checks = [(number, carrier, now, None, "read_error", None, None)
-                      for number, carrier in candidates.items() if number not in accepted]
-            event_count = sum(len(group.get("events") or []) for row in accepted.values()
-                              for group in ((row.get("track_info") or {}).get("tracking") or {}).get("providers") or [])
-            if event_count > 2500:
-                raise ValueError("17TRACK response exceeded the batch event limit")
-            for number, entry in accepted.items():
-                info = entry.get("track_info") or {}
-                latest = track17._stored_utc(info.get("latest_event") or {})
-                status = (info.get("latest_status") or {}).get("status")
-                old = db.execute(
-                    "SELECT 最新事件时间,是否签收,carrier FROM trk_status WHERE 单号=?", [number]
-                ).fetchone()
-                if not old or old[1] or int(entry["carrier"]) != old[2] or not status:
-                    continue
-                if old[0] and (not latest or latest < old[0]):
-                    checks.append((number, old[2], now, None, "older", None, None))
-                    continue
-                before = db.execute("SELECT count(*) FROM trk_event WHERE 单号=?", [number]).fetchone()[0]
-                track17.save_one(db, entry)
-                after = db.execute("SELECT count(*) FROM trk_event WHERE 单号=?", [number]).fetchone()[0]
-                counts["new_events"] += after - before
-                counts["updated"] += 1
-                checks.append((number, old[2], now, now if latest else None,
-                               "verified" if latest else "empty", None, None))
-            if checks:
-                tracking_freshness.save_checks(db, checks)
+            # A newer push arriving during the network request must win.
+            latest = db.execute("""
+                SELECT 单号,carrier,最新事件时间,状态 FROM trk_status
+                WHERE 单号 IN (SELECT unnest(?::VARCHAR[]))
+            """, [numbers]).fetchall()
+            for number, carrier, event, status in latest:
+                row = by_number[number]
+                by_number[number] = (*row[:2], carrier, event, status, row[-1])
+            checked = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+            apply_track_batch(db, by_number, batch, totals, checked_at=checked)
             db.execute("""
                 CREATE TEMP TABLE carrier_scope AS SELECT * FROM fct_order
                 WHERE 单号归一 IN (SELECT unnest(?::VARCHAR[]))
-            """, [list(candidates)])
-            projection = track_lookup.projection(db).replace("FROM fct_order o", "FROM carrier_scope o")
+            """, [numbers])
+            projection = track_lookup.projection(db, orders="carrier_scope")
             db.execute("CREATE TEMP TABLE next_lookup AS " + projection)
             db.execute(f"DELETE FROM {track_lookup.TABLE} USING next_lookup n "
                        f"WHERE {track_lookup.TABLE}.履约单号=n.履约单号")
@@ -82,52 +46,84 @@ def write_tracks(candidates, accepted):
             assignments = ",".join(f"{field}=n.{field}" for field in columns)
             db.execute(f"UPDATE fct_analytics a SET {assignments} FROM {measured} n "
                        "WHERE n.履约单号=a.履约单号")
+            refresh_scans(db, "carrier_scope")
+            queue_alerts(db, "carrier_scope")
             db.commit()
         except BaseException:
             db.rollback()
             raise
-    return counts
 
 
-def sync_tracking():
+def sync_tracking(limit=TRACK_BATCH):
+    if not 1 <= limit <= TRACK_BATCH:
+        raise ValueError("Invalid tracking batch limit")
     token = os.environ.get("TRACK17_TOKEN", "").strip()
     if not token:
         raise RuntimeError("missing Track17 config")
-    run_id = tracking_sync.begin_poll()
-    try:
-        candidates = track_candidates()
-        accepted, rejected = track17.get_trackinfo(token, candidates) if candidates else ({}, {})
-        result = {"queried": len(candidates), "with_events": sum(
-            any(group.get("events") for group in ((row.get("track_info") or {}).get("tracking") or {}).get("providers") or [])
-            for row in accepted.values()), "rejected": len(rejected), **write_tracks(candidates, accepted)}
-    except Exception:
+    with exclusive("hub-track17"):
+        run_id = tracking_sync.begin_poll()
+        try:
+            with closing(core.duck()) as db:
+                candidates = tracking_freshness.candidates(db, limit)
+            by_number = {row[0]: row[1:] for row in candidates}
+            totals = Counter()
+            for batch in track_batches(candidates, token):
+                numbers, registered, found, failed, pending = batch
+                for offset in range(0, len(numbers), 80):
+                    group = numbers[offset:offset+80]
+                    write_tracks(by_number, (group, registered, found, failed, pending), totals)
+                    # Give waiting report readers a turn before reacquiring the DuckDB file.
+                    sleep(.8)
+            with closing(core.duck()) as db:
+                overdue = tracking_freshness.coverage(db)["overdueAttempts"]
+            result = {"queried": len(candidates), "overdue": overdue,
+                      **{k: totals[k] for k in ("accepted", "with_events", "verified", "unmatched",
+                                                "empty", "read_error", "carrier_conflict", "older")}}
+            if candidates and totals["read_error"] == len(candidates):
+                raise RuntimeError("Tracking requests failed")
+        except Exception:
+            with core.ops() as db:
+                tracking_sync.finish_poll(db, run_id, "failed", {"reason": "carrier_sync_failed"})
+            raise
         with core.ops() as db:
-            tracking_sync.finish_poll(db, run_id, "failed", {"reason": "carrier_sync_failed"})
-        raise
-    with core.ops() as db:
-        tracking_sync.finish_poll(db, run_id, "ok", result)
-    return result
+            tracking_sync.finish_poll(db, run_id, "ok", result)
+        return result
 
 
 def sync_yunexpress():
     if not all(os.environ.get("YUNEXPRESS_" + key) for key in ("APP_ID", "APP_SECRET", "SOURCE_KEY")):
         raise RuntimeError("missing YunExpress config")
     return {"checked": yunexpress.sync_batch(yunexpress.Client(yunexpress.load_config()),
-                                             YUN_BATCH, recent_days=14)}
+                                             YUN_BATCH, recent_days=30)}
 
 
-def sync_winit():
-    winit_sync.record_periodic_start("fees")
+def sync_winit(dataset="fees"):
+    from app.winit import SYNC_INTERVALS
+    interval = SYNC_INTERVALS[dataset]
+    winit_sync.record_periodic_start(dataset)
     try:
-        winit_sync.refresh("fees", 2, fee_row_limit=WINIT_ROW_LIMIT)
+        days = {"fees": 2, "outbounds": 7, "age": 3}.get(dataset)
+        if dataset == "age":
+            with core.ops() as db:
+                row = db.execute("SELECT snapshot_day FROM winit_sync_state WHERE dataset='age'").fetchone()
+            if row and row[0]:
+                today = datetime.now(timezone(timedelta(hours=8))).date()
+                days = min(7, max(3, (today-datetime.fromisoformat(row[0]).date()).days-1))
+        winit_sync.refresh(dataset, days,
+                           fee_row_limit=WINIT_ROW_LIMIT)
     except Exception:
-        winit_sync.record_periodic_finish("fees", "retrying", 7200)
+        winit_sync.record_periodic_finish(dataset, "retrying", 120)
         raise
-    winit_sync.record_periodic_finish("fees", "ok", 7200)
+    winit_sync.record_periodic_finish(dataset, "ok", interval)
     with core.ops() as db:
-        day_rows = db.execute("SELECT day,rows FROM winit_sync_day WHERE dataset='fees' "
-                              "ORDER BY day DESC LIMIT 2").fetchall()
-    return {"days": [list(row) for row in day_rows]}
+        if dataset == "stock":
+            processed = db.execute("""SELECT count(*) FROM winit_stock
+                WHERE day=(SELECT snapshot_day FROM winit_sync_state WHERE dataset='stock')""").fetchone()[0]
+        else:
+            processed = db.execute("""SELECT sum(rows) FROM winit_sync_day
+                WHERE dataset=? AND attempted_at>=(SELECT started_at FROM winit_periodic_sync WHERE dataset=?)""",
+                (dataset, dataset)).fetchone()[0]
+    return {"dataset": dataset, "processed": processed or 0}
 
 
 def main():

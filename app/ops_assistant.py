@@ -251,7 +251,7 @@ class Prompt(BaseModel):
 @router.get("/api/ops/assistant")
 def assistant_me(request: Request):
     user = authorize(request)
-    inventory = hub_business.eligible(user) and user["role"] in hub_business.ACCESS["inventory"]
+    inventory = hub_business.eligible(user) and hub_business.permitted(user, "inventory")
     return {"user": user, "features": configured(), "inventoryLookup": inventory,
             "quotaRequestUrl": https_url("OPS_QUOTA_REQUEST_URL"),
             "csrf": core.csrf_token(request.cookies[core.SESSION_COOKIE])}

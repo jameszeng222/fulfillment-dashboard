@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>站内权限 · 履约监控系统</title>
+<title>账号与权限 · 履约监控系统</title>
 <link rel="stylesheet" href="/static/app.css">
 <style>
-  .access {max-width:860px;margin:32px auto;padding:0 16px;display:grid;gap:16px}
+  .access {max-width:980px;margin:32px auto;padding:0 16px;display:grid;gap:16px}
   .access-head,.access-form,.access-row,.access-actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   .access-head,.access-row {justify-content:space-between}
   .access .card {padding:20px}
@@ -20,6 +20,56 @@
   .access-meta {color:var(--ink2);margin-top:4px}
   .access-actions select {padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
   .access .err {color:var(--bad);min-height:0}
+  .access [hidden]{display:none!important}
+  .access .matrix{overflow:auto;margin-top:16px}
+  .matrix table{width:100%;min-width:560px;border-collapse:collapse;font-size:14px}
+  .matrix th,.matrix td{padding:12px 10px;text-align:center;border-bottom:1px solid var(--line)}
+  .matrix th:first-child{text-align:left}
+  .matrix thead th{background:rgba(95,127,155,.08)}
+  .access{grid-template-columns:minmax(0,1fr)}
+  .access .card{min-width:0;border-radius:12px;box-shadow:0 2px 4px #00000005}
+  .access [hidden]{display:none!important}
+  #ownRights div,.save-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+  #ownRights b{font-size:13px;margin-right:6px}
+  #ownRights span{border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:13px}
+  .matrix th{font-weight:500}
+  .matrix td{padding:0}
+  .matrix input[type=checkbox]{display:block;margin:auto;width:17px;height:17px;cursor:pointer;accent-color:var(--ink)}
+  .matrix label{display:grid;place-items:center;min-height:44px;cursor:pointer}
+  .matrix .group th{font-size:12px;color:var(--ink2);background:var(--surface-muted)}
+  .matrix tr:hover td{background:var(--surface-muted)}
+  .save-bar{justify-content:flex-end;position:sticky;bottom:0;background:var(--card);padding:12px 0 4px}
+  #policyState{margin-right:auto;color:var(--ink2);font-size:13px}
+  .access .btn{display:inline-flex;align-items:center;justify-content:center;min-height:36px;border-radius:7px}
+  .access .btn:not(.ghost){background:var(--ink);color:var(--card)}
+  .access .btn:disabled{opacity:.45;cursor:default}
+  .access .role-badge{border-radius:14px;padding:4px 12px;background:#e5f2ff;color:#164f8c;font-size:14px}
+  .access #currentAccess{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .access .access-actions{gap:8px}
+  .access .access-form input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--line)}
+  .access .access-row{gap:14px}
+  .access h1,.access h2{letter-spacing:.01em}
+  @media(max-width:620px){.access{margin-top:16px;padding:0 10px}.access .card{padding:14px}.matrix th:first-child{position:sticky;left:0;background:var(--card,#fff)}}
+  .ledger-tools,.ledger-head,.ledger-pages,.ledger-summary{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .ledger-head,.ledger-pages{justify-content:space-between}
+  .ledger-head h2{margin:0}
+  .ledger-tools select{background:var(--card);border:1px solid var(--line);border-radius:7px;height:36px;padding:0 10px;color:var(--ink)}
+  .ledger-tools label{display:flex;align-items:center;gap:6px}
+  .ledger-tools input{width:16px;height:16px;accent-color:var(--ink)}
+  .ledger-entry{padding:16px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  .ledger-summary strong{font-size:15px}
+  .ledger-summary .btn{margin-left:auto}
+  .ledger-entry .grant{display:flex;align-items:baseline;gap:8px;line-height:1.8;margin-top:6px}
+  .ledger-entry .grant b{font-weight:500;color:var(--ink2);flex:none}
+  .ledger-entry p{font-size:13px}
+  .ledger-pages{padding-top:12px;border-top:1px solid var(--line)}
+  .request-text{display:block;box-sizing:border-box;width:100%;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0;resize:vertical}
+  .request-text:focus{outline:2px solid var(--ink);outline-offset:2px}
+  .request-line{white-space:pre-wrap;overflow-wrap:anywhere}
+  .access .request-fail{color:#be3434}
+  .request-actions{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+  .request-actions select{margin-right:auto;max-width:100%}
+  .request-actions .btn.ghost{color:#be3434}
 </style>
 </head>
 <body>
@@ -31,43 +81,72 @@
   <section class="card" aria-labelledby="currentHeading">
     <h2 id="currentHeading">当前账号</h2>
     <p id="currentAccess" role="status">正在加载…</p>
-    <p>申请调整角色时，请将本站账号编号提供给负责授权的管理员。编号不是密码，也不能用于登录。</p>
+    <div id="ownRights"></div>
+    <p id="roleHint">如需调整权限，请将上方账号编号提供给管理员。</p>
+  </section>
+  <section class="card" id="applications" hidden>
+    <div class="ledger-head">
+      <h2 id="applicationHeading">权限申请</h2>
+      <button class="btn ghost" type="button" id="refreshRequests">刷新</button>
+    </div>
+    <form id="applyForm" hidden>
+      <label for="reason">需要哪些功能？请说明使用场景，不要填写密码或客户资料。</label>
+      <textarea class="request-text" id="reason" required maxlength="500" rows="3" placeholder="例如，需要在轨迹监控中处理预警和添加跟进备注。"></textarea>
+      <button class="btn" type="submit">提交申请</button>
+    </form>
+    <p id="requestStatus" role="status"></p>
+    <div id="requestItems"></div>
+    <div class="ledger-pages" id="requestPages" hidden>
+      <button class="btn ghost" id="requestPrev">上一页</button>
+      <span id="requestPage"></span>
+      <button class="btn ghost" id="requestNext">下一页</button>
+    </div>
+  </section>
+  <section class="card" id="ledger" aria-labelledby="ledgerTitle" hidden>
+    <div class="ledger-head">
+      <h2 id="ledgerTitle">权限分配记录</h2>
+      <div class="ledger-tools">
+        <select id="ledgerMode" aria-label="查看方式"><option value="accounts">按账号查看</option><option value="history">变更历史</option></select>
+        <label><input type="checkbox" id="ledgerMine">我分配过的</label>
+        <button class="btn ghost" type="button" id="ledgerRefresh">刷新</button>
+      </div>
+    </div>
+    <p>仅列出有角色变更记录的中枢账号。当前权限按最新角色规则显示，时间为北京时间。</p>
+    <p id="ledgerStatus" role="status"></p>
+    <div id="ledgerList"></div>
+    <div class="ledger-pages" id="ledgerPages" hidden>
+      <button type="button" class="btn ghost" id="ledgerPrev">上一页</button>
+      <span id="ledgerPage"></span>
+      <button type="button" class="btn ghost" id="ledgerNext">下一页</button>
+    </div>
   </section>
   <section class="card" id="manageAccess" aria-labelledby="manageHeading" hidden>
-    <h2 id="manageHeading">分配站内角色</h2>
-    <p>先在智能中枢给同事开通本站访问权限。请同事登录一次，在「我的权限」查看本站账号编号；再在这里按编号查找并分配角色。</p>
-    <p>只管理已登录建档的中枢站内账号。变更即时生效并保留审计记录，不影响中枢平台权限或 Cloudflare 站点。</p>
+    <h2 id="manageHeading">查找同事并分配角色</h2>
+    <p>同事需要先在智能中枢开通访问权限并登录一次。输入完整显示名，或使用对方「我的权限」页上的编号。</p>
     <form class="access-form" id="accountSearch" autocomplete="off">
       <div class="field">
-        <label for="accountQuery">完整显示名或本站账号编号（例如 #123）</label>
-        <input id="accountQuery" required maxlength="120">
+        <label for="accountQuery">显示名或账号编号</label>
+        <input id="accountQuery" placeholder="输入完整显示名或 #123" required maxlength="120">
       </div>
-      <button class="btn" type="submit">查询账号</button>
+      <button class="btn" type="submit">查找账号</button>
     </form>
-    <p id="searchNotice" role="status"></p>
+    <p id="searchNotice" role="status">选择新角色后确认保存，权限立即生效。不能修改自己的角色。</p>
     <div id="matchedAccounts"></div>
-    <section id="carrierImportSection" hidden>
-      <h2>物流数据增量导入</h2>
-      <p>上传本站批准的万邑通、云途和 17TRACK 数据包。下一次受管启动时写入数据库，完成后可在这里核对行数和金额。</p>
-      <form id="carrierImportForm" class="access-form">
-        <label>迁移包 <input type="file" id="carrierBundle" accept=".zip" required></label>
-        <button class="btn" type="submit">上传数据包</button>
-        <button class="btn ghost" id="refreshCarrierImport" type="button">查看导入结果</button>
-      </form>
-      <p id="carrierImportStatus" role="status"></p>
-      <pre id="carrierImportResult" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-    </section>
   </section>
   <p class="err" id="accessError" role="alert" hidden></p>
-  <section class="card" aria-labelledby="rolesHeading">
-    <h2 id="rolesHeading">角色说明</h2>
-    <p><strong>本站管理员</strong>：拥有全部站内业务权限，并可分配角色。</p>
-    <p><strong>物流部</strong>：拥有和本站管理员相同的业务权限，包括处理预警、备注、归档、导出，以及维护渠道分组、轨迹规则、业务预警规则和渠道 SLA；不能分配角色。</p>
-    <p><strong>客服、运营</strong>：可处理预警、写备注、归档和导出；不能修改渠道分组、规则或 SLA，也不能分配角色。</p>
-    <p><strong>只读</strong>：可查看报表和单据明细；不能编辑业务记录、修改配置或使用站内导出。</p>
-    <p>轨迹和预警明细仅导出符合条件的当前页；需先筛选一个月、31 天以内的周次或起止日期，必要时再缩小范围。角色不改变业务数据的查看范围。</p>
+  <section class="card" id="matrixCard" aria-labelledby="rolesHeading" hidden>
+    <h2 id="rolesHeading">角色权限对照</h2>
+    <p>勾选可见模块和允许的操作。操作仅在对应模块内可用。账号与权限管理始终仅限管理员。</p>
+    <div class="matrix"><table aria-label="角色与可用功能">
+      <thead><tr id="roleColumns"></tr></thead>
+      <tbody id="roleMatrix"></tbody>
+    </table></div>
+    <div class="save-bar"><span id="policyState" role="status"></span>
+      <button class="btn ghost" id="undoPolicy" disabled>撤销更改</button>
+      <button class="btn" id="savePolicy" disabled>保存权限</button>
+    </div>
   </section>
 </main>
-<script src="/static/permissions.js?v=carrier-import-2" defer></script>
+<script src="/static/permissions.js?v=requests-20261214-1" defer></script>
 </body>
 </html>

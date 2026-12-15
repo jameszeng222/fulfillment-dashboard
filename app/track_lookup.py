@@ -14,20 +14,25 @@ LABELS = {
 }
 
 
-def projection(con):
+def projection(con, *, orders="fct_order"):
+    if orders not in ("fct_order", "carrier_scope", "track_scope"):
+        raise ValueError("Invalid tracking scope")
     tracking, missing, archive = tracking_archive.sources(con)
     fields = core.columns(con, "trk_event")
     checks = tracking_freshness.TABLE
     if not core.columns(con, checks):
         checks = "(SELECT NULL::VARCHAR AS number, NULL::VARCHAR AS outcome WHERE FALSE)"
     abnormal = 'o.WMS签收异常' if 'WMS签收异常' in core.columns(con, 'fct_order') else 'FALSE'
+    events = "trk_event"
+    if orders != "fct_order":
+        events += f" SEMI JOIN {orders} ON 单号=单号归一"
     if "运输商代码" in fields:
-        counts = "SELECT 单号,运输商代码,count(*) AS n FROM trk_event GROUP BY 1,2"
+        counts = f"SELECT 单号,运输商代码,count(*) AS n FROM {events} GROUP BY 1,2"
         event_join = """LEFT JOIN native_counts e ON e.单号=o.单号归一 AND e.运输商代码=coalesce(t.carrier,0)
                         LEFT JOIN native_counts u ON u.单号=o.单号归一 AND u.运输商代码 IS NULL"""
         event_count = "coalesce(e.n,0)+coalesce(u.n,0)"
     elif fields:
-        counts = "SELECT 单号,count(*) AS n FROM trk_event GROUP BY 1"
+        counts = f"SELECT 单号,count(*) AS n FROM {events} GROUP BY 1"
         event_join = "LEFT JOIN native_counts e ON e.单号=o.单号归一"
         event_count = "coalesce(e.n,0)"
     else:
@@ -53,7 +58,7 @@ def projection(con):
                         WHEN o.已签收=1 THEN 'signed_unstored'
                         WHEN o.签出时间 IS NOT NULL THEN 'shipped_unstored'
                         ELSE 'other_unstored' END AS 覆盖
-            FROM fct_order o LEFT JOIN {tracking} t ON t.单号=o.单号归一
+            FROM {orders} o LEFT JOIN {tracking} t ON t.单号=o.单号归一
             LEFT JOIN {missing} m ON m.单号=o.单号归一
             LEFT JOIN {archive} h ON h.履约单号=o.履约单号 AND h.单号=o.单号归一
             LEFT JOIN {checks} v ON v.number=o.单号归一

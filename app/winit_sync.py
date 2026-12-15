@@ -171,6 +171,12 @@ class WinitClient:
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError(f"{action} 缺少分页明细。")
             seen += len(rows)
+            if core.managed_hub_site():
+                # Never continue a partial, unexpectedly large snapshot.
+                remaining = getattr(self, "_hub_remaining", 50000)
+                if max(len(rows), (total or 0) - seen + len(rows)) > remaining:
+                    raise ValueError("万邑通本次增量超过限制，请核对同步范围。")
+                self._hub_remaining = remaining - len(rows)
             if not rows:
                 if total is not None and seen < total:
                     raise ValueError(f"{action} 的分页记录不完整。")
@@ -253,6 +259,13 @@ def sync_fees(client, days, *, row_limit=None):
 
 def sync_outbounds(client, days):
     for day in days:
+        if core.managed_hub_site():
+            # A day is checkpointed in the same transaction as its package links.
+            with core.ops() as db:
+                if db.execute("""SELECT 1 FROM winit_sync_day WHERE dataset='outbounds'
+                        AND day=? AND rows IS NOT NULL AND julianday(attempted_at)>julianday('now','-5 hours')""",
+                        (str(day),)).fetchone():
+                    continue
         rows = list(client.pages("queryOutboundOrderList",
                                  {"dateOrderedStartDate": str(day), "dateOrderedEndDate": str(day)}, "outbounds"))
         with core.ops() as db:
