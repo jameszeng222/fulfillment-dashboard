@@ -276,12 +276,18 @@ def sync_outbounds(client, days):
                 packages = row.get("packageList") or []
                 if not packages:
                     packages = [{"packageNum": "", "trackingNos": [row.get("trackingNo")]}]
+                # A partial page may temporarily omit tracking for a known package.
+                # Never infer a link from a different package or an ambiguous history.
+                previous = dict(db.execute("""SELECT package, min(tracking) FROM winit_package
+                    WHERE outbound=? AND package<>'' AND tracking<>'' GROUP BY package
+                    HAVING count(DISTINCT tracking)=1""", (document,)))
                 db.execute("DELETE FROM winit_package WHERE outbound=?", (document,))
                 for package in packages:
                     name = text(package, "packageNum").upper()
                     numbers = package.get("trackingNos") or [row.get("trackingNo") if len(packages) == 1 else None]
+                    links = {normalized(number) for number in numbers} - {""}
                     db.executemany("INSERT OR IGNORE INTO winit_package VALUES (?,?,?)",
-                                   [(document, name, normalized(number)) for number in numbers])
+                                   [(document, name, value) for value in links or {previous.get(name, "")}])
             record_day(db, "outbounds", day, len(rows))
             mark_success(db, "outbounds", day)
 
