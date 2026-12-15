@@ -4,3 +4,4 @@ pydantic>=2.6
 duckdb>=1.0
 pandas>=2.2
 openpyxl>=3.1,<4
+mcp>=1.30,<2
