@@ -57,7 +57,7 @@ def project(record):
             "performDetails": [{name: item.get(name) for name in ITEM_FIELDS} for item in items]}
 
 
-def result_page(result, page):
+def result_page(result, page, *, limit=MAX_ORDERS):
     if result.isError:
         raise GatewayError("WMS_QUERY_FAILED", "WMS 查询失败，请核对站点授权和所选时间。")
     payload = result.structuredContent
@@ -68,8 +68,8 @@ def result_page(result, page):
     data = payload["data"]
     total = int(data["totalCount"])
     records = data["records"]
-    if total > MAX_ORDERS:
-        raise GatewayError("WMS_WINDOW_TOO_LARGE", "该时段超过 400 单，请缩短时间范围。", 422)
+    if total > limit:
+        raise GatewayError("WMS_WINDOW_TOO_LARGE", "该时段超过批量上限，请缩短时间范围。", 422)
     if total < 0 or not isinstance(records, list) or int(data["pageNo"]) != page:
         raise ValueError("Invalid WMS pagination")
     if len(records) != min(PAGE_SIZE, max(0, total - (page - 1) * PAGE_SIZE)):
@@ -126,7 +126,7 @@ async def discover_orders(session):
     raise GatewayError(code, message, 403)
 
 
-async def fetch(start, end, lane="created", numbers=None, *, drawer=False):
+async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False):
     url = required_url("OPS_SITE_MCP_URL")
     key = setting("OPS_SITE_MCP_KEY")
     if not key:
@@ -147,7 +147,7 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False):
 
     failure = None
     try:
-        with anyio.fail_after(20 if drawer else 240):
+        with anyio.fail_after(20 if drawer else (1800 if dense else 240)):
             async with httpx.AsyncClient(headers={"Authorization": "Bearer " + key},
                                          event_hooks={"response": [check_response]},
                                          timeout=75, follow_redirects=False) as client:
@@ -159,7 +159,7 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False):
                         matched = await discover_orders(session)
                         if drawer:
                             return await read_drawer(session, matched, start, end, numbers)
-                        return await read_window(session, start, end, lane, numbers, matched)
+                        return await read_window(session, start, end, lane, numbers, matched, dense=dense)
     except* GatewayError as errors:
         failure = errors.exceptions[0]
         while isinstance(failure, BaseExceptionGroup):
@@ -177,16 +177,19 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False):
     raise failure from None
 
 
-async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL):
+async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL, *, dense=False):
     if not is_order_tool(tool):
         raise GatewayError("WMS_FORBIDDEN", "未授权的履约工具。", 403)
+    if dense and (numbers is not None or not 0 <= end-start < 120000):
+        raise ValueError("Dense mode requires a bounded event interval")
+    limit = 12000 if dense else MAX_ORDERS
     clock = CLOCKS[lane]
     params = {clock + "Start": start, clock + "End": end, "pageSize": PAGE_SIZE}
     if numbers is not None:
         if not 1 <= len(numbers) <= PAGE_SIZE:
             raise ValueError("Invalid review size")
         params["performOrderNoList"] = numbers
-    total, orders = result_page(await session.call_tool(tool, {**params, "pageNo": 1}), 1)
+    total, orders = result_page(await session.call_tool(tool, {**params, "pageNo": 1}), 1, limit=limit)
     # Only page the current bounded window. Validate every page before committing.
     pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
     async def read_page(page):
@@ -198,21 +201,27 @@ async def read_window(session, start, end, lane="created", numbers=None, tool=TO
                 raise
             await asyncio.sleep(1)
             reply = await session.call_tool(tool, {**params, "pageNo": page})
-        count, records = result_page(reply, page)
+        count, records = result_page(reply, page, limit=limit)
         if count != total:
             raise GatewayError("WMS_CHANGED", "本时段单量有变化，将重新核对。", 409)
         return records
 
+    item_count = sum(len(r["performDetails"]) for r in orders)
     for first in range(2, pages+1, 3):
         batch = await asyncio.gather(*(read_page(n) for n in range(first, min(first+3, pages+1))),
                                      return_exceptions=True)
         for records in batch:
             if isinstance(records, BaseException):
                 raise records
+            item_count += sum(len(r["performDetails"]) for r in records)
+            if dense and item_count > 60000:
+                raise ValueError("Dense window item limit exceeded")
             orders.extend(records)
+    if dense and pages > 1 and await read_page(1) != orders[:PAGE_SIZE]:
+        raise GatewayError("WMS_CHANGED", "集中签出分页变化，将重新核对。", 409)
     if len({order["performOrderNo"] for order in orders}) != total:
         raise ValueError("WMS returned repeated or missing order numbers")
-    if sum(len(order["performDetails"]) for order in orders) > MAX_ITEMS:
+    if not dense and item_count > MAX_ITEMS:
         raise GatewayError("WMS_WINDOW_TOO_LARGE", "该时段 SKU 明细过多，请缩短时间范围。", 422)
     for order in orders:
         if not str(order["platCode"] or "").strip() or (numbers and order["performOrderNo"] not in numbers):

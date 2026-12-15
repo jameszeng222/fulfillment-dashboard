@@ -541,7 +541,7 @@ def _with_transport_times(rows):
 
 @router.get("/alerts")
 @router.post("/exports/alerts", response_class=Response)
-def list_alerts(request: Request,
+def list_alerts(request: Request, tracks: bool = False,
                 page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
                 rule: str = "", level: str = "", state: str = "", assignee: str = "",
                 q: str = "", wh: str = "", pf: str = "", cr: str = "", cn: str = "",
@@ -652,7 +652,7 @@ def list_alerts(request: Request,
             a).fetchall()]
     _with_transport_times(rows)
     if actor:
-        return exports.alerts_download(actor, rows, pending=pending)
+        return exports.alerts_download(actor, rows, pending=pending, tracks=tracks)
     return {"total": total, "page": page, "size": size, "rows": rows, "summary": summ}
 
 
