@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from time import time, sleep
 
-from app import core, hub_progress, winit
+from app import core, hub_progress, hub_reconcile, winit
 from app.hub_writer import exclusive, refresh_alerts
 from app.ops_gateway import GatewayError
 from app.sync_center import PERIODS, WMS_SECONDS
@@ -45,8 +45,11 @@ def run_wms(lane):
 class Scheduler:
     def __init__(self, limit, *, wms=False):
         self.jobs = {
+            "daily_check": (hub_reconcile.run, PERIODS["daily_check"]),
             "track17": (partial(sync_tracking, limit), PERIODS["track17"]),
             "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
+            "track17_history": (partial(sync_tracking, 100, historical=True), PERIODS["track17_history"]),
+            "yunexpress_history": (partial(sync_yunexpress, historical=True), PERIODS["yunexpress_history"]),
             "alerts": (refresh_alerts, PERIODS["alerts"]),
             **{"winit_" + k: (partial(sync_winit, k), v) for k, v in winit.SYNC_INTERVALS.items()},
         }
@@ -93,9 +96,9 @@ class Scheduler:
                 return 15
             frames = traceback.extract_tb(exc.__traceback__)
             print(job, type(exc).__name__, [(frame.name,frame.lineno) for frame in frames[-4:]], flush=True)
-            delay = 120 if job.startswith("winit_") else self.jobs[job][1]
+            delay = 120 if job.startswith("winit_") or job == "daily_check" else self.jobs[job][1]
             state = "failed"
-        hub_progress.record(job, start, count, state=state, due=result.get("overdue"))
+        hub_progress.record(job, start, count, state=state, due=result.get("overdue", result.get("differences")))
         print(job, state, "next_seconds", delay, flush=True)
         return delay
 
@@ -129,6 +132,9 @@ class Scheduler:
                     if job.startswith("wms_"):
                         if not any(k.startswith("wms_") for k in running):
                             running[job] = pool.submit(run_wms, job[4:])
+                        continue
+                    if any(job in pair and any(k in running for k in pair) for pair in
+                           (("track17","track17_history"),("yunexpress","yunexpress_history"))):
                         continue
                     # Slow outbound pages must not starve stock, age and fee refreshes.
                     # WinitClient.get still shares the same request pacing lock across workers.

@@ -85,7 +85,7 @@ def csv_cell(value):
     return value
 
 
-def csv_download(user, report, title, rows, fields, *, detail=False):
+def csv_download(user, report, title, rows, fields, *, detail=False, tracks=False):
     if not rows:
         raise HTTPException(404, "当前没有可导出的数据")
     if len(rows) > (200 if detail else MAX_SUMMARY_ROWS):
@@ -95,6 +95,12 @@ def csv_download(user, report, title, rows, fields, *, detail=False):
     writer.writerow([name for name, _ in fields])
     for row in rows:
         writer.writerow([csv_cell(get(row) if callable(get) else row.get(get)) for _, get in fields])
+    if tracks and detail:
+        from .trajectory_export import bundle
+        selected = [{"order_no": r["履约单号"], "tracking_no": r["快递单号"]} for r in rows] if report == "track" else rows
+        content, count = bundle(text.getvalue().encode("utf-8-sig"), selected, title + ".csv")
+        record(user, report + "_tracks", len(rows) + count, detail=True)
+        return attachment(title + ".zip", content, "application/zip")
     record(user, report, len(rows), detail=detail)
     return attachment(title + ".csv", text.getvalue().encode("utf-8-sig"), "text/csv")
 
@@ -119,7 +125,7 @@ def local_or_utc(local, utc):
     return f"{str(utc).replace('T', ' ')[:19]} UTC" if utc else ""
 
 
-def track_download(user, rows):
+def track_download(user, rows, *, tracks=False):
     platform_names = core.platform_names()
     fields = [(key, key) for key in ("履约单号", "快递单号", "物流商", "当前渠道", "C端承运商", "仓库", "目的国中文",
                                      "轨迹状态中文", "轨迹子状态", "运输商代码", "主预警名称", "逐条事件数")]
@@ -132,10 +138,10 @@ def track_download(user, rows):
         ("17TRACK 妥投（当地时间或标注 UTC）", lambda row: local_or_utc(row.get("签收当地时间"), row.get("承运商签收时间"))),
         ("最新轨迹（当地时间或标注 UTC）", lambda row: local_or_utc(row.get("最新事件当地时间"), row.get("最新事件时间"))),
     ]
-    return csv_download(user, "track", "履约轨迹-本页", rows, fields, detail=True)
+    return csv_download(user, "track", "履约轨迹-本页", rows, fields, detail=True, tracks=tracks)
 
 
-def alerts_download(user, rows, *, pending):
+def alerts_download(user, rows, *, pending, tracks=False):
     fields = [("履约单号", "order_no"), ("运单号", "tracking_no"), ("预警", "rule_cn"),
               ("履约出库时间（北京时间）", lambda row: row.get("shipped_at") or row.get("shipped_date")),
               ("级别", "level"), ("运输时间", lambda row: duration(row.get("transport_minutes"))),
@@ -143,7 +149,7 @@ def alerts_download(user, rows, *, pending):
     if not pending:
         fields.append(("归档时间", "handle_at"))
     return csv_download(user, "pending_alerts" if pending else "archived_alerts",
-                        "预警处理-本页" if pending else "归档预警-本页", rows, fields, detail=True)
+                        "预警处理-本页" if pending else "归档预警-本页", rows, fields, detail=True, tracks=tracks)
 
 
 def channels_download(user, report, day_mode, windows):

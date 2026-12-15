@@ -152,29 +152,30 @@ def ledger_entries(tracking, result):
     return entries
 
 
-def due_waybills(now, limit, *, recent_days=None):
-    shipped_filter = "" if recent_days is None else "AND shipped >= ?::DATE"
-    candidate_limit = "" if recent_days is None else "LIMIT 10001"
-    params = [] if recent_days is None else [datetime.now(BEIJING).date() - timedelta(days=recent_days)]
-    with core.duck() as db:
+def due_waybills(now, limit, *, recent_days=None, historical=False):
+    boundary = datetime.now(BEIJING).date() - timedelta(days=recent_days or 30)
+    shipped_filter = "" if recent_days is None else ("AND shipped < ?::DATE" if historical else "AND shipped >= ?::DATE")
+    params = [] if recent_days is None else [boundary]
+    # Join aggregate check times before limiting. A large candidate population
+    # must not starve eligible rows on later pages.
+    with core.ops() as db:
+        checks = db.execute("SELECT tracking,next_check FROM yunexpress_fee_check").fetchall()
+        billed = [r[0] for r in db.execute("SELECT DISTINCT tracking FROM fulfillment_fee_ledger WHERE source='yunexpress'")] if historical else []
+    with closing(core.duck()) as db:
         facts = core.active_facts(core.order_facts(db))
-        candidates = db.execute(f"""SELECT 单号归一, max(cast(签出时间 AS DATE)) AS shipped
+        return db.execute(f"""WITH candidates AS (
+            SELECT 单号归一 AS number, max(cast(签出时间 AS DATE)) AS shipped
             FROM {facts} WHERE regexp_full_match(单号归一,'YT[0-9]+')
             GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL {shipped_filter} AND bool_or(
                 lower(replace(trim(物流商),' ',''))='yunexpress' OR
                 contains(coalesce(当前渠道,''),'云途') OR
-                lower(replace(trim(C端承运商),' ',''))='yunexpress')
-            ORDER BY shipped DESC,单号归一 {candidate_limit}""", params).fetchall()
-    if recent_days is not None and len(candidates) > 10000:
-        raise ValueError("云途近期运单超过增量候选上限。")
-    with core.ops() as db:
-        if recent_days is None:
-            checks = dict(db.execute("SELECT tracking,next_check FROM yunexpress_fee_check"))
-        else:
-            checks = dict(db.execute("""SELECT tracking,next_check FROM yunexpress_fee_check
-                WHERE next_check>? AND tracking IN (SELECT value FROM json_each(?))""",
-                                     (now, json.dumps([number for number, _ in candidates]))))
-    return [(tracking, shipped) for tracking, shipped in candidates if checks.get(tracking, 0) <= now][:limit]
+                lower(replace(trim(C端承运商),' ',''))='yunexpress')),
+            checks AS (SELECT unnest(?::VARCHAR[]) AS number,unnest(?::BIGINT[]) AS due),
+            billed AS (SELECT unnest(?::VARCHAR[]) AS paid)
+            SELECT number,shipped FROM candidates LEFT JOIN checks USING(number)
+            LEFT JOIN billed ON number=paid WHERE due IS NULL OR due<=?
+            ORDER BY paid IS NOT NULL AND due IS NULL, due IS NOT NULL, due, shipped DESC,number LIMIT ?""",
+            [*params,[r[0] for r in checks],[r[1] for r in checks],billed,now,limit]).fetchall()
 
 
 def save_check(tracking, shipped, rows, status):
@@ -193,7 +194,7 @@ def save_check(tracking, shipped, rows, status):
                    (tracking, now, now + delay, status))
 
 
-def sync_batch(client, limit=BATCH_SIZE, *, recent_days=None):
+def sync_batch(client, limit=BATCH_SIZE, *, recent_days=None, historical=False):
     lock_path = core.OPS_DB.with_name("yunexpress-fees-sync-lock.db")
     with closing(sqlite3.connect(lock_path, timeout=1)) as lock:
         try:
@@ -202,7 +203,7 @@ def sync_batch(client, limit=BATCH_SIZE, *, recent_days=None):
             if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                 raise
             return 0
-        batch = due_waybills(int(time()), limit, recent_days=recent_days)
+        batch = due_waybills(int(time()), limit, recent_days=recent_days, historical=historical)
         for tracking, shipped in batch:
             response = client.fees(tracking)
             if response is None:

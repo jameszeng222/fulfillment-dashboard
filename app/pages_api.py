@@ -619,7 +619,7 @@ def analyze_track(body: TrackAnalysisScope, request: Request, interpret: bool = 
 
 @router.get("/track")
 @router.post("/exports/track", response_class=Response)
-def track(request: Request,
+def track(request: Request, tracks: bool = False,
           page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
           q: str = "", month: str = "", wh: str = "", pf: str = "", cr: str = "",
           cn: str = "", tstat: str = "", rule: str = "", signed: str = "",
@@ -809,7 +809,7 @@ def track(request: Request,
         con.close()
 
     if actor:
-        return exports.track_download(actor, core.clean(rows))
+        return exports.track_download(actor, core.clean(rows), tracks=tracks)
     return core.clean({"total": int(total), "page": page, "size": size,
                        "rows": rows,
                        "statusSummary": status_summary, "ruleSummary": rule_summary})

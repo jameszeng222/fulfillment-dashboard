@@ -6,7 +6,6 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from getpass import getpass
 from hashlib import md5, sha256
-from itertools import islice
 import json
 import logging
 import os
@@ -131,7 +130,7 @@ class WinitClient:
                               separators=(",", ":")).encode("utf-8")
             try:
                 with opener.open(Request(self.url, data=body, headers={"Content-Type": "application/json; charset=utf-8"},
-                                         method="POST"), timeout=25) as response:
+                                         method="POST"), timeout=45 if action == "queryOutboundOrderList" else 25) as response:
                     payload = json.loads(bounded_read(response, 12 * 1024 * 1024), parse_float=Decimal)
                 if not isinstance(payload, dict) or str(payload.get("code")) != "0":
                     code = str(payload.get("code", "")) if isinstance(payload, dict) else ""
@@ -154,16 +153,23 @@ class WinitClient:
             sleep(2 ** attempt)
 
     def pages(self, action, parameters, style):
-        size = {"fees": 200, "age": 500, "stock": 500, "outbounds": 100}[style]
+        size = {"fees": 200, "age": 500, "stock": 500, "outbounds": 50}[style]
         previous = total = None
         seen = 0
         for page in range(1, 5001):
             args = ({"pageParams": {"pageNo": page, "pageSize": size}} if style == "fees" else
                     {("pageNo" if style == "age" else "pageNum"): page, "pageSize": size})
-            data = self.get(action, {**parameters, **args})
+            try:
+                data = self.get(action, {**parameters, **args})
+            except ValueError:
+                LOG.warning("WINIT %s %s page %d failed", style, parameters.get("dateOrderedStartDate",
+                            parameters.get("deducationTimeStart", "")), page)
+                raise
             meta = data.get("pageParams") or data.get("page") or data
             page_total = integer(meta.get("totalCount", meta.get("TotalRows", meta.get("total"))))
             if page_total is not None:
+                if style == "fees" and total is not None and page_total != total:
+                    raise ValueError("万邑通费用总量发生变化，请重试")
                 total = max(total or 0, page_total)
             rows = data.get("list")
             if rows is None and page_total == 0:
@@ -171,7 +177,9 @@ class WinitClient:
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise ValueError(f"{action} 缺少分页明细。")
             seen += len(rows)
-            if core.managed_hub_site():
+            if style == "fees" and total is not None and seen > total:
+                raise ValueError("万邑通费用返回超出总量")
+            if core.managed_hub_site() and style != "fees":
                 # Never continue a partial, unexpectedly large snapshot.
                 remaining = getattr(self, "_hub_remaining", 50000)
                 if max(len(rows), (total or 0) - seen + len(rows)) > remaining:
@@ -226,35 +234,67 @@ def record_day(db, dataset, day, rows):
                (dataset, str(day), rows, core.now_iso()))
 
 
-def sync_fees(client, days, *, row_limit=None):
-    for day in days:
+def fee_day(client, day, row_limit):
+    # Private temporary database. Network I/O never holds a lock on ops.db.
+    with closing(sqlite3.connect("")) as stage:
+        stage.execute("CREATE TABLE removed(id TEXT PRIMARY KEY)")
+        stage.execute("CREATE TABLE entries(id TEXT PRIMARY KEY,doc,pkg,tracking,code,name,amt,currency,stamp,adj)")
+        seen = set()
         pages = client.pages("sms.incomeSettlement.pageChargeDetails",
                              {"deducationTimeStart": str(day), "deducationTimeEnd": str(day)}, "fees")
-        rows = list(pages if row_limit is None else islice(pages, row_limit + 1))
-        if row_limit is not None and len(rows) > row_limit:
-            raise ValueError("万邑通当日费用超过增量上限。")
-        entries, removed = [], []
-        for row in rows:
+        for position, row in enumerate(pages, 1):
+            if row_limit is not None and position > row_limit:
+                raise ValueError("万邑通当日费用超过增量上限。")
             if text(row, "docType") != "1000810":
                 continue
             key = text(row, "id")
             if not key:
                 raise ValueError("万邑通费用明细缺少结算行 ID。")
+            if key in seen:
+                raise ValueError("重复的万邑通费用结算行")
+            seen.add(key)
             if text(row, "isDelete") == "Y" or text(row, "isActive") == "N":
-                removed.append((key,))
+                stage.execute("INSERT INTO removed VALUES (?)", (key,))
                 continue
             currency = text(row, "sourceCurrency").upper()
             if not currency:
                 raise ValueError("万邑通费用明细缺少原币币种。")
-            entries.append((key, text(row, "businessDocumentNo").upper(), text(row, "packageNo").upper(),
+            stage.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?,?)", (key, text(row, "businessDocumentNo").upper(), text(row, "packageNo").upper(),
                             normalized(row.get("trackingNo")), text(row, "chargeCode"), text(row, "chargeName"),
                             amount(row["sourceAmt"]), currency, text(row, "deducationTime") or text(row, "dateAcct"),
                             int(any(text(row, flag) == "Y" for flag in ("isAdjust", "isRebate", "isRecalculation")))))
+        count = stage.execute("SELECT count(*) FROM entries").fetchone()[0]
         with core.ops() as db:
-            db.executemany("DELETE FROM winit_fee WHERE id=?", removed)
-            db.executemany("INSERT OR REPLACE INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)", entries)
-            record_day(db, "fees", day, len(entries))
+            db.execute("BEGIN IMMEDIATE")
+            db.executemany("DELETE FROM winit_fee WHERE id=?", stage.execute("SELECT * FROM removed"))
+            db.executemany("INSERT OR REPLACE INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           stage.execute("SELECT * FROM entries"))
+            record_day(db, "fees", day, count)
             mark_success(db, "fees", day)
+            if row_limit is not None:
+                db.execute("DELETE FROM hub_fee_retry WHERE day=?", (str(day),))
+
+
+def sync_fees(client, days, *, row_limit=None):
+    if row_limit is None:
+        for day in days:
+            fee_day(client, day, None)
+        return
+    with core.ops() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS hub_fee_retry(day TEXT PRIMARY KEY,attempt INTEGER)")
+        pending = [date.fromisoformat(r[0]) for r in db.execute(
+            "SELECT day FROM hub_fee_retry ORDER BY attempt LIMIT 2")]
+    failed = False
+    for day in dict.fromkeys([*days, *pending]):
+        try:
+            fee_day(client, day, row_limit)
+        except (ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error) as error:
+            LOG.warning("WINIT fees %s retry (%s)", day, type(error).__name__)
+            with core.ops() as db:
+                db.execute("INSERT OR REPLACE INTO hub_fee_retry VALUES (?,unixepoch())", (str(day),))
+            failed = True
+    if failed:
+        raise ValueError("部分万邑通账单日期待重试")
 
 
 def sync_outbounds(client, days):
@@ -360,6 +400,27 @@ def configured_client():
     return client, warehouses
 
 
+def historical_fee_day(today):
+    """Check one older day every two hours, prioritising gaps and older checks."""
+    with core.ops() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS hub_fee_rotation(id INTEGER PRIMARY KEY,attempt INTEGER)")
+        if db.execute("SELECT 1 FROM hub_fee_rotation WHERE attempt>unixepoch()-7200").fetchone():
+            return []
+        first = db.execute("SELECT substr(min(charged_at),1,10) FROM winit_fee WHERE charged_at<>''").fetchone()[0]
+        if not first:
+            return []
+        row = db.execute("""
+            WITH RECURSIVE days(d) AS (
+                SELECT date(?) UNION ALL SELECT date(d,'+1 day') FROM days WHERE d<date(?,'-2 days')
+            )
+            SELECT d FROM days LEFT JOIN winit_sync_day s ON s.day=d AND s.dataset='fees'
+            WHERE d<=date(?,'-2 days') AND (s.attempted_at IS NULL OR julianday(s.attempted_at)<julianday('now','-2 days'))
+            ORDER BY s.rows IS NULL DESC, julianday(s.attempted_at), (s.rows>25000) DESC, d DESC LIMIT 1
+        """, (first,str(today),str(today))).fetchone()
+        db.execute("INSERT OR REPLACE INTO hub_fee_rotation VALUES(1,unixepoch())")
+        return [date.fromisoformat(row[0])] if row else []
+
+
 def refresh_locked(dataset, count, *, fee_row_limit=None):
     winit.init_store()
     try:
@@ -371,7 +432,10 @@ def refresh_locked(dataset, count, *, fee_row_limit=None):
             overlap = 2 if dataset == "fees" else 7
             count = max(overlap, min(90, (today - date.fromisoformat(last[0])).days + overlap))
         if dataset == "fees":
-            sync_fees(client, day_range(today, count or 2), row_limit=fee_row_limit)
+            days = day_range(today, count or 2)
+            if fee_row_limit is not None:
+                days.extend(historical_fee_day(today))
+            sync_fees(client, days, row_limit=fee_row_limit)
         elif dataset == "outbounds":
             sync_outbounds(client, day_range(today, count or 7))
         elif dataset == "stock":

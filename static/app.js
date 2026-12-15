@@ -1893,7 +1893,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
     } else if (winitFeeReport) {
       status.textContent = '正在更新费用 · 下方为上次结果';
     }
-    if (!winitFeeReport && ME.openTest && scope === defaultFeePath()) {
+    if (!winitFeeReport && (ME.openTest || ME.businessReports?.fees) && scope === defaultFeePath()) {
       const summary = matchingPreload ? preload.summary : requestInitialFeeSummary(read.signal);
       void summary.then(data => {
         if (data?.status === 'ready' && !winitFeeReport && acceptInitialSummary && !read.signal.aborted && VIEW === 'fees') {
@@ -2030,6 +2030,8 @@ function defaultFeePath(page, size) {
 function winitFeeRangeText(data) {
   if (!data) return '';
   return [
+    data.feeSnapshotAt && '首页快照 ' + syncTime(data.feeSnapshotAt),
+    data.billingRanges?.map(r => feeSourceName(r.source) + '账单 ' + r.first_day + ' 至 ' + r.last_day).join(' · '),
     data.start && data.end && `${dateBasisLabel[winitFeeFilters.date_basis.value] || '出库时间'} ${data.start} 至 ${data.end}（北京时间）`,
     data.usdCny && `1 USD = ${data.usdCny} CNY`,
     data.unconvertedCurrencies?.length && `待设置汇率 ${data.unconvertedCurrencies.join('、')}`,
@@ -6777,7 +6779,7 @@ function renderHubCenter(data) {
   const when = seconds => seconds ? syncTime(new Date(seconds * 1000).toISOString()).slice(5) : '—';
   const span = seconds => seconds < 3600 ? Math.ceil(seconds/60) + ' 分钟' :
     Number((seconds/3600).toFixed(1)) + ' 小时';
-  const states = {ok:'正常', behind:'积压', partial:'部分失败', failed:'失败', stale:'超时',
+  const states = {ok:'正常', check:'待核对', behind:'积压', partial:'部分失败', failed:'失败', stale:'超时',
     waiting:'等待写入', running:'执行中', unknown:'未运行'};
   const needs = job => !['ok','running'].includes(job.status);
   const issues = data.channels.flatMap(group => group.jobs).filter(needs).length;
@@ -6786,12 +6788,29 @@ function renderHubCenter(data) {
     (issues ? ' · ' + issues + ' 项需关注' : data.worker ? ' · 任务运行正常' : '');
   health.classList.toggle('sc-offline', !data.worker);
   $('#scTime').textContent = '北京时间 ' + when(data.now) + ' 更新 · 本页每 30 秒刷新';
+  const audit = $('#scAudit'), a = data.audit;
+  audit.hidden = !a;
+  if (a) {
+    const days = values => values.length ? values.slice(0, 4).join('、') + (values.length > 4 ? ' 等 ' + values.length + ' 天' : '') : '无';
+    audit.querySelector('summary').textContent = '历史数据核对 · ' + when(a.at);
+    const review = data.channels.flatMap(c => c.jobs).find(j => j.job === 'wms_review')?.review;
+    audit.querySelector('p').textContent = [
+      review && ('近 30 天未完成单 · 本批开始前待查 ' + fmt(review.eligible) + ' 单，其中未轮查 ' + fmt(review.unseen) + ' 单，最早复核 ' + when(review.oldest)),
+      '履约件数或明细行数不符 ' + a.items + ' 单', '预警单号或规则不符 ' + a.alerts + ' 条',
+      'WMS 签收时间异常 ' + a.anomalies + ' 单，其中 17TRACK 已确认妥投 ' + a.supported + ' 单',
+      '超过 5 个月的轨迹待复核 ' + fmt(a.historical) + ' 单', '库存快照缺日 ' + days(a.stock), '万邑通账单无记录日期 ' + days(a.fees),
+      '账单待重试 ' + days(a.retry), '只核对站内数据及首末日期之间的缺口，无账单日可能没有业务'
+    ].filter(Boolean).join('\n');
+  }
   const filter = $('#scFilter'), root = $('#scRows');
   function coverage(job, row) {
     if (job.job === 'track17') return row.due == null ? '—' : row.due + ' 单逾期';
     if (job.job === 'yunexpress') return job.checked ? '上次查单 ' + when(job.checked) : '暂无查单';
+    if (job.job === 'track17_history') return row.due == null ? '—' : row.due + ' 单待复核';
+    if (job.job === 'yunexpress_history') return '30 天前 · 到期复核';
+    if (job.job === 'daily_check') return '历史数据核对';
     if (job.day) return job.day;
-    if (job.job === 'wms_review') return '近 7 天抽查';
+    if (job.job === 'wms_review') return job.review ? '近 30 天 · 批前待查 ' + fmt(job.review.eligible) : '近 30 天 · 分层复核';
     return when(row.cursor_ms / 1000);
   }
   function draw() {
@@ -6940,7 +6959,7 @@ function setupHubSync() {
         if (!active || todayRunning) break;
         const key = 'wms_' + lane, row = rows[key];
         if (!ready(key) || (row?.state === 'ok' && (lane === 'review' ?
-            Date.now()-row.cursor_ms < 7260000 : row.lag === 0))) continue;
+            Date.now()-row.cursor_ms < 360000 : row.lag === 0))) continue;
         await processLane(lane,false);
         rows = await refresh();
       }
@@ -7058,13 +7077,9 @@ run(async function boot() {
   accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
   $('#accountDivider').hidden = !(canSignOut && (ME.siteAccess || ME.cloudSharing));
   setupAccountMenu(accountMenu);
-  if (ME.businessReports?.fees) {
-    const rangeText = winitFeeRangeText;
-    winitFeeRangeText = data => [rangeText(data), '站内仅保留最近约 3 天账单明细'].filter(Boolean).join(' · ');
-  }
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
-  for (const id of ['exportTrack', 'exportAlerts', 'exportChannels', 'exportChannelGroups']) {
+  for (const id of ['exportTrack', 'exportAlerts', 'exportTrackZip', 'exportAlertsZip', 'exportChannels', 'exportChannelGroups']) {
     document.getElementById(id).hidden = !can('export');
   }
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
@@ -7308,8 +7323,14 @@ run(async function boot() {
   $('#exportTrack').onclick = function () {
     run(() => trackExportQuery ? downloadReport(this, 'track', trackExportQuery) : toast('当前没有可导出的数据'));
   };
+  $('#exportTrackZip').onclick = function () {
+    run(() => trackExportQuery ? downloadReport(this, 'track', trackExportQuery + '&tracks=true') : toast('当前没有可导出的数据'));
+  };
   $('#exportAlerts').onclick = function () {
     run(() => alertsExportQuery ? downloadReport(this, 'alerts', alertsExportQuery) : toast('当前没有可导出的数据'));
+  };
+  $('#exportAlertsZip').onclick = function () {
+    run(() => alertsExportQuery ? downloadReport(this, 'alerts', alertsExportQuery + '&tracks=true') : toast('当前没有可导出的数据'));
   };
   $('#exportChannels').onclick = function () {
     run(() => {

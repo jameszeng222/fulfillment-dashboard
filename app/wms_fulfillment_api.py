@@ -9,7 +9,7 @@ import anyio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import AwareDatetime, BaseModel, StrictBool
 
-from . import permissions, core, hub_progress, ops_auth, wms_fulfillment
+from . import permissions, core, hub_progress, hub_reconcile, ops_auth, wms_fulfillment
 from .hub_writer import exclusive
 from .sync_center import WMS_SECONDS as INTERVAL, overview
 from .ops_assistant import PrivateJSON
@@ -58,7 +58,7 @@ def sync_status(request: Request):
     now = int(time())
     heartbeat = next((r["success"] for r in tasks if r["job"] == "wms_worker"), None)
     return {"tasks": tasks, "now": now, "worker": bool(heartbeat and 0 <= now - heartbeat < 150),
-            "channels": overview(tasks, now)}
+            "channels": overview(tasks, now), "audit": hub_reconcile.latest()}
 
 
 @router.post("/api/wms/fulfillment-sync")
@@ -72,11 +72,11 @@ async def sync_wms(request: Request, window: Window):
     async with _lock:
         with exclusive("hub-wms"):
             try:
-                records = await wms_fulfillment.fetch(round(start * 1000), round(end * 1000) - 1, window.lane)
+                records = await event_window(round(start * 1000), round(end * 1000), window.lane)
                 if records is None:
                     raise GatewayError("WMS_FORBIDDEN", "本站尚未获得 WMS 履约单工具授权。", 403)
                 result = await anyio.to_thread.run_sync(
-                    lambda: apply(records, actor=user["username"], commit=window.apply)
+                    lambda: commit_window(records, user["username"], commit=window.apply)
                 )
                 if window.apply:
                     # Only contiguous manual imports can advance a paused automatic stream.
@@ -89,13 +89,99 @@ async def sync_wms(request: Request, window: Window):
                 raise GatewayError("WMS_INVALID_DATA", "WMS 履约单或 SKU 明细校验未通过。") from None
 
 
-def review_orders(start, end, after):
+def review_orders(end):
+    """Rotate the urgent, recent and older queues independently of event cursors."""
+    with core.ops() as ops:
+        ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_seen(
+            number TEXT PRIMARY KEY, checked INTEGER NOT NULL)""")
+        seen = ops.execute("SELECT number,checked FROM hub_review_seen WHERE checked>unixepoch()-2592000").fetchall()
+    stop = wms_fulfillment.local_time(end)
     with closing(core.duck()) as db:
-        return [row[0] for row in db.execute("""
-            SELECT 履约单号 FROM fct_order WHERE 状态 IS DISTINCT FROM '已取消'
-            AND 已签收=0 AND 创建时间>=? AND 创建时间<? AND 履约单号>?
-            ORDER BY 履约单号 LIMIT 20
-        """, [wms_fulfillment.local_time(start), wms_fulfillment.local_time(end), after]).fetchall()]
+        db.execute("""CREATE TEMP TABLE reviewed AS
+            SELECT unnest(?::VARCHAR[]) n,unnest(?::BIGINT[]) checked""",
+            [[r[0] for r in seen], [r[1] for r in seen]])
+        rows = db.execute("""WITH candidates AS (
+            SELECT o.履约单号, o.创建时间, r.checked,
+                CASE WHEN o.创建时间 < ? - INTERVAL '7 days' THEN 2
+                     WHEN a.妥投统计来源='17TRACK' OR o.状态 LIKE '%异常%'
+                          OR (o.签出时间 IS NULL AND o.创建时间<? - INTERVAL '48 hours')
+                          OR (o.签出时间 IS NOT NULL AND nullif(o.单号归一,'') IS NULL) THEN 0
+                     ELSE 1 END bucket
+            FROM fct_order o LEFT JOIN reviewed r ON r.n=o.履约单号
+            LEFT JOIN fct_analytics a USING(履约单号)
+            WHERE o.状态 IS DISTINCT FROM '已取消' AND o.已签收=0
+              AND o.创建时间>=? - INTERVAL '30 days' AND o.创建时间<?
+              AND (r.checked IS NULL OR r.checked<?-CASE bucket
+                   WHEN 0 THEN 3600 WHEN 1 THEN 21600 ELSE 86400 END))
+            SELECT bucket,履约单号,创建时间,count(*) OVER() AS eligible,
+                   min(checked) OVER() AS oldest, count(*) FILTER(WHERE checked IS NULL) OVER() AS unseen
+            FROM candidates
+            QUALIFY row_number() OVER(PARTITION BY bucket ORDER BY checked NULLS FIRST,创建时间,履约单号)<=20
+            ORDER BY bucket,创建时间,履约单号""", [stop]*4 + [end//1000]).fetchall()
+    with core.ops() as ops:
+        ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_stats(id INTEGER PRIMARY KEY,
+                       eligible INTEGER, oldest INTEGER, unseen INTEGER)""")
+        ops.execute("INSERT OR REPLACE INTO hub_review_stats VALUES(1,?,?,?)",
+                    rows[0][3:] if rows else (0,None,0))
+    return [[r for r in rows if r[0]==k] for k in (0, 1, 2)]
+
+
+async def review_batch(end, actor, request):
+    result = {"read": 0, "new": 0, "updated": 0}
+    for group in await anyio.to_thread.run_sync(review_orders, end):
+        if not group:
+            continue
+        numbers = [r[1] for r in group]
+        def ms(dt):
+            return int(dt.replace(tzinfo=wms_fulfillment.BEIJING).timestamp()*1000)
+        start = max(0, ms(group[0][2])-60000)
+        stop = min(end-1, ms(group[-1][2])+60000)
+        records = await wms_fulfillment.fetch(start, stop, "created", numbers)
+        if records is None:
+            raise GatewayError("WMS_FORBIDDEN", "未获 WMS 查询授权。", 403)
+        if request is not None:
+            authorize(request)
+        batch = await anyio.to_thread.run_sync(lambda: apply(records, actor=actor, commit=True))
+        with core.ops() as db:
+            db.executemany("INSERT OR REPLACE INTO hub_review_seen VALUES (?,unixepoch())", [(n,) for n in numbers])
+            db.execute("DELETE FROM hub_review_seen WHERE checked<unixepoch()-2592000")
+        for key in result:
+            result[key] += batch[key]
+    return result
+
+
+def commit_window(records, actor, *, commit=True):
+    # Validate every chunk before writing. On interruption the unchanged event
+    # cursor causes replay, and the importer only merges changed order keys.
+    if len(records)<=wms_fulfillment.MAX_ORDERS and sum(len(r["performDetails"]) for r in records)<=wms_fulfillment.MAX_ITEMS:
+        return apply(records, actor=actor, commit=commit)
+    from deploy.import_wms_fulfillment import item_rows
+    chunks, chunk, size = [], [], 0
+    for record in records:
+        count = len(record["performDetails"])
+        if chunk and (len(chunk)>=200 or size+count>wms_fulfillment.MAX_ITEMS):
+            chunks.append(chunk)
+            chunk, size = [], 0
+        chunk.append(record)
+        size += count
+    chunks.append(chunk)
+    for part in chunks:
+        item_rows(part)
+    totals = dict(read=0, new=0, updated=0, verified=0)
+    for part in chunks:
+        result = apply(part, actor=actor, commit=commit)
+        for key in totals:
+            totals[key] += result[key]
+    return {**totals, "committed": bool(totals["verified"])}
+
+
+async def event_window(start, end, lane):
+    try:
+        return await wms_fulfillment.fetch(start, end-1, lane, None)
+    except GatewayError as exc:
+        if exc.code != "WMS_WINDOW_TOO_LARGE" or end-start>120000:
+            raise
+        return await wms_fulfillment.fetch(start, end-1, lane, dense=True)
 
 
 def window_size(previous, base, remaining):
@@ -122,15 +208,10 @@ async def step(lane, actor, now, request=None):
         hub_progress.record(job, now, 0, cursor=cursor, state="running")
     if end <= cursor or (end - cursor < interval * 1000 and not previous.get("due")):
         return {"waiting": True}
-    numbers = None
     if lane == "review":
-        start = end - 7 * 86400000
-        with core.ops() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS hub_review(id INTEGER PRIMARY KEY, last_no TEXT)")
-            row = db.execute("SELECT last_no FROM hub_review WHERE id=1").fetchone()
-        numbers = await anyio.to_thread.run_sync(review_orders, start, end, row[0] if row else "")
-        if not numbers and row:
-            numbers = await anyio.to_thread.run_sync(review_orders, start, end, "")
+        result = await review_batch(end, actor, request)
+        hub_progress.record(job, now, result["read"], cursor=end, due=0)
+        return result
     else:
         # Resume at the persisted cursor even across a multi-day outage. Each
         # request still reads at most one hour including the overlap.
@@ -142,11 +223,10 @@ async def step(lane, actor, now, request=None):
             end = min(end, cursor + interval * 1000)
     while True:
         try:
-            records = [] if numbers == [] else await wms_fulfillment.fetch(
-                start, end - 1, "created" if numbers is not None else lane, numbers)
+            records = await event_window(start,end,lane)
             break
         except GatewayError as error:
-            if error.code != "WMS_WINDOW_TOO_LARGE" or numbers is not None or end - cursor <= 1000:
+            if error.code != "WMS_WINDOW_TOO_LARGE" or end - cursor <= 1000:
                 raise
             end = cursor + (end - cursor) // 2
             start = max(start, cursor - (end - cursor))
@@ -154,10 +234,7 @@ async def step(lane, actor, now, request=None):
         raise GatewayError("WMS_FORBIDDEN", "本站尚未获得 WMS 履约单工具授权。", 403)
     if request is not None:
         authorize(request)
-    result = await anyio.to_thread.run_sync(lambda: apply(records, actor=actor, commit=True))
-    if numbers:
-        with core.ops() as db:
-            db.execute("INSERT OR REPLACE INTO hub_review VALUES (1,?)", (numbers[-1],))
+    result = await anyio.to_thread.run_sync(commit_window, records, actor)
     remaining = max(0, int(now) // 60 * 60 - 60 - end // 1000)
     hub_progress.record(job, now, result["read"], cursor=end, due=remaining if remaining >= 60 else 0, span=end-cursor)
     return result
@@ -216,7 +293,7 @@ async def repair(request: Request, lane: Literal["created", "shipped", "signed"]
             try:
                 while True:
                     try:
-                        records = await wms_fulfillment.fetch(start,end-1,lane)
+                        records = await event_window(start,end,lane)
                         break
                     except GatewayError as exc:
                         if exc.code != "WMS_WINDOW_TOO_LARGE" or end-start<=1000:
@@ -227,7 +304,7 @@ async def repair(request: Request, lane: Literal["created", "shipped", "signed"]
                 if already + len(records) > 89000:
                     raise HTTPException(409, "本次缺口已达到核对上限，请先复核进度。")
                 authorize(request)
-                result = await anyio.to_thread.run_sync(lambda: apply(records,actor=user["username"],commit=True))
+                result = await anyio.to_thread.run_sync(commit_window, records, user["username"])
                 with hub_progress.store() as db:
                     db.execute("UPDATE hub_wms_repair SET start_ms=?,checked=checked+? WHERE job=?",
                                (end,result["read"],job))
@@ -269,7 +346,7 @@ async def sync_today(request: Request):
             start = max(low, end-1800000)
             while True:
                 try:
-                    records = await wms_fulfillment.fetch(start, end-1, "created")
+                    records = await event_window(start,end,"created")
                     break
                 except GatewayError as error:
                     if error.code != "WMS_WINDOW_TOO_LARGE" or end-start <= 1000:
@@ -277,11 +354,11 @@ async def sync_today(request: Request):
                     start += (end-start)//2
             if records is None:
                 raise GatewayError("WMS_FORBIDDEN", "站点缺少 WMS 履约单查询权限", 403)
-            if checked+len(records) > 10000:
+            if checked+len(records) > 30000:
                 raise HTTPException(409, "今日核对已达到单日上限，请检查进度")
             authorize(request)
             permissions.require_module(request, ("track",))
-            result = await anyio.to_thread.run_sync(lambda: apply(records, actor=user["username"], commit=True))
+            result = await anyio.to_thread.run_sync(commit_window, records, user["username"])
             checked += result["read"]
             with core.ops() as db:
                 db.execute("INSERT OR REPLACE INTO wms_daily_check VALUES(?,?,?,?,?)",

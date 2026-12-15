@@ -1982,3 +1982,6 @@ button, input, select { accent-color: var(--brand); }
   .sc-line [data-title]{font-size:12px;display:flex;flex-direction:column;text-align:left}
   .sc-line [data-title]::before{content:attr(data-title);color:var(--ink3);font-size:11px}
 }
+#scAudit { margin: 12px 0; }
+#scAudit summary { cursor: pointer; font-weight: 600; }
+#scAudit p { white-space: pre-line; line-height: 1.8; margin: 8px 0; }

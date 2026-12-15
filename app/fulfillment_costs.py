@@ -12,7 +12,7 @@ import duckdb
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 import pandas as pd
 
-from . import billing_worker, channel_groups, core, fee_snapshot, winit
+from . import hub_fees, billing_worker, channel_groups, core, fee_snapshot, winit
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds
 from .pages_api import _cond
 from .winit_analysis import days_between, money, period_bounds, period_series
@@ -141,6 +141,9 @@ def matched_ledger(con, facts):
         JOIN (SELECT f.单号归一 AS tracking FROM {facts} f
               SEMI JOIN scoped_orders s ON s.tracking=f.单号归一 WHERE f.单号归一<>''
               GROUP BY 1 HAVING count(*)=1) k USING (tracking)""")
+    if core.managed_hub_site() and con.execute("SELECT current_database()").fetchone()[0] == "live_facts":
+        con.execute("USE memory")
+        con.execute("DETACH live_facts")
     # Requests share the DuckDB catalog even when their connections are separate.
     source = f"fees_{uuid4().hex}"
     path = core.OPS_DB.as_posix().replace("'", "''")
@@ -321,6 +324,18 @@ def fee_trends(con, where, args, channel_key, price_filter):
     return first, last, trends, usd_report
 
 
+@router.get("/initial")
+def preview(request: Request, response: Response):
+    from .fee_initial import SUMMARY_FIELDS
+    if not core.managed_hub_site() or not winit.private_read(request, response):
+        raise HTTPException(404)
+    home = hub_fees.read()
+    if not home:
+        return {"status":"pending"}
+    keys = (*SUMMARY_FIELDS, "channels", "status", "feeSnapshotAt", "billingRanges")
+    return {key:home[key] for key in keys}
+
+
 @router.get("")
 def analysis(request: Request, response: Response, month: str = "", wh: str = "", pf: str = "",
              cr: str = "", cn: str = "", start: str = "", end: str = "", lastmile: str = "",
@@ -355,6 +370,11 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
             raise HTTPException(503, "费用计算暂时无法读取，请重试。") from None
 
     result = None
+    if (core.managed_hub_site() and not ledger_only and (page,size)==(1,40)
+            and basis==DEFAULT_DATE_BASIS and dimension=="lastmile" and currency=="all"
+            and not any((month, wh, pf, cr, cn, start, end, lastmile, channel, week, channel_group,
+                         q, charge, channel_key))):
+        result = hub_fees.read()
     if ledger_only and ledger_version:
         batch = _ledger_batches.peek((scope, size, ledger_version))
         if batch is not None:
@@ -383,6 +403,10 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
     payload = {name: value for name, value in result.items() if not name.startswith("_")}
     if ledger_version:
         payload["ledgerVersion"] = ledger_version
+    if core.managed_hub_site() and not ledger_only and "billingRanges" not in payload:
+        saved = hub_fees.read()
+        if saved:
+            payload["billingRanges"] = saved["billingRanges"]
     return {**payload, "now": core.now_iso()}
 
 
@@ -410,7 +434,7 @@ def warm_default_report(revision):
 
 def fee_report(condition, args, basis, dimension, groups, currency, charge, channel_key, price_filter,
                ledger_only, page, size):
-    with core.duck() as con:
+    with hub_fees.reader() as con:
         facts = core.active_facts(core.order_facts(con))
         fee_scope(con, facts, condition, args, basis, dimension, groups)
         matched_ledger(con, facts)

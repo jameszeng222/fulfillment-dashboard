@@ -8,7 +8,9 @@ TABLE = "trk_verification"
 OLDEST_DISPATCH = "date_trunc('day', current_timestamp AT TIME ZONE 'Asia/Shanghai') - INTERVAL '5 months'"
 
 
-def scope(con, with_followups=False):
+def scope(con, with_followups=False, *, historical=False):
+    dispatch = (f"o.签出时间 < {OLDEST_DISPATCH} AND o.已签收=0" if historical else
+                f"o.签出时间 BETWEEN {OLDEST_DISPATCH} AND now")
     status, _, archive = tracking_archive.sources(con)
     checks = TABLE if core.columns(con, TABLE) else """(
         SELECT NULL::VARCHAR AS number, NULL::TIMESTAMP AS checked_at,
@@ -34,7 +36,7 @@ def scope(con, with_followups=False):
             WHERE {core.active_order()} AND length(o.单号归一) BETWEEN 8 AND 50
               AND lower(coalesce(trim(o.物流商),''))<>'postnet'
               AND lower(coalesce(trim(o.C端承运商),''))<>'postnet'
-              AND o.签出时间 BETWEEN {OLDEST_DISPATCH} AND now
+              AND {dispatch}
               AND (o.签出时间>=date_trunc('day', now)-INTERVAL '3 months' OR o.已签收=0 OR {followup})
               AND ({followup} OR coalesce(t.状态,'')<>'Delivered' OR (
                    NOT (coalesce(h.事件数,0)>0 AND h.carrier IS NOT DISTINCT FROM t.carrier)
@@ -57,8 +59,8 @@ def full_numbers(con):
     """).fetchall()]
 
 
-def candidates(con, limit, *, repair=False, numbers=None):
-    with_followups = not repair and numbers is None
+def candidates(con, limit, *, repair=False, numbers=None, historical=False):
+    with_followups = not historical and not repair and numbers is None
     if with_followups:
         from .trajectory_rules import followup_numbers
         con.execute("CREATE OR REPLACE TEMP TABLE track_rule_followups AS SELECT unnest(?::VARCHAR[]) AS number",
@@ -69,11 +71,13 @@ def candidates(con, limit, *, repair=False, numbers=None):
               WHEN followup AND last_status='Delivered' THEN INTERVAL '12 hours'
               WHEN followup THEN INTERVAL '110 minutes' WHEN outcome='read_error' THEN INTERVAL '6 hours'
               ELSE INTERVAL '12 hours' END"""
+    if historical:
+        due = "checked_at IS NULL OR checked_at<=now-INTERVAL '7 days'"
     args = []
     if numbers is not None:
         due = "number IN (SELECT unnest(?::VARCHAR[]))"
         args.append(numbers)
-    return con.execute(scope(con, with_followups) + f""",
+    return con.execute(scope(con, with_followups, historical=historical) + f""",
         due_orders AS (
             SELECT *, followup AND coalesce(last_status,'')='Delivered' AS delivered_followup,
                    count(DISTINCT nullif(lower(trim(C端承运商)),'')) OVER (PARTITION BY number)>1 AS conflict
