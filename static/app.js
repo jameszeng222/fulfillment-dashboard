@@ -6090,6 +6090,7 @@ async function loadRules() {
     if (!$('#weekCalendarBody').rows.length) drawWeekCalendar((await loadRuleReference()).weeks);
     return;
   }
+  if (!$('#rules-center').hidden) return refreshHubCenter();
   if (!$('#rules-data').hidden) return loadHealth();
   if (!$('#rules-sync').hidden) return refreshSyncStatus();
   if (!$('#rules-winit-sync').hidden) return refreshWinitSyncStatus();
@@ -6771,6 +6772,62 @@ function setupTodaySync() {
   };
 }
 
+function renderHubCenter(data) {
+  const rows = Object.fromEntries(data.tasks.map(row => [row.job, row]));
+  const when = seconds => seconds ? syncTime(new Date(seconds * 1000).toISOString()).slice(5) : '—';
+  const span = seconds => seconds < 3600 ? Math.ceil(seconds/60) + ' 分钟' :
+    Number((seconds/3600).toFixed(1)) + ' 小时';
+  const states = {ok:'正常', behind:'积压', partial:'部分失败', failed:'失败', stale:'超时',
+    waiting:'等待写入', running:'执行中', unknown:'未运行'};
+  const needs = job => !['ok','running'].includes(job.status);
+  const issues = data.channels.flatMap(group => group.jobs).filter(needs).length;
+  const health = $('#scHealth');
+  health.textContent = (data.worker ? '后台在线' : '未检测到后台心跳') +
+    (issues ? ' · ' + issues + ' 项需关注' : data.worker ? ' · 任务运行正常' : '');
+  health.classList.toggle('sc-offline', !data.worker);
+  $('#scTime').textContent = '北京时间 ' + when(data.now) + ' 更新 · 本页每 30 秒刷新';
+  const filter = $('#scFilter'), root = $('#scRows');
+  function coverage(job, row) {
+    if (job.job === 'track17') return row.due == null ? '—' : row.due + ' 单逾期';
+    if (job.job === 'yunexpress') return job.checked ? '上次查单 ' + when(job.checked) : '暂无查单';
+    if (job.day) return job.day;
+    if (job.job === 'wms_review') return '近 7 天抽查';
+    return when(row.cursor_ms / 1000);
+  }
+  function draw() {
+    const body = data.channels.map(group => {
+      const jobs = group.jobs.filter(j => !filter.checked || needs(j));
+      if (!jobs.length) return '';
+      const details = jobs.some(j => j.job === 'track17') ? '<button type="button" data-open="sync">轨迹详情 →</button>' :
+        jobs.some(j => j.job.startsWith('winit_')) && allowedView('inventory') ?
+          '<button type="button" data-open="winit-sync">海外仓详情 →</button>' : '';
+      const label = '<div class="sc-group">' + esc(group.name) + details + '</div>';
+      return '<div class="sc-section">' + label + '<div>' + jobs.map(job => {
+        const row = rows[job.job] || {};
+        const tone = ['failed','partial','stale'].includes(job.status) ? 'err' :
+          needs(job) ? 'warn' : job.status === 'running' ? 'run' : 'ok';
+        const count = row.processed == null || row.state === 'failed' ? '—' : row.processed.toLocaleString('zh-CN');
+        const lag = job.lag ? ' · ' + span(job.lag) : '';
+        return '<div class="sc-line"><strong>' + esc(job.label) + '</strong>' +
+          '<span class="sc-tag sc-' + tone + '">' + esc((states[job.status] || '未知') + lag) + '</span>' +
+          '<span data-title="数据进度">' + esc(coverage(job,row)) + '</span>' +
+          '<span data-title="最近成功">' + when(row.success) + '</span>' +
+          '<span data-title="本批处理" title="' + (row.duration == null || row.state === 'running' ? '' : '耗时 ' + Number(row.duration) + ' 秒') +
+          '">' + esc(count) + '</span><span data-title="检查间隔">' + (job.seconds ? span(job.seconds) : '—') + '</span></div>';
+      }).join('') + '</div></div>';
+    }).join('');
+    root.innerHTML = body ? '<div class="sc-section sc-label"><div>渠道</div><div class="sc-line"><span>任务</span><span>状态</span><span>数据进度</span><span>最近成功</span><span>本批处理</span><span>检查间隔</span></div></div>' + body :
+      '<p class="tip">' + (data.worker ? '当前没有需关注的任务' : '后台心跳中断，以上次执行结果为准') + '</p>';
+  }
+  filter.onchange = draw;
+  root.onclick = event => {
+    const pane = event.target.closest('[data-open]')?.dataset.open;
+    if (pane === 'sync' || (pane === 'winit-sync' && allowedView('inventory'))) setRulePane(pane);
+  };
+  draw();
+}
+
+let refreshHubCenter;
 function setupHubSync() {
   const button = $('#wmsAuto'), note = $('#wmsAutoNote');
   const labels = {repair_created:'创建回补', repair_shipped:'签出回补', repair_signed:'签收回补', wms_created:'WMS 创建', wms_shipped:'WMS 签出', wms_signed:'WMS 签收',
@@ -6796,12 +6853,21 @@ function setupHubSync() {
     return seconds ? '约 ' + duration(seconds) : historical ? '已完成' : '已追平';
   }
   async function refresh() {
-    const data = await api('/api/wms/sync-status', {cache:'no-store'});
+    let data;
+    try {
+      data = await api('/api/wms/sync-status', {cache:'no-store'});
+      renderHubCenter(data);
+    } catch (error) {
+      $('#scHealth').textContent = '状态读取失败，请稍后刷新';
+      $('#scTime').textContent = '';
+      $('#scRows').replaceChildren();
+      throw error;
+    }
     button.disabled = !!data.worker;
     if (data.worker) {
       active = false;
       controls();
-      note.textContent = '后台调度在线，关闭本页后仍会检查。各任务执行结果见下表。';
+      note.textContent = '后台调度在线，关闭本页后仍会检查。';
     } else if (!active) {
       note.textContent = '未检测到后台 WMS 调度，可临时开启本页自动同步。';
     }
@@ -6816,7 +6882,7 @@ function setupHubSync() {
     }
     $('#wmsEstimate').textContent = '按近期速度单独处理当前积压 · 增量 ' + estimate(rows,false) +
       ' · 历史 ' + estimate(rows,true) + '（不含后续新增、暂停与重试）';
-    $('#hubTaskRows').innerHTML = Object.entries(labels).map(([key, title]) => {
+    $('#hubTaskRows').innerHTML = Object.entries(labels).filter(([key]) => key.startsWith('repair_')).map(([key, title]) => {
       const row = rows[key] || {};
       const status = {ok:'成功', failed:'失败', partial:'部分失败', running:'进行中'}[row.state] || '暂无记录';
       const backlog = row.percent != null ? row.percent + '% 已核对' :
@@ -6864,7 +6930,7 @@ function setupHubSync() {
   }
   async function tick() {
     if (busy) return;
-    if (!active && !repairing && $('#rules-data').offsetParent === null) return schedule(15000);
+    if (!active && !repairing) return;
     if (todayRunning) return schedule(5000);
     busy = true;
     let delay = 60000;
@@ -6916,7 +6982,15 @@ function setupHubSync() {
     repairNote.textContent = repairing ? '已加入回补队列，按断点继续。' : '回补已暂停，已发请求会正常完成。';
     if (repairing && !busy) schedule(0);
   };
-  schedule(0);
+  refreshHubCenter = () => busy ? undefined : refresh();
+  $('[data-rule-pane="center"]').hidden = false;
+  for (const key of ['sync','winit-sync']) {
+    $('[data-rule-pane="' + key + '"]').hidden = true;
+    const back = $('#rules-' + key + ' .sc-back');
+    back.hidden = false;
+    back.querySelector('button').onclick = () => setRulePane('center');
+  }
+  setRulePane('center', false);
 }
 
 run(async function boot() {
@@ -7079,6 +7153,7 @@ run(async function boot() {
   $('#startFullPull').onclick = () => run(startFullPull);
   setInterval(() => {
     if (VIEW !== 'rules' || document.hidden) return;
+    if (!$('#rules-center').hidden) run(refreshHubCenter);
     if (!$('#rules-sync').hidden) refreshSyncStatus();
     if (!$('#rules-winit-sync').hidden) refreshWinitSyncStatus();
   }, 30_000);
