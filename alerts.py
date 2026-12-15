@@ -90,12 +90,15 @@ def load_calendar(con):
     """)
 
 
-def calculate(con, asof: str | None, rule_overrides, sla_overrides):
+def calculate(con, asof: str | None, rule_overrides, sla_overrides, *, scoped=False):
     load_calendar(con)
 
     raw_facts = core.active_facts(core.order_facts(con))
     dmax = con.execute(f"SELECT max(创建日期) FROM {raw_facts}").fetchone()[0]
     asof = date.fromisoformat(str(asof or dmax or date.today())).isoformat()
+    if scoped:
+        con.execute(f"CREATE TEMP TABLE alert_orders AS SELECT * FROM {raw_facts} SEMI JOIN alert_scope USING (履约单号)")
+        raw_facts = "alert_orders"
     effective = rules.effective_rules(rule_overrides)
     thresholds = {row["key"]: row["threshold"] for row in effective if "threshold" in row}
     severities = {row["key"]: row["level"] for row in effective}
@@ -106,7 +109,7 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides):
     sla_sql, sla_values = rules.sla_table(slas)
     have_online = any(config["basis"] == "online" for config in slas.values())
     need_scans = have_online or "not_online" in enabled
-    scan_join = online_scan_join(con) if need_scans else ""
+    scan_join = online_scan_join(con, scope="alert_orders" if scoped else None) if need_scans else ""
     scanned = f"({ONLINE_START}) IS NOT NULL" if need_scans else "FALSE"
     sla_start = timing_start("target.basis", have_online)
     print(f"评估基准日: {asof}（最新履约单创建日，北京时间）")
@@ -352,7 +355,7 @@ def migrate_alert_history():
         db.executemany("DELETE FROM alert_state WHERE order_no=? AND rule=?", [(r[0], r[1]) for r in legacy])
 
 
-def update_alert_mirror(dcon, db, *, computed=True):
+def update_alert_mirror(dcon, db, *, computed=True, scoped=False):
     table = "computed_alerts" if computed else "fct_alert"
     rows = dcon.execute(f"""
         SELECT a.履约单号, a.规则, a.规则中文, a.业务分类, a.级别, a.是否主预警, a.证据, a.天数,
@@ -373,8 +376,11 @@ def update_alert_mirror(dcon, db, *, computed=True):
         f"VALUES ({','.join('?' for _ in range(19 + len(ALERT_ORDER_FIELDS)))})",
         [(r[0], r[1], r[2], r[3], r[4], 1 if r[5] else 0, r[6], r[7], r[8], r[9], r[10], r[11], r[12],
           *r[13:], now) for r in rows])
-    alert_history.carry_history(db, now)
-    db.execute("DELETE FROM alerts")
+    if scoped:
+        db.execute("CREATE TEMP TABLE alert_scope(order_no TEXT PRIMARY KEY)")
+        db.executemany("INSERT INTO alert_scope VALUES (?)", dcon.execute("SELECT 履约单号 FROM alert_scope").fetchall())
+    alert_history.carry_history(db, now, scoped=scoped)
+    db.execute("DELETE FROM alerts WHERE order_no IN (SELECT order_no FROM alert_scope)" if scoped else "DELETE FROM alerts")
     db.execute("INSERT INTO alerts SELECT * FROM next_alerts")
     db.execute("DROP TABLE next_alerts")
     return len(rows)

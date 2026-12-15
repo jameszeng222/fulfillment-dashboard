@@ -7,6 +7,15 @@
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
 <link rel="stylesheet" href="/static/app.css?v=sku-product-line-analysis">
+<style>
+#accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
+:root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
+#accountAvatar{display:grid;place-items:center;width:21px;height:21px;background:var(--ink);color:var(--card);border-radius:50%;font-size:12px}
+#accountTrigger .account-chevron{display:block;width:14px;height:14px}
+#accountPanel{border-radius:12px;padding:5px;box-shadow:0 6px 24px #00000012,0 2px 5px #00000008}
+#accountPanel #who{padding:9px 10px 12px;margin-bottom:5px;border-bottom:1px solid var(--line);font-size:13px;color:var(--ink2);overflow-wrap:anywhere;white-space:normal}
+#accountPanel [role=menuitem]{border-radius:7px;padding-inline:10px;font-size:14px}
+</style>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -82,13 +91,14 @@
         <option value="90" aria-label="90% 适中（默认）" selected>90%</option>
         <option value="82" aria-label="82% 紧凑">82%</option>
       </select>
-      <div class="who" id="who">—</div>
       <div class="account-menu" id="accountMenu" hidden>
         <button type="button" id="accountTrigger" class="account-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="accountPanel">
-          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.25"/><path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"/></svg>
+          <span id="accountAvatar" aria-hidden="true"></span>
           <span>账号</span><svg class="ui-icon account-chevron" aria-hidden="true"><use href="#i-down"/></svg>
         </button>
         <div class="account-panel" id="accountPanel" role="menu" aria-labelledby="accountTrigger" hidden>
+          <div id="who" role="presentation"></div>
+          <a id="accessShortcut" role="menuitem" tabindex="-1" href="/permissions" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h6m4 0h8M3 17h10m4 0h4"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>权限管理</a>
           <a id="siteAccess" role="menuitem" tabindex="-1" href="/my-access" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></svg><span>我的权限</span></a>
           <a id="cloudSharing" role="menuitem" tabindex="-1" href="/sharing" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg><span>邀请同事</span></a>
           <div id="accountDivider" role="separator" hidden></div>
@@ -207,6 +217,8 @@
         <div class="chips" id="trackChips"></div>
         <div class="card table-card">
           <div class="ct table-head"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>履约单列表</h2><div class="toolbar">
+            <span class="tip" role="status" id="todayProgress"></span>
+            <button type="button" class="btn ghost sm" id="todaySync" hidden>同步今日新单</button>
             <span class="tip" id="trackListStatus" role="status"></span>
             <button type="button" class="btn ghost sm" id="retryTrack" hidden>重试列表</button>
             <button type="button" class="btn ghost sm icon-button-label" id="openTrackAnalysis" aria-haspopup="dialog" aria-controls="trackAnalysisDialog" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg><span>AI 轨迹分析</span></button>
@@ -867,12 +879,23 @@
         <div class="workspace-stack" id="rules-data">
           <div class="kpis" id="dataKpi"></div>
           <section class="card" id="wmsFulfillmentCard" hidden>
-            <div class="ct"><h2>WMS 新增履约单</h2></div>
+            <div class="ct sync-card-head"><h2>全部授权平台履约增量与物流同步</h2>
+              <button class="btn" type="button" id="wmsAuto">开启本页自动同步</button>
+            </div>
+            <p class="tip">保持登录和页面打开。积压时连续处理，追平后每 5 分钟检查创建和签出，每 15 分钟检查签收。历史回补可单独开启。</p>
+            <p class="tip" id="wmsEstimate"></p>
+            <p class="tip" role="status" id="wmsAutoNote">自动同步未开启</p>
+            <div class="tblwrap"><table class="tbl"><thead><tr><th>任务</th><th>最近状态</th><th>最近成功</th><th>检查截至</th><th>本次处理</th><th>耗时</th><th>积压</th></tr></thead>
+              <tbody id="hubTaskRows"></tbody></table></div>
+            <button class="btn ghost" type="button" id="wmsRepair">回补 12 月 9 日起的履约缺口</button>
+            <p class="tip" id="repairNote" role="status">按创建、签出、签收分别核对，与增量轮流写入。暂停后可继续。</p>
+            <h3>手动核对与同步</h3>
             <form id="wmsFulfillmentForm">
-              <label>创建起点（北京时间）<input type="datetime-local" name="start" required></label>
-              <label>创建终点（北京时间）<input type="datetime-local" name="end" required></label>
-              <button class="btn ghost" type="submit" value="check">检查新单</button>
-              <button class="btn" type="submit" value="apply">同步新单</button>
+              <label>时间字段<select name="lane"><option value="created">创建</option><option value="shipped">签出</option><option value="signed">签收</option></select></label>
+              <label>起点（北京时间）<input type="datetime-local" name="start" required></label>
+              <label>终点（北京时间）<input type="datetime-local" name="end" required></label>
+              <button class="btn ghost" type="submit" value="check">检查增量</button>
+              <button class="btn" type="submit" value="apply">同步增量</button>
             </form>
             <p class="tip" id="wmsFulfillmentResult" role="status">选择已结束的时段，最多一小时、400 单。</p>
           </section>
@@ -1124,6 +1147,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-wms-fulfillment-1" defer></script>
+<script src="/static/app.js?v=wms-speed-20261214-1" defer></script>
 </body>
 </html>

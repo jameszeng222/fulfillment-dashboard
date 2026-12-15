@@ -73,7 +73,7 @@ def resolved_for_orders(db, order_numbers=None, *, manual_only=False):
     return {row["order_no"]: dict(row) for row in rows}
 
 
-def carry_history(db, now):
+def carry_history(db, now, *, scoped=False):
     """Copy rules that cleared and preserve the first observation of continuing rules."""
     db.execute(f"""
         INSERT INTO alert_history ({', '.join(ALERT_FIELDS)}, {HISTORY_METADATA})
@@ -81,10 +81,12 @@ def carry_history(db, now):
                CASE WHEN s.status IN {FINAL_STATES} THEN {HANDLER} END,
                CASE WHEN s.status IN {FINAL_STATES} THEN s.updated_at END, s.note, ?
         FROM alerts a LEFT JOIN alert_state s USING (order_no, rule)
-        WHERE NOT EXISTS (SELECT 1 FROM next_alerts n WHERE n.order_no=a.order_no AND n.rule=a.rule)
+        WHERE {"a.order_no IN (SELECT order_no FROM alert_scope) AND" if scoped else ""}
+              NOT EXISTS (SELECT 1 FROM next_alerts n WHERE n.order_no=a.order_no AND n.rule=a.rule)
     """, [now])
-    db.execute("""
-        DELETE FROM alert_state AS s WHERE EXISTS (
+    db.execute(f"""
+        DELETE FROM alert_state AS s
+        WHERE {"s.order_no IN (SELECT order_no FROM alert_scope) AND" if scoped else ""} EXISTS (
             SELECT 1 FROM alerts a WHERE a.order_no=s.order_no AND a.rule=s.rule
         ) AND NOT EXISTS (
             SELECT 1 FROM next_alerts n WHERE n.order_no=s.order_no AND n.rule=s.rule

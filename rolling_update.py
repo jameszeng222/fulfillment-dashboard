@@ -91,10 +91,9 @@ def import_exports(con, exports):
     return imported
 
 
-def refresh_tracks(con, candidates, token):
+def track_batches(candidates, token):
     client = ReadOnlyClient(token, requests_per_second=2.8)
     by_number = {row[0]: row[1:] for row in candidates}
-    totals = Counter()
 
     def read(numbers):
         try:
@@ -103,60 +102,73 @@ def refresh_tracks(con, candidates, token):
             return numbers, (), {}, {}, None
 
     with ThreadPoolExecutor(max_workers=4) as workers:
-        for numbers, registered, found, failed, pending in workers.map(read, chunks(list(by_number), REGISTRY_BATCH)):
-            codes = defaultdict(set)
-            for number, code in registered:
-                codes[number].add(code)
-            checked = datetime.fromisoformat(core.now_iso()).replace(tzinfo=None)
-            checks = []
-            for number in numbers:
-                carrier, last_mile, previous, last_event, last_status, conflict = by_number[number]
-                primary, alternate = track17.carrier_lookup(carrier, last_mile, previous, last_event is not None)
-                registered_codes = codes[number]
-                chosen = next((code for code in (primary, alternate if last_event is None else None)
-                               if code in registered_codes), None)
-                if not primary and len(registered_codes) == 1:
-                    chosen = next(iter(registered_codes))
-                carrier_code = chosen or primary
-                error = failed.get((number, chosen))
-                result = found.get((number, chosen))
-                if conflict:
-                    outcome = "carrier_conflict"
-                elif pending is None:
-                    outcome = "read_error"
-                elif not registered_codes:
-                    outcome = "unmatched"
-                    if last_event is None:
-                        con.execute("""
-                            INSERT INTO trk_missing (单号,carrier,首次发现,末次检查,检查次数)
-                            VALUES (?,?,?,?,1) ON CONFLICT (单号) DO UPDATE SET
-                                末次检查=excluded.末次检查, 检查次数=trk_missing.检查次数+1
-                        """, [number, primary or 0, checked, checked])
-                elif chosen is None:
-                    outcome = "carrier_conflict"
-                elif result is None:
-                    outcome = "carrier_conflict" if error == -18019910 else "read_error"
-                else:
-                    info = result.get("track_info") or {}
-                    event_time = track17.tracking_utc(info.get("latest_event") or {})
-                    latest = event_time.replace(tzinfo=None) if event_time else None
-                    next_status = (info.get("latest_status") or {}).get("status")
-                    has_events = any(group.get("events") for group in (info.get("tracking") or {}).get("providers") or [])
-                    if last_event is not None and (latest is None or latest < last_event or (
-                        latest == last_event and last_status == "Delivered" and next_status != "Delivered"
-                    )):
-                        outcome = "older"
-                    else:
-                        track17.save_one(con, result)
-                        totals["accepted"] += 1
-                        if has_events:
-                            totals["with_events"] += 1
-                        outcome = "verified" if has_events and latest is not None else "empty"
-                totals[outcome] += 1
-                registration = ",".join(map(str, sorted(registered_codes))) if pending is not None else None
-                checks.append((number, carrier_code, checked, checked if outcome == "verified" else None, outcome, error, registration))
-            tracking_freshness.save_checks(con, checks)
+        # Bound outstanding responses even when the database is slower than the API.
+        groups = list(chunks(list(by_number), REGISTRY_BATCH))
+        for offset in range(0, len(groups), 4):
+            yield from workers.map(read, groups[offset:offset + 4])
 
+
+def apply_track_batch(con, by_number, batch, totals, *, checked_at=None):
+    numbers, registered, found, failed, pending = batch
+    codes = defaultdict(set)
+    for number, code in registered:
+        codes[number].add(code)
+    checked = checked_at or datetime.fromisoformat(core.now_iso()).replace(tzinfo=None)
+    checks = []
+    for number in numbers:
+        carrier, last_mile, previous, last_event, last_status, conflict = by_number[number]
+        primary, alternate = track17.carrier_lookup(carrier, last_mile, previous, last_event is not None)
+        registered_codes = codes[number]
+        chosen = next((code for code in (primary, alternate if last_event is None else None)
+                       if code in registered_codes), None)
+        if not primary and len(registered_codes) == 1:
+            chosen = next(iter(registered_codes))
+        carrier_code = chosen or primary
+        error = failed.get((number, chosen))
+        result = found.get((number, chosen))
+        if conflict:
+            outcome = "carrier_conflict"
+        elif pending is None:
+            outcome = "read_error"
+        elif not registered_codes:
+            outcome = "unmatched"
+            if last_event is None:
+                con.execute("""
+                    INSERT INTO trk_missing (单号,carrier,首次发现,末次检查,检查次数)
+                    VALUES (?,?,?,?,1) ON CONFLICT (单号) DO UPDATE SET
+                        末次检查=excluded.末次检查, 检查次数=trk_missing.检查次数+1
+                """, [number, primary or 0, checked, checked])
+        elif chosen is None:
+            outcome = "carrier_conflict"
+        elif result is None:
+            outcome = "carrier_conflict" if error == -18019910 else "read_error"
+        else:
+            info = result.get("track_info") or {}
+            event_time = track17.tracking_utc(info.get("latest_event") or {})
+            latest = event_time.replace(tzinfo=None) if event_time else None
+            next_status = (info.get("latest_status") or {}).get("status")
+            has_events = any(group.get("events") for group in (info.get("tracking") or {}).get("providers") or [])
+            if last_event is not None and (latest is None or latest < last_event or (
+                latest == last_event and last_status == "Delivered" and next_status != "Delivered"
+            )):
+                outcome = "older"
+            else:
+                track17.save_one(con, result)
+                totals["accepted"] += 1
+                if has_events:
+                    totals["with_events"] += 1
+                outcome = "verified" if has_events and latest is not None else "empty"
+        totals[outcome] += 1
+        registration = ",".join(map(str, sorted(registered_codes))) if pending is not None else None
+        checks.append((number, carrier_code, checked, checked if outcome == "verified" else None, outcome, error, registration))
+    tracking_freshness.save_checks(con, checks)
+
+
+def refresh_tracks(con, candidates, token):
+    by_number = {row[0]: row[1:] for row in candidates}
+    totals = Counter()
+    for batch in track_batches(candidates, token):
+        apply_track_batch(con, by_number, batch, totals)
     return {"queried": len(by_number), **{name: totals[name] for name in (
         "accepted", "with_events", "verified", "unmatched", "empty", "read_error", "carrier_conflict", "older"
     )}}

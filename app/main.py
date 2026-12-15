@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import cloud_login, cloud_sharing, complaints, core, hub_business, permissions, fee_initial, fee_snapshot, fulfillment_costs, ops_auth, ops_assistant, report_snapshots, tracking_full, winit, winit_analysis, winit_sync, yunexpress
+from . import billing_worker
 from .ops_gateway import GatewayError
 from .carrier_import_api import router as carrier_import_router
 from .wms_fulfillment_api import router as wms_fulfillment_router
@@ -21,7 +22,14 @@ from .wms_fulfillment_api import router as wms_fulfillment_router
 def report_gate(key):
     def gate(request: Request):
         if core.managed_hub_site():
-            hub_business.require_role(request, key)
+            path = request.scope["route"].path
+            if path == "/api/winit/fee-analysis":
+                hub_business.require_role(request, "fees")
+            elif path == "/api/winit/orders/{order_no}/fees":
+                hub_business.require_role(request, "fees")
+                permissions.require_module(request, ("track",))
+            else:
+                hub_business.require_role(request, key)
     return gate
 
 
@@ -50,12 +58,18 @@ STATIC = ROOT / "static"
 async def lifespan(_app):
     await asyncio.to_thread(winit.init_store)
     await asyncio.to_thread(winit.warm_age_daily)
-    workers = [asyncio.create_task(dispatch()) for dispatch in
-               (tracking_full.dispatch, fee_snapshot.maintain, fee_initial.maintain, report_snapshots.maintain)
-               if tracked(dispatch)]
+    hub = core.managed_hub_site()
+    workers = []
+    if hub:
+        billing_worker.start()
     try:
+        for dispatch in (tracking_full.dispatch, fee_snapshot.maintain, fee_initial.maintain, report_snapshots.maintain):
+            if tracked(dispatch):
+                workers.append(asyncio.create_task(dispatch()))
         yield
     finally:
+        if hub:
+            billing_worker.stop()
         for worker in workers:
             worker.cancel()
         for worker in workers:
@@ -71,10 +85,10 @@ def protect_site_mutations(request: Request):
         ops_auth.require_csrf(request)
 
 
-app.include_router(router, dependencies=[Depends(protect_site_mutations)])
-app.include_router(pages_router, dependencies=[Depends(protect_site_mutations)])
-app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_mutations)])
-app.include_router(tracking_sync_router)
+app.include_router(router, dependencies=[Depends(protect_site_mutations), Depends(permissions.module_gate)])
+app.include_router(pages_router, dependencies=[Depends(protect_site_mutations), Depends(permissions.module_gate)])
+app.include_router(trajectory_rules_router, dependencies=[Depends(protect_site_mutations), Depends(permissions.module_gate)])
+app.include_router(tracking_sync_router, dependencies=[Depends(permissions.module_gate)])
 app.include_router(winit.router, dependencies=[Depends(report_gate('inventory'))])
 app.include_router(fulfillment_costs.router, dependencies=[Depends(report_gate('fees'))])
 app.include_router(complaints.router, dependencies=[Depends(report_gate('complaints'))])
@@ -83,7 +97,7 @@ app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
 app.include_router(permissions.router)
 app.include_router(carrier_import_router)
-app.include_router(wms_fulfillment_router)
+app.include_router(wms_fulfillment_router, dependencies=[Depends(permissions.module_gate)])
 app.include_router(cloud_login.router)
 app.include_router(cloud_sharing.router)
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")

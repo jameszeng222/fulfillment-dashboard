@@ -1,11 +1,19 @@
 """Fixed WMS fulfillment query. Keep recipient and free-text order fields out of storage."""
 from datetime import datetime, timedelta, timezone
+import asyncio
 import json
+import re
 
 from .ops_gateway import GatewayError, required_url, setting
 
 
 TOOL = "wms__list_perform_orders"
+# Match only the documented WMS operation under known provider namespaces.
+TOOL_NAMES = (TOOL, "wms_list_perform_orders", "ai_central_datasource__wms__list_perform_orders",
+              "mcp__ai_central_datasource__wms__list_perform_orders",
+              "ai_central_datasource__wms_list_perform_orders",
+              "mcp__ai_central_datasource__wms_list_perform_orders",
+              "list_perform_orders")
 PAGE_SIZE = 20
 MAX_ORDERS = 400
 MAX_ITEMS = 4000
@@ -48,7 +56,56 @@ def result_page(result, page):
     return total, [project(record) for record in records]
 
 
-async def fetch(start, end):
+CLOCKS = {"created": "createTime", "shipped": "signOffTime", "signed": "signTime"}
+
+
+def normalized_name(name):
+    return re.sub(r"[._:-]+", "_", name.lower())
+
+
+def is_order_tool(name):
+    # Only fixed operation names, never accept an arbitrary provider by suffix.
+    return name in TOOL_NAMES or (name.isascii() and normalized_name(name) in {
+        "wms_list_perform_orders", "mcp_wms_list_perform_orders",
+        "ai_central_datasource_wms_list_perform_orders",
+        "mcp_ai_central_datasource_wms_list_perform_orders",
+    })
+
+
+async def discover_orders(session):
+    cursor = None
+    names = set()
+    for _ in range(10):
+        listing = await session.list_tools(cursor=cursor)
+        names.update(t.name for t in listing.tools)
+        if TOOL in names:
+            return TOOL
+        cursor = listing.nextCursor
+        if not cursor:
+            break
+    else:
+        raise GatewayError("WMS_LIST_INCOMPLETE", "站点工具列表分页未结束，未发起履约查询。")
+    for name in TOOL_NAMES[:-1]:
+        if name in names:
+            return name
+    matches = sorted(n for n in names if n != "list_perform_orders" and is_order_tool(n))
+    if len(matches) == 1:
+        return matches[0]
+    if not matches and "list_perform_orders" in names:
+        return "list_perform_orders"
+    if not names:
+        code, message = "WMS_LIST_EMPTY", "站点 MCP 返回空工具列表，请核对站点接入范围。"
+    elif any("list_perform_orders" in normalized_name(n) for n in names):
+        code, message = "WMS_NAME_MISMATCH", "站点列出了履约单查询，但名称或来源无法唯一匹配，未调用。"
+    elif any("wms" in normalized_name(n).split("_") for n in names):
+        code, message = "WMS_ORDER_MISSING", "站点可见 WMS 工具，但未识别到履约单列表接口。"
+    else:
+        code, message = "WMS_PROVIDER_MISSING", "站点工具列表中未识别到 WMS 来源，请核对站点绑定。"
+    print("WMS_discovery", code, len(names), flush=True)
+    raise GatewayError(code, message, 403)
+
+
+async def fetch(start, end, lane="created", numbers=None, *, drawer=False):
     url = required_url("OPS_SITE_MCP_URL")
     key = setting("OPS_SITE_MCP_KEY")
     if not key:
@@ -69,29 +126,29 @@ async def fetch(start, end):
 
     failure = None
     try:
-        with anyio.fail_after(75):
+        with anyio.fail_after(20 if drawer else 240):
             async with httpx.AsyncClient(headers={"Authorization": "Bearer " + key},
                                          event_hooks={"response": [check_response]},
-                                         timeout=12, follow_redirects=False) as client:
+                                         timeout=75, follow_redirects=False) as client:
                 async with streamable_http_client(url, http_client=client) as (reader, writer, _):
-                    async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=12)) as session:
+                    async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=75)) as session:
                         initialized = await session.initialize()
                         if initialized.capabilities.tools is None:
-                            return None
-                        cursor = None
-                        for _ in range(10):
-                            listing = await session.list_tools(cursor=cursor)
-                            if any(tool.name == TOOL for tool in listing.tools):
-                                return await read_window(session, start, end)
-                            cursor = listing.nextCursor
-                            if not cursor:
-                                return None
-                        raise ValueError("WMS tool discovery did not finish")
+                            raise GatewayError("WMS_TOOLS_DISABLED", "站点 MCP 未提供工具查询能力。", 403)
+                        matched = await discover_orders(session)
+                        if drawer:
+                            return await read_drawer(session, matched, start, end, numbers)
+                        return await read_window(session, start, end, lane, numbers, matched)
     except* GatewayError as errors:
         failure = errors.exceptions[0]
         while isinstance(failure, BaseExceptionGroup):
             failure = failure.exceptions[0]
-    except* Exception:
+    except* Exception as errors:
+        exc = errors
+        while isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+        code = getattr(getattr(exc, "error", None), "code", None)
+        print("WMS_transport", type(exc).__name__, status or 0, code if type(code) is int else 0, flush=True)
         failure = {
             401: GatewayError("MCP_KEY", "本站 MCP 授权已失效。"),
             403: GatewayError("WMS_FORBIDDEN", "本站未获 WMS 履约单查询授权。", 403),
@@ -99,21 +156,50 @@ async def fetch(start, end):
     raise failure from None
 
 
-async def read_window(session, start, end):
-    params = {"createTimeStart": start, "createTimeEnd": end, "pageSize": PAGE_SIZE}
-    total, orders = result_page(await session.call_tool(TOOL, {**params, "pageNo": 1}), 1)
-    for page in range(2, (total + PAGE_SIZE - 1) // PAGE_SIZE + 1):
-        count, records = result_page(await session.call_tool(TOOL, {**params, "pageNo": page}), page)
+async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL):
+    if not is_order_tool(tool):
+        raise GatewayError("WMS_FORBIDDEN", "未授权的履约工具。", 403)
+    clock = CLOCKS[lane]
+    params = {clock + "Start": start, clock + "End": end, "pageSize": PAGE_SIZE}
+    if numbers is not None:
+        if not 1 <= len(numbers) <= PAGE_SIZE:
+            raise ValueError("Invalid review size")
+        params["performOrderNoList"] = numbers
+    total, orders = result_page(await session.call_tool(tool, {**params, "pageNo": 1}), 1)
+    # Only page the current bounded window. Validate every page before committing.
+    pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    async def read_page(page):
+        # Retry an interrupted read once without replaying successful pages.
+        try:
+            reply = await session.call_tool(tool, {**params, "pageNo": page})
+        except Exception as exc:
+            if not isinstance(exc, (OSError, TimeoutError)) and getattr(getattr(exc, "error", None), "code", None) not in (-32001, 408):
+                raise
+            await asyncio.sleep(1)
+            reply = await session.call_tool(tool, {**params, "pageNo": page})
+        count, records = result_page(reply, page)
         if count != total:
-            raise ValueError("WMS total changed during pagination")
-        orders.extend(records)
+            raise GatewayError("WMS_CHANGED", "本时段单量有变化，将重新核对。", 409)
+        return records
+
+    for first in range(2, pages+1, 3):
+        batch = await asyncio.gather(*(read_page(n) for n in range(first, min(first+3, pages+1))),
+                                     return_exceptions=True)
+        for records in batch:
+            if isinstance(records, BaseException):
+                raise records
+            orders.extend(records)
     if len({order["performOrderNo"] for order in orders}) != total:
         raise ValueError("WMS returned repeated or missing order numbers")
     if sum(len(order["performDetails"]) for order in orders) > MAX_ITEMS:
         raise GatewayError("WMS_WINDOW_TOO_LARGE", "该时段 SKU 明细过多，请缩短时间范围。", 422)
     for order in orders:
-        if not start <= int(order["createTime"]) <= end:
+        if not str(order["platCode"] or "").strip() or (numbers and order["performOrderNo"] not in numbers):
+            raise ValueError("Unexpected WMS scope")
+        if not start <= int(order[clock]) <= end:
             raise ValueError("WMS returned an order outside the requested range")
+    if numbers is not None and len(numbers) != total:
+        raise ValueError("Incomplete WMS review")
     return orders
 
 
@@ -121,3 +207,32 @@ def local_time(value):
     if value in (None, "", 0, "0"):
         return None
     return datetime.fromtimestamp(int(value) / 1000, BEIJING).replace(tzinfo=None)
+
+async def read_drawer(session, tool, start, end, numbers):
+    """One existing order in its creation day. Never return the raw WMS payload."""
+    if not is_order_tool(tool) or len(numbers) != 1 or not 0 <= end - start < 86400000:
+        raise ValueError("Invalid WMS detail scope")
+    result = await session.call_tool(tool, {"performOrderNoList": numbers,
+        "createTimeStart": start, "createTimeEnd": end, "pageSize": 1, "pageNo": 1})
+    if result.isError:
+        raise GatewayError("WMS_QUERY_FAILED", "未能读取该履约单，请核对站点授权。")
+    payload = result.structuredContent
+    if payload is None:
+        payload = json.loads("".join(b.text for b in result.content if b.type == "text"))
+    data = payload["data"]
+    if payload["code"] != "SUCCESS" or int(data["totalCount"]) != 1 or len(data["records"]) != 1:
+        raise ValueError("Expected one WMS record")
+    record = data["records"][0]
+    if record["performOrderNo"] != numbers[0] or not start <= int(record["createTime"]) <= end:
+        raise ValueError("WMS order mismatch")
+    address = record.get("address") or {}
+    fields = {"订单号": record.get("orderNo"), "平台订单号": record.get("platOrderNo"),
+              "履约单创建人": record.get("createUsername"), "履约单创建原因": record.get("performReason"),
+              "目的州省": address.get("province"), "目的城市": address.get("city"),
+              "目的邮编": address.get("postalCode"), "目的国": address.get("country") or record.get("country")}
+    fields = {k: v.strip() for k, v in fields.items() if isinstance(v, str) and
+              0 < len(v.strip()) <= 200 and v.strip().lower() not in {"-", "—", "null", "none"}}
+    weight = record.get("signOffWeight")
+    if type(weight) in (int, float) and 0 < weight < 10000000:
+        fields["签出重/g"] = weight
+    return record["warehouseCode"], record.get("expressOrderNo"), fields

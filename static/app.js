@@ -119,8 +119,16 @@ async function api(path, opts = {}) {
 
 async function readApiResponse(r) {
   if (r.status === 401) { resumeSignIn(); throw new Error('未登录'); }
-  const d = await r.json().catch(() => ({}));
+  if (r.status === 204) return {};
+  let d;
+  try { d = await r.json(); }
+  catch (error) {
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') throw error;
+    if (r.ok) throw new Error('服务器返回的数据不完整，请重新加载。', {cause:error});
+  }
+  if (d == null && r.ok) throw new Error('没有收到有效数据，请重新加载。');
   if (!r.ok) {
+    d ??= {};
     const error = new Error(Array.isArray(d.detail) ? d.detail.map(item => item.msg).join('；') :
       d.detail || d.message || ('HTTP ' + r.status));
     error.status = r.status;
@@ -154,16 +162,33 @@ function reportStorageKey(path) {
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
-  return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
+  return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.rights?.join(',') || ''}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
+}
+
+function usableReport(path, data) {
+  if (!data || typeof data !== 'object') return false;
+  const url = new URL(path, location.origin);
+  if (url.pathname === '/api/meta') return Number.isFinite(data.range?.orders) && !!data.filterOptions;
+  if (url.pathname === '/api/overview') return Number.isFinite(data.kpi?.orders) &&
+    ['byCarrier','byLastMile','byTrackingStatus','byWarehouse','byCountry','byStatus','monthly'].every(k => Array.isArray(data[k]));
+  if (url.pathname === '/api/regional-analysis') {
+    const detail = url.searchParams.get('detail');
+    if (detail === 'attainment') return Number.isFinite(data.overall?.orders);
+    if (!detail) return Number.isFinite(data.national?.orders);
+  }
+  return true;
 }
 
 function reportRecord(path) {
-  if (reportMemory.has(path)) return reportMemory.get(path);
+  const memory = reportMemory.get(path);
+  if (memory && usableReport(path, memory.data)) return memory;
+  reportMemory.delete(path);
   try {
     const raw = localStorage.getItem(reportStorageKey(path));
     if (raw) {
       const record = JSON.parse(raw);
-      if (record.data && Number.isFinite(record.at)) { reportMemory.set(path, record); return record; }
+      if (usableReport(path, record?.data) && Number.isFinite(record.at)) { reportMemory.set(path, record); return record; }
+      localStorage.removeItem(reportStorageKey(path));
     }
   } catch { /* The memory cache remains available when storage is disabled. */ }
   return null;
@@ -197,13 +222,30 @@ function reportFresh(record, maxAge = reportTtl) {
     performance.now() - revisionCheckedAt < 40_000 && Date.now() - record.at < maxAge;
 }
 
+async function readReportData(path, options) {
+  const retryable = ['/api/meta', '/api/overview', '/api/regional-analysis'].includes(new URL(path, location.origin).pathname);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const opts = {signal:AbortSignal.timeout(22000), ...options};
+      if (attempt) { opts.cache = 'no-store'; opts.signal = AbortSignal.timeout(30000); }
+      const data = await api(path, opts);
+      if (!usableReport(path, data)) throw new Error('报表数据不完整，请重试。');
+      return data;
+    } catch (error) {
+      if (!retryable || attempt || error.name === 'AbortError' ||
+          (error.status && ![502,503,504].includes(error.status))) throw error;
+      await new Promise(resolve => setTimeout(resolve, 650));
+    }
+  }
+}
+
 function fetchReport(path, options = {}, force = false) {
   const saved = reportRecord(path);
   if (!force && reportFresh(saved, path === metaPath ? Infinity : reportTtl)) return Promise.resolve(saved);
   const revision = dataRevision;
   const pending = reportInflight.get(path);
   if (pending?.revision === revision) return pending.promise;
-  const promise = api(path, {signal: AbortSignal.timeout(22_000), ...options}).then(data => {
+  const promise = readReportData(path, options).then(data => {
     // Preserve chart and table identity when the calculated data did not change.
     const previous = reportRecord(path);
     if (previous && JSON.stringify(previous.data) === JSON.stringify(data)) data = previous.data;
@@ -241,10 +283,15 @@ async function presentReport(key, path, render, options = {}, {force = false, ol
   const current = () => pendingRequests.get(key) === id && generation === readGeneration &&
     (!requireCurrentRevision || revision === dataRevision);
   const saved = reportRecord(path);
-  const cached = !requireCurrentRevision || (revision && saved?.revision === revision) ? saved : null;
+  let cached = !requireCurrentRevision || (revision && saved?.revision === revision) ? saved : null;
   if (cached) {
-    render(cached.data);
-    reportStatus(key, reportFresh(cached) && !force ? `更新于 ${cacheClock(cached.at)}` : `更新于 ${cacheClock(cached.at)} · 正在同步`);
+    try { render(cached.data); }
+    catch {
+      reportMemory.delete(path);
+      try { localStorage.removeItem(reportStorageKey(path)); } catch {}
+      cached = null;
+    }
+    if (cached) reportStatus(key, reportFresh(cached) && !force ? `更新于 ${cacheClock(cached.at)}` : `更新于 ${cacheClock(cached.at)} · 正在同步`);
   } else reportStatus(key, oldVisible ? '正在更新筛选 · 下方为上次结果' : '正在读取数据');
   try {
     const record = await read(path, options, force, current);
@@ -363,7 +410,8 @@ function readPage(path, options) {
 
 async function refreshDataRevision() {
   try {
-    const {revision} = await api('/api/data-revision', {cache: 'no-store', signal: AbortSignal.timeout(10_000)});
+    const {revision, accessRevision} = await api('/api/data-revision', {cache: 'no-store', signal: AbortSignal.timeout(10_000)});
+    if (ME?.accessRevision && accessRevision && accessRevision !== ME.accessRevision) return location.reload();
     if (!revision) return;
     const changed = Boolean(dataRevision && revision !== dataRevision);
     if (changed) {
@@ -472,7 +520,17 @@ function displayView(v) {
   setTopMeta(META?.range.end);
 }
 
+function allowedView(view) {
+  if (!ME?.rights) return true;
+  return ME.rights.includes(view) && (!['inventory','fees','complaints'].includes(view) || ME.businessReports?.[view] === true);
+}
+
 function showView(v) {
+  if (!allowedView(v)) {
+    if (v !== 'dash') return toast('当前账号未开通此模块');
+    v = Object.keys(VIEW_META).find(allowedView);
+    if (!v) return location.replace('/my-access');
+  }
   if (ME.preview && ['rules', 'us', 'sku', 'inventory', 'fees', 'complaints'].includes(v)) v = 'dash';
   displayView(v);
   const route = v === 'track' && trackMode !== 'tracking' ? trackMode :
@@ -1844,8 +1902,7 @@ async function loadWinitFeesReport(ledgerOnly = false) {
         }
       }).catch(() => {});
     }
-    const signal = AbortSignal.any([read.signal, AbortSignal.timeout(22_000)]);
-    const data = await (matchingPreload ? preload.response.then(readApiResponse) : api(path, {signal, cache:'no-store'}));
+    const data = await readFeeReport(path, read.signal, matchingPreload ? preload.response : null);
     acceptInitialSummary = false;
     if (read.signal.aborted || VIEW !== 'fees') return;
     if (data.status !== 'ready') {
@@ -1892,10 +1949,43 @@ function renderWinitFeeFailure(error, ledgerOnly) {
   }
 }
 
+async function fetchFeeResponse(path, signal, timeout = 22_000) {
+  signal.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason);
+  signal.addEventListener('abort', cancel, {once:true});
+  const timer = setTimeout(() => controller.abort(new DOMException('读取费用超时', 'TimeoutError')), timeout);
+  try {
+    const response = await fetch(path, {credentials:'same-origin', cache:'no-store', signal:controller.signal});
+    // Keep the timeout active while the report body is being downloaded.
+    if (response.ok) await response.clone().arrayBuffer();
+    return response;
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+async function readFeeReport(path, signal, preloaded) {
+  let response;
+  try {
+    response = await (preloaded || fetchFeeResponse(path, signal));
+  } catch (error) {
+    const retryable = error.name === 'TypeError' || (preloaded && error.name === 'TimeoutError');
+    if (signal.aborted || !retryable) throw error;
+  }
+  if (!response || [500, 502, 503, 504].includes(response.status)) {
+    response = await fetchFeeResponse(path, signal);
+  }
+  return readApiResponse(response);
+}
+
 function requestInitialFeeSummary(signal) {
-  return fetch('/api/fulfillment-costs/initial', {
-    credentials:'same-origin', cache:'no-store', signal:AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-  }).then(response => response.ok ? response.json() : null).catch(() => null);
+  return fetchFeeResponse('/api/fulfillment-costs/initial', signal, 5_000)
+    .then(response => response.ok ? response.json() : null).catch(() => null);
 }
 
 function renderWinitFeeCachedSummary(data, scope, at, source) {
@@ -2338,7 +2428,6 @@ function renderDash(d, f) {
     void loadOverviewTiming();
     return;
   }
-  renderedDash = d;
   overviewTimingFilters = f;
   const dateBasis = d.dateBasis || (d.snapshotAt ? 'created' : f.date_basis);
   setTopMeta(d.asof);
@@ -2365,7 +2454,6 @@ function renderDash(d, f) {
   trend.shipped = d.dailyShipped;
   trend.paid = d.dailyPaid;
   trend.filters = f;
-  void loadOverviewTiming();
 
   drawRank('cCarrier', d.byCarrier, 10, k.orders,
     ME.preview ? null : value => openTracking({ ...f, cr: value }));
@@ -2382,6 +2470,8 @@ function renderDash(d, f) {
   drawRank('cChannelGroup', (d.byChannelGroup || []).map(row => ({...row, filter: row.group || false})),
     Number.POSITIVE_INFINITY, k.orders, ME.preview ? null : group => openTracking({...f, channel_group: group}));
   drawDispatchStatus(d.byStatus);
+  renderedDash = d;
+  void loadOverviewTiming();
 }
 
 function renderPlatformDistribution(report, filters) {
@@ -2781,6 +2871,7 @@ function prepareTrack() {
 }
 
 function openTracking(values = {}) {
+  if (!allowedView('track')) return toast('当前账号未开通轨迹监控');
   if (!ME.preview && !META) return run(async () => { await loadMeta(); openTracking(values); });
   prepareTrack();
   if (!ME.preview) {
@@ -5941,6 +6032,7 @@ function updateActivity(pending, importedAt, through) {
 }
 
 async function loadActivity() {
+  if (!allowedView('track')) return;
   return presentReport('activity', '/api/activity', d => updateActivity(d.pendingOrders, d.lastImportAt, META?.range.end),
     {priority:'low'});
 }
@@ -6283,6 +6375,7 @@ function showOrderSummary(no, trigger) {
 }
 
 async function openOrder(no, trigger) {
+  if (!allowedView('track')) return toast('当前账号未开通轨迹监控');
   clearTimeout(drawerIntentTimer);
   showOrderSummary(no, trigger);
   await loadOrderDetail(no, orderDetailsPath(no));
@@ -6295,7 +6388,7 @@ async function refreshOrder(no) {
 }
 
 async function loadWinitFees(no, host) {
-  if (!host) return;
+  if (!host || !allowedView('fees')) return;
   try {
     const fees = await api(`/api/winit/orders/${encodeURIComponent(no)}/fees`, {cache:'no-store'});
     if (!host.isConnected || drawerOrder !== no) return;
@@ -6323,33 +6416,7 @@ async function loadWinitFees(no, host) {
   }
 }
 
-async function loadOrderDetail(no, path, refresh = false) {
-  const body = $('#dBody');
-  let d;
-  try {
-    d = await latest('drawer', path, {signal: AbortSignal.timeout(12_000), priority: 'high'});
-    if (!d) return;
-    if (!d.order) throw new Error('详情数据不完整');
-  } catch (error) {
-    pageResponses.delete(path);
-    if (refresh) throw error;
-    const progress = $('#drawerProgress');
-    progress.textContent = error.name === 'TimeoutError' ? '完整详情加载超时。' : '完整详情加载失败。' + error.message;
-    const retry = el('button', 'btn ghost sm', '重试加载详情');
-    retry.type = 'button';
-    retry.onclick = () => {
-      progress.textContent = '正在加载完整轨迹和履约明细…';
-      $('#dClose').focus({preventScroll: true});
-      run(() => loadOrderDetail(no, path));
-    };
-    progress.append(' ', retry);
-    return;
-  }
-  const oldScroll = body.scrollTop;
-  const o = d.order;
-  setDrawerOrderLink(o.履约单号);
-  $('#dSub').textContent = [o.平台名称 || platformName(o.平台), o.仓库, o.当前渠道 || o.物流商, o.目的国中文 || o.目的国].filter(Boolean).join(' · ');
-
+function drawerKeyValues(o, d) {
   const verification = d.verification;
   let lastSuccess;
   if (verification && verification.lastVerified !== verification.lastAttempt) {
@@ -6379,6 +6446,66 @@ async function loadOrderDetail(no, path, refresh = false) {
     ] : [['最近查询', dt(o.查询时间)]]),
   ];
 
+  return kv;
+}
+
+function setupWmsDetail(no, path, data) {
+  const panel = $('#wmsDrawer');
+  if (!panel) return;
+  const info = panel.querySelector('span'), button = panel.querySelector('button');
+  const timestamp = () => data.wmsFetched ? 'WMS 已保存 · ' + new Date(data.wmsFetched * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '本站履约数据';
+  const update = async manual => {
+    button.disabled = true;
+    info.textContent = '正在核对 WMS 履约信息…';
+    try {
+      const result = await api('/api/orders/' + encodeURIComponent(no) + '/wms-detail' + (manual ? '?refresh=true' : ''),
+        {method:'POST',cache:'no-store',signal:AbortSignal.timeout(26000)});
+      pageResponses.delete(path);
+      if (!panel.isConnected || drawerOrder !== no) return;
+      Object.assign(data.order, result.fields);
+      data.wmsFetched = result.fetched;
+      $('#drawerFields').innerHTML = orderFields(drawerKeyValues(data.order, data));
+      info.textContent = timestamp();
+    } catch (error) {
+      if (!panel.isConnected || drawerOrder !== no) return;
+      info.textContent = timestamp() + ' · ' + (error.name === 'TimeoutError' ? 'WMS 查询超时' : error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  button.onclick = () => update(true);
+  info.textContent = timestamp();
+  if (!data.wmsFetched || Date.now()/1000 - data.wmsFetched >= 900) update(false);
+}
+
+async function loadOrderDetail(no, path, refresh = false) {
+  const body = $('#dBody');
+  let d;
+  try {
+    d = await latest('drawer', path, {signal: AbortSignal.timeout(12_000), priority: 'high'});
+    if (!d) return;
+    if (!d.order) throw new Error('详情数据不完整');
+  } catch (error) {
+    pageResponses.delete(path);
+    if (refresh) throw error;
+    const progress = $('#drawerProgress');
+    progress.textContent = error.name === 'TimeoutError' ? '完整详情加载超时。' : '完整详情加载失败。' + error.message;
+    const retry = el('button', 'btn ghost sm', '重试加载详情');
+    retry.type = 'button';
+    retry.onclick = () => {
+      progress.textContent = '正在加载完整轨迹和履约明细…';
+      $('#dClose').focus({preventScroll: true});
+      run(() => loadOrderDetail(no, path));
+    };
+    progress.append(' ', retry);
+    return;
+  }
+  const oldScroll = body.scrollTop;
+  const o = d.order;
+  setDrawerOrderLink(o.履约单号);
+  $('#dSub').textContent = [o.平台名称 || platformName(o.平台), o.仓库, o.当前渠道 || o.物流商, o.目的国中文 || o.目的国].filter(Boolean).join(' · ');
+
+  const kv = drawerKeyValues(o, d);
   const isPending = a => a.is_current && ['open', 'claimed', 'handling'].includes(a.state);
   const orderAlerts = d.alerts || [];
   const drawerActions = allowedActions();
@@ -6436,7 +6563,9 @@ async function loadOrderDetail(no, path, refresh = false) {
     || '<div class="tip">暂无备注</div>';
 
   $('#dBody').innerHTML = `
-    ${orderFields(kv)}
+    ${ME.siteAccess && !ME.preview ? `<div id="wmsDrawer" class="drawer-section" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
+      <span class="tip" role="status"></span><button class="btn ghost sm" type="button">刷新 WMS</button></div>` : ''}
+    <div id="drawerFields">${orderFields(kv)}</div>
     ${ME.preview ? '' : `<div class="sect">待处理预警</div>${activeAlerts || '<p class="note">当前没有待处理预警</p>'}
       ${pastAlerts ? `<div class="sect">历史预警</div>${pastAlerts}` : ''}`}
     <div class="sect drawer-section">
@@ -6460,10 +6589,11 @@ async function loadOrderDetail(no, path, refresh = false) {
       <input id="noteIn" aria-label="履约备注" placeholder="写一条备注…" maxlength="2000" required>
       <button class="btn sm" type="submit" id="noteSave">保存备注</button>
     </form>` : ''}
-    ${ME.preview ? '' : `<section class="drawer-fees" aria-labelledby="winitFeeTitle">
+    ${ME.preview || !allowedView('fees') ? '' : `<section class="drawer-fees" aria-labelledby="winitFeeTitle">
       <h3 class="sect" id="winitFeeTitle">履约费用</h3>
       <div id="winitFeeContent" aria-live="polite">正在读取费用…</div>
     </section>`}`;
+  setupWmsDetail(no, path, d);
   loadWinitFees(no, $('#winitFeeContent'));
 
   const form = $('#noteForm');
@@ -6595,6 +6725,192 @@ document.addEventListener('accentchange', () => {
   refreshThemedCharts();
 });
 
+let todayRunning = false;
+function setupTodaySync() {
+  const button = $('#todaySync'), status = $('#todayProgress');
+  button.hidden = false;
+  const clock = ms => new Date(ms).toLocaleTimeString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false,hour:'2-digit',minute:'2-digit'});
+  let pause = false;
+  button.onclick = async () => {
+    if (todayRunning) {
+      pause = true;
+      status.textContent = '当前时段完成后暂停';
+      return;
+    }
+    todayRunning = true;
+    pause = false;
+    button.textContent = '暂停同步';
+    status.textContent = '正在核对今天最新的履约单…';
+    let first = true, day;
+    try {
+      do {
+        const result = await api('/api/wms/today', {method:'POST'});
+        day = result.day;
+        status.textContent = day + ' 已核对 ' + result.checked + ' 单 · ' +
+          (result.done ? '截至 ' + clock(result.high) : '已回溯至 ' + clock(result.fromMs));
+        if (first || result.done || pause) {
+          pageResponses.clear();
+          await revalidateMeta(true).catch(() => {});
+          if (VIEW === 'track' && trackMode === 'tracking') {
+            if (first) openTracking({date_basis:'created', sort:'创建时间'});
+            else run(loadTrack);
+          }
+        }
+        if (result.done) return;
+        first = false;
+        if (!pause) await new Promise(resolve => setTimeout(resolve, 1500));
+      } while (!pause && VIEW === 'track' && trackMode === 'tracking' &&
+        new Date(Date.now()+28800000).toISOString().slice(0,10) === day);
+      status.textContent += ' · 已暂停，可继续';
+    } catch (error) {
+      status.textContent = '同步中断 · ' + error.message;
+    } finally {
+      todayRunning = false;
+      button.textContent = '同步今日新单';
+    }
+  };
+}
+
+function setupHubSync() {
+  const button = $('#wmsAuto'), note = $('#wmsAutoNote');
+  const labels = {repair_created:'创建回补', repair_shipped:'签出回补', repair_signed:'签收回补', wms_created:'WMS 创建', wms_shipped:'WMS 签出', wms_signed:'WMS 签收',
+    wms_review:'未完成单复核', track17:'17TRACK', yunexpress:'云途费用', winit_fees:'万邑通费用',
+    winit_stock:'万邑通库存', winit_age:'万邑通库龄', winit_outbounds:'万邑通出库', alerts:'预警重算'};
+  const lanes = ['created','shipped','signed'];
+  const repairButton = $('#wmsRepair'), repairNote = $('#repairNote');
+  const stamp = ms => ms ? syncTime(new Date(ms).toISOString()) : '—';
+  const duration = sec => sec < 60 ? '不足 1 分钟' :
+    sec < 3600 ? Math.ceil(sec/60) + ' 分钟' : (sec/3600).toFixed(1) + ' 小时';
+  let active = false, repairing = false, busy = false, timer, index = 0;
+  const failures = new Map();
+  function estimate(rows, historical) {
+    let seconds = 0;
+    for (const lane of lanes) {
+      const row = rows[(historical ? 'repair_' : 'wms_') + lane];
+      if (!row?.cursor_ms) return '等待采样';
+      if (!row.lag) continue;
+      if (row.state === 'failed') return '等待重试';
+      if (!(row.samples >= 2 && row.covered > 0)) return '采样中';
+      seconds += row.lag * row.elapsed / row.covered;
+    }
+    return seconds ? '约 ' + duration(seconds) : historical ? '已完成' : '已追平';
+  }
+  async function refresh() {
+    const data = await api('/api/wms/sync-status', {cache:'no-store'});
+    const rows = Object.fromEntries(data.tasks.map(row => [row.job,row]));
+    for (const lane of lanes) {
+      const live = rows['wms_' + lane], old = rows['repair_' + lane];
+      if (live?.cursor_ms) {
+        const lag = Math.max(0, Math.floor(data.now/60)*60-60-live.cursor_ms/1000);
+        live.lag = lag >= (lane === 'signed' ? 900 : 300) || live.due ? lag : 0;
+      }
+      if (old) old.lag = old.due;
+    }
+    $('#wmsEstimate').textContent = '按近期速度单独处理当前积压 · 增量 ' + estimate(rows,false) +
+      ' · 历史 ' + estimate(rows,true) + '（不含后续新增、暂停与重试）';
+    $('#hubTaskRows').innerHTML = Object.entries(labels).map(([key, title]) => {
+      const row = rows[key] || {};
+      const status = {ok:'成功', failed:'失败', partial:'部分失败', running:'进行中'}[row.state] || '暂无记录';
+      const backlog = row.percent != null ? row.percent + '% 已核对' :
+        row.lag != null ? (row.lag ? duration(row.lag) : '无积压') :
+        row.due == null ? '—' : key === 'track17' ? row.due + ' 单逾期' : row.due + ' 秒';
+      return `<tr><td>${title}</td><td>${status}</td><td>${stamp(row.success * 1000)}</td>
+        <td>${stamp(row.cursor_ms)}</td><td>${row.processed ?? '—'}</td>
+        <td>${row.duration == null ? '—' : row.duration + ' 秒'}</td><td>${esc(backlog)}</td></tr>`;
+    }).join('');
+    return rows;
+  }
+  function schedule(delay) {
+    clearTimeout(timer);
+    timer = setTimeout(tick,delay);
+  }
+  function controls() {
+    button.textContent = active ? '暂停本页自动同步' : '开启本页自动同步';
+    repairButton.textContent = repairing ? '暂停历史回补' : '继续回补 12 月 9 日起的履约缺口';
+  }
+  function ready(key) {
+    return (failures.get(key)?.until || 0) <= Date.now();
+  }
+  async function processLane(lane, historical) {
+    const key = (historical ? 'repair_' : 'wms_') + lane;
+    const message = historical ? repairNote : note;
+    message.textContent = labels[key] + ' · 正在核对…';
+    try {
+      const result = await api('/api/wms/' + (historical ? 'repair/' : 'increment/') + lane, {method:'POST'});
+      failures.delete(key);
+      message.textContent = labels[key] + (result.waiting ? ' · 等待下个周期' :
+        ' · 本批核对 ' + (result.read || 0) + ' 条，新增 ' + (result.new || 0) + ' 条');
+      return result;
+    } catch (error) {
+      if ([401,403].includes(error.status)) {
+        active = repairing = false;
+        controls();
+        message.textContent = error.message;
+        return;
+      }
+      const attempts = (failures.get(key)?.attempts || 0)+1;
+      const wait = Math.min(300, 15 * 2 ** Math.min(attempts-1,5));
+      failures.set(key,{attempts,until:Date.now()+wait*1000});
+      message.textContent = labels[key] + ' · ' + error.message + ' · ' + wait + ' 秒后重试';
+    }
+  }
+  async function tick() {
+    if (busy) return;
+    if (!active && !repairing && $('#rules-data').offsetParent === null) return schedule(15000);
+    if (todayRunning) return schedule(5000);
+    busy = true;
+    let delay = 60000;
+    try {
+      let rows = await refresh();
+      for (const lane of [...lanes,'review']) {
+        if (!active || todayRunning) break;
+        const key = 'wms_' + lane, row = rows[key];
+        if (!ready(key) || (row?.state === 'ok' && (lane === 'review' ?
+            Date.now()-row.cursor_ms < 7260000 : row.lag === 0))) continue;
+        await processLane(lane,false);
+        rows = await refresh();
+      }
+      if (repairing && !todayRunning) {
+        for (let n=0; n<3; n++) {
+          const lane = lanes[index++ % 3], key = 'repair_' + lane;
+          if (rows[key]?.due === 0 || !ready(key)) continue;
+          await processLane(lane,true);
+          rows = await refresh();
+          break;
+        }
+        if (lanes.every(lane => rows['repair_'+lane]?.due === 0)) {
+          repairing = false;
+          repairNote.textContent = '本次历史缺口核对完成';
+          controls();
+        }
+      }
+      if ((repairing && lanes.some(lane => ready('repair_'+lane) && rows['repair_'+lane]?.due !== 0)) ||
+          (active && lanes.some(lane => ready('wms_'+lane) && rows['wms_'+lane]?.lag))) delay = 2000;
+      if (failures.size && (active || repairing)) delay = Math.min(delay,15000);
+    } catch (error) {
+      note.textContent = error.message;
+      if ([401,403].includes(error.status)) { active = repairing = false; controls(); }
+      delay = 30000;
+    } finally {
+      busy = false;
+      schedule(delay);
+    }
+  }
+  button.onclick = () => {
+    active = !active;
+    controls();
+    note.textContent = active ? '正在检查进度…' : '增量已暂停，已发请求会正常完成。';
+    if (active && !busy) schedule(0);
+  };
+  repairButton.onclick = () => {
+    repairing = !repairing;
+    controls();
+    repairNote.textContent = repairing ? '已加入回补队列，按断点继续。' : '回补已暂停，已发请求会正常完成。';
+    if (repairing && !busy) schedule(0);
+  };
+  schedule(0);
+}
+
 run(async function boot() {
   setupSegmentedSwitches();
   $('#breadcrumbHome').onclick = event => {
@@ -6602,7 +6918,16 @@ run(async function boot() {
     event.preventDefault();
     showView('dash');
   };
-  const v = location.hash.slice(1);
+  ME = await api('/api/me');
+  let v = location.hash.slice(1);
+  if (ME.rights) {
+    for (const button of document.querySelectorAll('#nav [data-v]')) button.hidden = !allowedView(button.dataset.v);
+    $('#openPending').hidden = !allowedView('track');
+    $('[data-rule-pane="winit-sync"]').hidden = !allowedView('inventory');
+    if (v === 'rules-winit-sync' && !allowedView('inventory')) v = 'rules';
+    if (!allowedView(routeView(v))) v = Object.keys(VIEW_META).find(allowedView);
+    if (!v && !allowedView('dash')) return location.replace('/my-access');
+  }
   if (v === 'complaints-mom') {
     complaintMode = 'mom';
     jumpToComplaintMom = true;
@@ -6619,13 +6944,15 @@ run(async function boot() {
   if (v === 'fees' && !defaultFilterPreset('fulfillment-fees')) {
     const path = defaultFeePath(winitFeePage, winitFeePageSize);
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(22_000)]);
-    const response = fetch(path, {credentials:'same-origin', cache:'no-store', signal});
+    const response = fetchFeeResponse(path, controller.signal);
     response.catch(() => {});
     initialFeeRead = {path, controller, response, summary:requestInitialFeeSummary(controller.signal)};
   }
-  ME = await api('/api/me');
   $('#wmsFulfillmentCard').hidden = !ME.wmsFulfillmentSync;
+  if (ME.wmsFulfillmentSync && allowedView('rules')) {
+    setupHubSync();
+    if (allowedView('track')) setupTodaySync();
+  }
   if (ME.preview) {
     initialFeeRead?.controller.abort();
     initialFeeRead = null;
@@ -6639,12 +6966,11 @@ run(async function boot() {
   for (const view of ['complaints','inventory','fees']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
   const accountMenu = $('#accountMenu');
   const accessLink = $('#siteAccess');
+  $('#accessShortcut').hidden = !(ME.siteAccess && ME.role === 'admin');
+  $('#accountAvatar').textContent = Array.from(ME.display_name || '我')[0];
   const canSignOut = !ME.preview && !ME.openTest;
   accessLink.hidden = !ME.siteAccess;
-  if (ME.siteAccess && ME.role === 'admin') {
-    accessLink.href = '/permissions';
-    accessLink.querySelector('span').textContent = '权限管理';
-  }
+
   $('#cloudSharing').hidden = !ME.cloudSharing;
   $('#logout').hidden = !canSignOut;
   accountMenu.hidden = !(ME.siteAccess || ME.cloudSharing || canSignOut);
@@ -6667,7 +6993,7 @@ run(async function boot() {
     }
     $('#trackIntro').textContent = '输入完整单号查看物流状态和时间线';
   }
-  $('#who').textContent = ME.preview || ME.openTest ? ME.display_name : `${ME.display_name} · ${ME.role_label}`;
+  $('#who').textContent = ME.preview || ME.openTest ? ME.display_name : `${ME.display_name} · ${ME.role === 'admin' ? '管理员' : ME.role_label}`;
   $('#batchAction').append(...allowedActions().map(([key, label]) => new Option(label, key)));
   $('#batchAction').hidden = !ME.can_edit;
   $('#applyBatch').hidden = !ME.can_edit;
@@ -6885,10 +7211,10 @@ run(async function boot() {
     try {
       const reply = await api('/api/wms/fulfillment-sync', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({start: data.get('start') + ':00+08:00',
+        body: JSON.stringify({lane: data.get('lane'), start: data.get('start') + ':00+08:00',
           end: data.get('end') + ':00+08:00', apply: write}),
       });
-      result.textContent = `查询 ${reply.read} 单，发现 ${reply.new} 单，已入库并回查 ${reply.verified} 单。`;
+      result.textContent = `查询 ${reply.read} 单，新增 ${reply.new} 单，更新 ${reply.updated} 单，已入库并回查 ${reply.verified} 单。`;
       if (reply.committed) await reloadRules();
     } catch (error) {
       result.textContent = error.message;

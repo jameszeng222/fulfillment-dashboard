@@ -6,6 +6,7 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -37,6 +38,8 @@ ROLES = {
 def can(user, capability):
     if capability == "export" and (user.get("preview") or user.get("openTest")):
         return False
+    if capability in BUSINESS_ADMIN and "rights" in user.keys():
+        return capability in user["rights"]
     return capability in ROLES.get(user["role"], {}).get("capabilities", ())
 
 
@@ -52,7 +55,16 @@ def duck() -> duckdb.DuckDBPyConnection:
     settings = {"threads": min(8, os.cpu_count() or 4)}
     if managed_hub_site():
         settings.update(threads=2, memory_limit="512MB")
-    return duckdb.connect(str(DUCK_DB), read_only=True, config=settings)
+    for attempt in range(35):
+        try:
+            return duckdb.connect(str(DUCK_DB), read_only=True, config=settings)
+        except (duckdb.IOException, duckdb.ConnectionException) as exc:
+            if not managed_hub_site() or not any(k in str(exc).lower() for k in ("lock", "different configuration")):
+                raise
+            if attempt == 34:
+                from .ops_gateway import GatewayError
+                raise GatewayError("FACTS_BUSY", "履约库正在更新，请稍后重试。", 503) from None
+            time.sleep(min(.05 * 2**attempt, .5))
 
 
 def snapshot_key(path=None):
@@ -252,6 +264,8 @@ def current_user(request: Request) -> dict | None:
             from .ops_auth import bound_to_hub
             if not allowed_online_account(row["username"]) or not bound_to_hub(con, row["username"]):
                 return None
+            from .permissions import policy
+            rights, revision = policy(con, row["role"])
         elif not allowed_session_account(row):
             return None
     return {
@@ -260,6 +274,7 @@ def current_user(request: Request) -> dict | None:
         "role": row["role"],
         "team": row["team"],
         **role_details(row["role"]),
+        **({"rights": rights, "accessRevision": f"{row['role']}:{revision}", "can_edit": "edit" in rights} if hub else {}),
     }
 
 

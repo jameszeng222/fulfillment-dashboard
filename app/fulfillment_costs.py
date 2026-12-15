@@ -9,10 +9,10 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 import duckdb
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 import pandas as pd
 
-from . import channel_groups, core, fee_snapshot, winit
+from . import billing_worker, channel_groups, core, fee_snapshot, winit
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds
 from .pages_api import _cond
 from .winit_analysis import days_between, money, period_bounds, period_series
@@ -347,8 +347,12 @@ def analysis(request: Request, response: Response, month: str = "", wh: str = ""
     scope = (condition, tuple(args), basis, dimension, group_key, price_filter, currency, charge, channel_key)
 
     def compute():
-        return fee_report(condition, args, basis, dimension, groups, currency, charge,
-                          channel_key, price_filter, ledger_only, page, size)
+        operation = "费用明细" if ledger_only else "费用报表"
+        try:
+            return billing_worker.run(operation, fee_report, condition, args, basis, dimension, groups, currency,
+                                      charge, channel_key, price_filter, ledger_only, page, size)
+        except billing_worker.BillingWorkerUnavailable:
+            raise HTTPException(503, "费用计算暂时无法读取，请重试。") from None
 
     result = None
     if ledger_only and ledger_version:
@@ -400,8 +404,8 @@ def warm_default_report(revision):
     condition, args = _cond("", "", "", "", "", date_basis=basis, require_time=True)
     price_filter = ("", "", "", "")
     scope = (condition, tuple(args), basis, "lastmile", (), price_filter, "all", "", "")
-    return _report_cache.get(((revision, scope), False, 1, 40), lambda: fee_report(
-        condition, args, basis, "lastmile", [], "all", "", "", price_filter, False, 1, 40))
+    return _report_cache.get(((revision, scope), False, 1, 40), lambda: billing_worker.run(
+        "默认费用汇总预生成", fee_report, condition, args, basis, "lastmile", [], "all", "", "", price_filter, False, 1, 40))
 
 
 def fee_report(condition, args, basis, dimension, groups, currency, charge, channel_key, price_filter,
