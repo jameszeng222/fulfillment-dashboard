@@ -9,7 +9,7 @@ Cloudflare 的主要业务查询由 Windows 源站处理。站点 11 在 Linux �
 | 客诉 `GET /api/complaints` | `ops.db` 的三张 `complaint_*` 表 | 独立业务快照也有客诉表。只更新快照不会更新页面所查的表。按月份对照发货量、咨询量和负向反馈量。 |
 | 库存、库龄 `GET /api/winit/inventory` | `ops.db` 的 `winit_stock`、`winit_age`、`winit_age_daily` 及同步状态 | 现有操作库导出取最新库存日、从最新日期往前 7 天起的库龄明细、往前 365 天起的库龄日汇总。业务快照另存库存与库龄分段汇总。核对同一仓库、日期、库龄段及单位数。 |
 | 渠道费用 `GET /api/fulfillment-costs`、单票费用 `GET /api/winit/orders/{order_no}/fees` | 履约事实、本站账本和包裹映射，包括 `winit_fee`、`fulfillment_fee_ledger`、`winit_package` | 现有操作库导出分别从两张费用表最新账单时间往前取 3 天，带相关万邑通包裹映射。独立快照仅有日及费用项汇总，无法还原履约单、渠道匹配和去重计费票数。 |
-| 采集、同步状态、首页费用预览 | Windows 执行供应商拉取；Cloudflare Worker 提供 `/api/fulfillment-costs/initial` 的边缘快照 | 中枢沿用自己的登录、角色与实时费用查询。采集任务留在来源侧；可单独同步成功时间、业务日期和处理量供展示。 |
+| 采集、同步状态、首页费用预览 | Windows 与中枢分别执行供应商拉取。Cloudflare Worker 提供 `/api/fulfillment-costs/initial` 的边缘快照 | 中枢沿用自己的登录、角色与实时费用查询。中枢调度与 WMS 进度见[中枢后台采集](README.md#中枢后台采集)。下文的文件迁移范围只描述离线导出脚本。 |
 
 ## 先核对实际覆盖
 
