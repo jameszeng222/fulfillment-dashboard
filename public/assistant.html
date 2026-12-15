@@ -47,7 +47,18 @@ pre{background:var(--surface-muted);border-radius:8px;padding:12px;
   <div class="tabs">
     <button class="tab on" data-tab="ai">AI 对话</button>
     <button class="tab" data-tab="skill">技能</button>
+    <button class="tab" data-tab="inventory" id="inventoryTab" hidden>WMS 库存</button>
   </div>
+
+  <section id="tab-inventory" class="hidden">
+    <form id="inventoryForm" class="card">
+      <h2>按 SKU 查询 WMS 库存</h2>
+      <label>平台编码 <input id="inventoryPlatform" type="text" maxlength="160" required></label>
+      <label>SKU <input id="inventorySku" type="text" maxlength="160" required></label>
+      <button class="btn" type="submit" id="inventorySearch">查询</button>
+      <pre id="inventoryResult" aria-live="polite" hidden></pre>
+    </form>
+  </section>
 
   <!-- AI -->
   <section id="tab-ai">
@@ -117,6 +128,7 @@ pre{background:var(--surface-muted);border-radius:8px;padding:12px;
     const u = ME.user || {};
     $('who').textContent = u.display_name || u.name || u.username || u.sub || '';
     $('assistLogout').hidden = !fulfillment;
+    $('inventoryTab').hidden = !(fulfillment && ME.inventoryLookup);
     if (!ME.features.ai){
       $('aiSend').disabled = true;
       $('aiInput').placeholder = '站点 AI 未配置';
@@ -141,10 +153,28 @@ pre{background:var(--surface-muted);border-radius:8px;padding:12px;
   document.querySelectorAll('.tab').forEach(b=>{
     b.onclick = ()=>{
       document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x===b));
-      ['ai','skill'].forEach(k=>$('tab-'+k).classList.toggle('hidden', k!==b.dataset.tab));
+      ['ai','skill','inventory'].forEach(k=>$('tab-'+k).classList.toggle('hidden', k!==b.dataset.tab));
       if (fulfillment && b.dataset.tab === 'skill' && ME?.features.skills) loadSkills();
     };
   });
+
+  $('inventoryForm').onsubmit = async event => {
+    event.preventDefault();
+    const output = $('inventoryResult');
+    output.hidden = false;
+    output.textContent = '正在查询…';
+    $('inventorySearch').disabled = true;
+    try {
+      const {result} = await api('/api/ops/inventory-lookup', {method:'POST', body:JSON.stringify({
+        platform:$('inventoryPlatform').value.trim(), sku:$('inventorySku').value.trim()
+      })});
+      output.textContent = typeof result === 'string' ? result || '无库存记录' : JSON.stringify(result, null, 2);
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      $('inventorySearch').disabled = false;
+    }
+  };
 
   // ---------------- AI
   const history = [];
