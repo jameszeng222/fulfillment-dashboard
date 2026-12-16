@@ -161,6 +161,7 @@ class RoleCapabilityTests(unittest.TestCase):
             con.execute('''CREATE TABLE facts AS SELECT id AS 履约单号, 'not-for-export' AS 订单号,
                 id AS 快递单号,id AS 单号归一,'P' AS 平台,'W' AS 仓库,'UPS' AS 物流商,'UPS' AS C端承运商,'C' AS 当前渠道,
                 '美国' AS 目的国中文,'已出库' AS 状态, stamp AS 支付时间, stamp AS 创建时间, stamp AS 签出时间,
+                stamp::date AS 创建日期,strftime(stamp,'%Y-%m') AS 创建月份,
                 NULL::TIMESTAMP AS 签收时间,NULL::TIMESTAMP AS 签收北京时间,NULL::VARCHAR AS 签收时区,
                 NULL::INTEGER AS 物流分钟,0 AS 已签收
                 FROM (VALUES ('A','2026-11-15'::TIMESTAMP), ('B','2026-11-18'::TIMESTAMP),
@@ -191,6 +192,17 @@ class RoleCapabilityTests(unittest.TestCase):
             status, _, body = self.request("viewer", path.replace("/exports", "") + "&part=rows")
             self.assertEqual(status, 200, body)
             self.assertEqual(json.loads(body)["rows"][0]["履约单号"], "B")
+
+            with duckdb.connect(str(self.facts)) as con:
+                con.execute("UPDATE facts SET 签出时间=NULL, 快递单号=NULL, 单号归一=NULL, 支付时间=NULL WHERE 履约单号='C'")
+                con.execute("DELETE FROM tracking WHERE 履约单号='C'")
+            created = "/api/track?start=2026-12-02&end=2026-12-02&part=rows&coverage=unshipped"
+            status, _, body = self.request("viewer", created)
+            self.assertEqual(status, 200, body)
+            self.assertEqual([r["履约单号"] for r in json.loads(body)["rows"]], ["C"])
+            status, _, body = self.request("viewer", created + "&date_basis=shipped")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(json.loads(body)["rows"], [])
 
     def test_channel_summary_export_follows_selected_day_mode(self):
         report = {"basis": "shipped", "dimension": "group", "rows": [{
