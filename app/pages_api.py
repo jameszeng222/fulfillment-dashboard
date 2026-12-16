@@ -495,7 +495,9 @@ def _track_conditions(*, q, month, wh, pf, cr, cn, tstat, rule, signed, start, e
             args.extend(vals)
     if coverage == "canceled_unstored":
         cond += " AND FALSE"
-    if coverage == "tracked":
+    if coverage == "unshipped":
+        cond += " AND o.签出时间 IS NULL"
+    elif coverage == "tracked":
         cond += " AND t.覆盖 IN ('tracked','queried_empty')"
     elif coverage == "unknown":
         cond += " AND t.单号 IS NULL AND NOT t.未注册 AND t.回补状态 IS NULL"
@@ -626,7 +628,7 @@ def track(request: Request, tracks: bool = False,
           sort: str = "", order: str = "desc",
           start: str = "", end: str = "", lastmile: str = "",
           sub: str = "", coverage: str = "", channel: str = "", week: str = "",
-          date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "", resolved_only: bool = False,
+          date_basis: DateBasis = "created", channel_group: str = "", resolved_only: bool = False,
           part: Literal["all", "rows", "summary"] = "all"):
     actor = exports.authorize(request) if request.method == "POST" else None
     if actor:
@@ -636,6 +638,7 @@ def track(request: Request, tracks: bool = False,
         part = "rows"
     elif core.require_reader(request)["preview"]:
         return public_preview.search("" if resolved_only else q, page, size)
+    date_basis = date_basis or "created"
     selection, resolved = _track_selection(channel_group, resolved_only and not actor)
     if resolved == {}:
         if actor:
@@ -646,11 +649,12 @@ def track(request: Request, tracks: bool = False,
                                    sub=sub, coverage=coverage, channel=channel, week=week,
                                    date_basis=date_basis, selection=selection)
 
-    sort_cols = {"停滞天数": "t.停滞天数", "签出时间": "o.签出时间", "创建时间": "o.创建时间",
+    sort_cols = {"停滞天数": "t.停滞天数", "签出时间": "o.签出时间", "创建时间": "o.创建时间", "支付时间": "o.支付时间",
                  "物流分钟": "o.物流分钟", "履约单号": "o.履约单号", "逐条事件数": "逐条事件数"}
     if resolved_only:
         sort_cols["解决时间"] = "o.解决时间"
-    sc = sort_cols.get(sort, "o.解决时间" if resolved_only else "t.停滞天数")
+    default_sort = "o.解决时间" if resolved_only else f"o.{DATE_BASIS_FIELDS[date_basis]}"
+    sc = sort_cols.get(sort, default_sort)
     direction = "ASC" if order.lower() == "asc" else "DESC"
     off = (page - 1) * size
 
@@ -685,9 +689,9 @@ def track(request: Request, tracks: bool = False,
             ).astype("string"))
             facts = f"""(SELECT f.*, r.解决时间 FROM {facts} f
                          INNER JOIN resolved_alerts r USING (履约单号))"""
-        order_only = not any((tstat, sub, rule, coverage))
+        order_only = not any((tstat, sub, rule)) and coverage in ("", "unshipped")
         tracking = track_lookup.source(con)
-        order_sort = sc in ("o.签出时间", "o.创建时间", "o.履约单号", "o.解决时间")
+        order_sort = sc in ("o.签出时间", "o.创建时间", "o.支付时间", "o.履约单号", "o.解决时间")
         fast_page = part == "rows" and not rule and (order_sort or sc in ("t.停滞天数", "逐条事件数"))
         search_total = None
         if fast_page:

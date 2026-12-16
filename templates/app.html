@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-local-1216">
+<link rel="stylesheet" href="/static/app.css?v=hub-created-1216">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -218,7 +218,7 @@
         <div class="card table-card">
           <div class="ct table-head"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>履约单列表</h2><div class="toolbar">
             <span class="tip" role="status" id="todayProgress"></span>
-            <button type="button" class="btn ghost sm" id="todaySync" hidden>同步今日新单</button>
+            <button type="button" class="btn ghost sm" id="todaySync" title="按北京时间核对今天创建的履约单，包含未出库单" hidden>同步今日新单</button>
             <span class="tip" id="trackListStatus" role="status"></span>
             <button type="button" class="btn ghost sm" id="retryTrack" hidden>重试列表</button>
             <button type="button" class="btn ghost sm icon-button-label" id="openTrackAnalysis" aria-haspopup="dialog" aria-controls="trackAnalysisDialog" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg><span>AI 轨迹分析</span></button>
@@ -944,7 +944,7 @@
                 <tr><th scope="row">履约单数与总件数</th><td>按履约单号汇总，一张履约单计一单。总件数来自订单明细的商品数量之和，同一平台订单拆成多个履约单时分别计数。</td></tr>
                 <tr><th scope="row">日单量</th><td>可按支付时间、创建时间或出库时间的北京时间自然日统计。点击图中的日期会打开对应口径的履约单列表。</td></tr>
                 <tr><th scope="row">近 45 天与有单日均</th><td>近 45 天从当前口径下最后一个有单日倒推。日均用范围内单量除以有单的天数，峰值取其中单量最高的一天。</td></tr>
-                <tr><th scope="row">周次与日期范围</th><td>各业务列表和报表可按支付时间、创建时间或出库时间筛选，默认选出库时间。周次、月份和日期范围使用所选时间字段并取交集。下拉数字是该时间口径下的全量有效履约单数。只选日期时默认从 00:00 到 23:59，包含最后一分钟的记录。</td></tr>
+                <tr><th scope="row">周次与日期范围</th><td>履约单列表默认按创建时间展示，包含未出库单。其他报表默认按出库时间筛选，可按需切换时间口径。周次、月份和日期范围使用所选时间字段并取交集。下拉数字是该时间口径下的全量有效履约单数。只选日期时默认从 00:00 到 23:59，包含最后一分钟的记录。</td></tr>
                 <tr><th scope="row">分布占比</th><td>分组单量 ÷ 筛选范围内的履约单总量。出库单状态的分母包含取消单。只显示排名靠前的分组时，仍以全部筛选结果为分母。</td></tr>
                 <tr><th scope="row">自定义渠道分组</th><td>按履约单的「当前渠道」归组，在「数据与规则 → 自定义渠道」维护。各业务页面可多选分组，也可筛选「未归组」。同时选择当前渠道时，取两项条件的交集。</td></tr>
                 <tr><th scope="row">渠道与物流商</th><td>「后台物流商」是 ERP 物流服务商，「当前渠道」用于配置 SLA，「C 端渠道」是客户可见的承运商名称。三个字段分别筛选。</td></tr>
@@ -1146,6 +1146,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-local-1216" defer></script>
+<script src="/static/app.js?v=hub-created-1216" defer></script>
 </body>
 </html>

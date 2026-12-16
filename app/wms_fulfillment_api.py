@@ -198,11 +198,13 @@ def commit_window(records, actor, *, commit=True):
     for part in chunks:
         item_rows(part)
     totals = dict(read=0, new=0, updated=0, verified=0)
+    names = 0
     for part in chunks:
         result = apply(part, actor=actor, commit=commit)
         for key in totals:
             totals[key] += result[key]
-    return {**totals, "committed": bool(totals["verified"])}
+        names += result.get("recipients", 0)
+    return {**totals, "recipients": names, "committed": bool(totals["verified"] or names)}
 
 
 async def event_window(start, end, lane):
@@ -235,6 +237,10 @@ async def step(lane, actor, now, request=None):
     end = (int(now) // 60 * 60 - 60) * 1000
     cursor = previous.get("cursor_ms") or end - interval * 1000
     if not previous.get("cursor_ms"):
+        # On first use cover today's creations, even when no order has shipped.
+        if lane == "created":
+            midnight = end - (end + 8 * 3600000) % 86400000
+            cursor = min(cursor, midnight)
         hub_progress.record(job, now, 0, cursor=cursor, state="running")
     if lane == "review" and previous.get("due"):
         interval = 60
@@ -248,7 +254,7 @@ async def step(lane, actor, now, request=None):
         # Resume at the persisted cursor even across a multi-day outage. Each
         # request still reads at most one hour including the overlap.
         behind = end - cursor
-        start = cursor - 60000
+        start = cursor - (120000 if lane == "created" else 60000)
         if behind > 2 * interval * 1000 or previous.get("state") == "failed":
             end = min(start + 3600000, cursor + window_size(previous, interval*1000, behind))
         else:
