@@ -1,8 +1,9 @@
 """Display the scheduler's actual cadence and checkpoints without opening DuckDB."""
+import json
 from . import core, winit
 
 WMS_SECONDS = {"created": 300, "shipped": 300, "signed": 900, "completion": 300, "review": 300, "late": 180, "integrity": 180, "cancel_times": 180}
-PERIODS = {"daily_check": 86400, "track17": 3600, "yunexpress": 300, "alerts": 60, "track17_history": 3600, "yunexpress_history": 900,
+PERIODS = {"daily_check": 86400, "track17": 300, "yunexpress": 300, "alerts": 60, "track17_history": 3600, "yunexpress_history": 900,
            **{"winit_" + k: v for k, v in winit.SYNC_INTERVALS.items()}}
 CHANNELS = {
     "履约数据": {"wms_created": "创建", "wms_shipped": "签出", "wms_signed": "签收", "wms_completion": "出库后完成确认", "wms_review": "未出库复核", "wms_late": "迟到数据回补", "wms_integrity": "按日对账", "wms_cancel_times": "取消时间补录"},
@@ -22,9 +23,17 @@ def overview(tasks, now):
     if other:
         channels["其他渠道"] = {key: key for key in other}
     snapshots = {}
-    checked = review = late = None
+    checked = review = late = tracking = None
     with core.ops() as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "job_runs" in tables:
+            row = db.execute("""SELECT detail FROM job_runs
+                WHERE job='17TRACK 滚动更新' AND status='ok' ORDER BY id DESC LIMIT 1""").fetchone()
+            if row and row[0]:
+                try:
+                    tracking = json.loads(row[0]).get("coverage")
+                except (ValueError,AttributeError,TypeError):
+                    pass
         if "hub_review_stats" in tables:
             stats = db.execute("SELECT eligible,oldest,unseen FROM hub_review_stats WHERE id=1").fetchone()
             review = dict(stats) if stats else None
@@ -68,6 +77,7 @@ def overview(tasks, now):
                 "day": snapshots.get(key[6:]) if key.startswith("winit_") else None,
                 "checked": checked if key == "yunexpress" else None,
                 "review": review if key == "wms_review" else None,
+                "tracking": tracking if key == "track17" else None,
                 "late": late if key == "wms_late" else None}
 
     return [{"name": name, "jobs": [describe(k, v) for k, v in group.items()]}

@@ -1,6 +1,12 @@
 """Run bounded, independent carrier batches against the managed hub databases."""
 import argparse
-from time import sleep
+from time import sleep, monotonic, time
+from functools import lru_cache
+from hashlib import sha256
+
+import track17
+from backfill_tracking import ReadOnlyClient
+from app import hub_tracking, hub_progress
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from collections import Counter
@@ -17,6 +23,67 @@ YUN_BATCH = 48
 WINIT_ROW_LIMIT = 100000
 
 
+class HubReader(ReadOnlyClient):
+    def read(self, operation, payload):
+        if operation not in ("gettracklist","gettrackinfo"):
+            raise ValueError("Hub only reads registered shipments")
+        return super().read(operation,payload)
+
+    def tune(self, busy, backlog):
+        # Shared by the regular and historical lanes, including retry pauses.
+        with self.lock:
+            self.base_interval = 1 / (1.0 if busy else 2.0 if backlog and self.requests>=20 else 1.5)
+            if not self.throttles:
+                self.interval = self.base_interval
+            else:
+                self.interval = max(self.interval,self.base_interval)
+
+
+@lru_cache(maxsize=1)
+def reader(token):
+    return HubReader(token, requests_per_second=1.5)
+
+
+def pressure():
+    try:
+        if time()-core.OPS_DB.with_name("hub-reader-wait").stat().st_mtime < 30:
+            return True
+    except OSError:
+        pass
+    return any(r["job"] in ("wms_created","wms_shipped","wms_signed") and
+               (r["due"] or r["state"] in ("failed","waiting")) for r in hub_progress.status())
+
+
+def save_changes(db, accepted, checks):
+    # Hash all tracking content, including corrected older events, clocks,
+    # milestones and risk data. No raw upstream payload is retained.
+    db.execute("""CREATE TABLE IF NOT EXISTS hub_track_digest(
+        number VARCHAR PRIMARY KEY, digest VARCHAR, saved TIMESTAMP)""")
+    existing = {n:(outcome,digest) for n,outcome,digest in db.execute("""
+        SELECT v.number, v.outcome,
+          CASE WHEN s.查询时间=d.saved THEN d.digest END
+        FROM trk_verification v LEFT JOIN hub_track_digest d USING(number)
+        LEFT JOIN trk_status s ON s.单号=v.number
+        WHERE v.number IN (SELECT unnest(?::VARCHAR[]))""",[[r[0] for r in checks]]).fetchall()} if core.columns(db,'trk_verification') else {}
+    changed = {r[0] for r in checks if existing.get(r[0],(None,None))[0]!=r[4]}
+    writes, hashes = [], []
+    for item in accepted:
+        number = track17.norm(item["number"])
+        digest = sha256(json.dumps([item.get("carrier"),item.get("track_info")],
+                                   sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        if existing.get(number,(None,None))[1]!=digest:
+            changed.add(number)
+            writes.append(item)
+            hashes.append((number,digest))
+    if writes:
+        track17.save_many(db,writes)
+        db.execute("""INSERT OR REPLACE INTO hub_track_digest
+            SELECT d.number,d.digest,t.查询时间 FROM
+              (SELECT unnest(?) AS number,unnest(?) AS digest) d
+              JOIN trk_status t ON t.单号=d.number""",list(zip(*hashes)))
+    return changed
+
+
 def write_tracks(by_number, batch, totals, event_delays):
     numbers = batch[0]
     with facts_writer() as db:
@@ -31,11 +98,22 @@ def write_tracks(by_number, batch, totals, event_delays):
                 row = by_number[number]
                 by_number[number] = (*row[:2], carrier, event, status, row[-1])
             checked = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
-            apply_track_batch(db, by_number, batch, totals, checked_at=checked, event_delays=event_delays)
+            changed = apply_track_batch(db, by_number, batch, totals, checked_at=checked,
+                                        event_delays=event_delays,save_results=save_changes)
+            totals["unchanged"] += len(numbers)-len(changed)
+            # Time-based alerts still need reconsideration without new events.
+            if len(changed)<len(numbers):
+                db.execute("CREATE TABLE IF NOT EXISTS hub_alert_queue(履约单号 VARCHAR PRIMARY KEY)")
+                db.execute("""INSERT OR IGNORE INTO hub_alert_queue
+                    SELECT 履约单号 FROM fct_order WHERE 单号归一 IN (SELECT unnest(?::VARCHAR[]))""",
+                    [list(set(numbers)-changed)])
+            if not changed:
+                db.commit()
+                return
             db.execute("""
                 CREATE TEMP TABLE carrier_scope AS SELECT * FROM fct_order
                 WHERE 单号归一 IN (SELECT unnest(?::VARCHAR[]))
-            """, [numbers])
+            """, [list(changed)])
             projection = track_lookup.projection(db, orders="carrier_scope")
             db.execute("CREATE TEMP TABLE next_lookup AS " + projection)
             db.execute(f"DELETE FROM {track_lookup.TABLE} USING next_lookup n "
@@ -54,7 +132,7 @@ def write_tracks(by_number, batch, totals, event_delays):
             raise
 
 
-def sync_tracking(limit=TRACK_BATCH, *, historical=False, fill=False):
+def sync_tracking(limit=TRACK_BATCH, *, historical=False):
     if not 1 <= limit <= TRACK_BATCH:
         raise ValueError("Invalid tracking batch limit")
     token = os.environ.get("TRACK17_TOKEN", "").strip()
@@ -64,26 +142,39 @@ def sync_tracking(limit=TRACK_BATCH, *, historical=False, fill=False):
         run_id = tracking_sync.begin_poll(historical=historical)
         stats = {}
         try:
+            busy = pressure()
+            if busy:
+                limit = min(limit,1600)
             with closing(core.duck()) as db:
-                candidates = tracking_freshness.candidates(db, limit, historical=historical, fill=fill, stats=stats, tiered=True)
+                if historical:
+                    candidates = tracking_freshness.candidates(db,limit,historical=True,stats=stats)
+                else:
+                    candidates = hub_tracking.select_batch(db,limit,stats)
+                known = hub_tracking.known_carriers(db,candidates)
+            client = reader(token)
+            requests, throttles, successful = client.requests, client.throttles, client.successful
+            backlog = not historical and stats["remaining"]>=limit
+            client.tune(busy,backlog)
             by_number = {row[0]: row[1:] for row in candidates}
             totals = Counter()
             event_delays = []
-            for batch in track_batches(candidates, token):
+            slow = busy
+            for batch in track_batches(candidates, token, client=client,known=known):
                 numbers, registered, found, failed, pending = batch
-                for offset in range(0, len(numbers), 80):
-                    group = numbers[offset:offset+80]
-                    write_tracks(by_number, (group, registered, found, failed, pending), totals, event_delays)
-                    # Give waiting report readers a turn before reacquiring the DuckDB file.
-                    sleep(.8)
-            with closing(core.duck()) as db:
-                if historical:
-                    overdue = db.execute(tracking_freshness.scope(db, historical=True) + """
-                        SELECT count(DISTINCT number) FROM scope
-                        WHERE checked_at IS NULL OR checked_at<=now-INTERVAL '7 days'
-                    """).fetchone()[0]
-                else:
-                    overdue = tracking_freshness.coverage(db)["overdueAttempts"]
+                busy = pressure()
+                client.tune(busy,backlog)
+                slow |= busy
+                size = 80 if busy else 160
+                for offset in range(0,len(numbers),size):
+                    group = numbers[offset:offset+size]
+                    start = monotonic()
+                    write_tracks(by_number,(group,registered,found,failed,pending),totals,event_delays)
+                    sleep(1.2 if busy or monotonic()-start>2 else .6)
+            stats.update(requests=client.requests-requests, successful=client.successful-successful,
+                         throttles=client.throttles-throttles,
+                         rate=round(1/client.interval,2), cached=len(known),
+                         unchanged=totals["unchanged"], slow=slow)
+            overdue = stats["remaining"]
             if event_delays:
                 event_delays.sort()
                 stats.update(advanced=len(event_delays), eventMinutesP50=event_delays[(len(event_delays)-1)//2],
