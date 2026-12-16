@@ -112,7 +112,7 @@ RULES = [
         "scope": "全部末端派送渠道",
         "trigger": "派送失败、地址错误或不完整、等待自提，或收件人拒收",
         "basis": "17TRACK 派送状态、子状态，或最新轨迹描述中的地址异常",
-        "exclude": "已签收",
+        "exclude": "已签收，以及 PostNet 待自提且轨迹含 Shipment delivered to PostNet 的到站妥投单",
         "recovery": "重新派送、客户自提、签收或人工解决",
         "enabled": True,
     },

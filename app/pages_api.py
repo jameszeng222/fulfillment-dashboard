@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import alert_history, analytics_snapshot, channel_groups, core, exports, hub_business, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
+from . import postnet, alert_history, analytics_snapshot, channel_groups, core, exports, hub_business, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
 from . import product_lines, sku_analysis, trajectory_rules
 from .carrier_delivery import (
     DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK,
@@ -1095,9 +1095,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         # One row per fulfillment, even if several rules fired or the case was closed.
         with core.ops() as ops:
             tables = {r[0] for r in ops.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            sources = [f"SELECT order_no FROM {table} WHERE order_no IS NOT NULL"
-                       for table in ("alerts","alert_history") if table in tables]
-            marked = [r[0] for r in ops.execute(" UNION ".join(sources))] if sources else []
+            marked = postnet.marked(con,ops,tables)
         con.execute("CREATE TEMP TABLE marked AS SELECT DISTINCT unnest(?::VARCHAR[]) AS no", [marked])
         scoped = f"""SELECT {key} AS key, m.no IS NOT NULL AS was_alerted,
                             coalesce(o.目的国中文,o.目的国) AS ctry,

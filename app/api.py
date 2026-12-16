@@ -20,7 +20,7 @@ from track17 import OFFICIAL_STATUS
 from . import alert_history, channel_groups, cloud_login, core, exports, hub_business, ops_auth, ops_assistant, permissions, product_lines, public_preview
 from .carrier_delivery import DELIVERED_BJ, DELIVERED_UTC, reporting_facts, transport_minutes
 from .delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
-from . import track_lookup
+from . import track_lookup, postnet
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
 from .order_time import delivery_facts
 from . import tracking_archive, tracking_freshness
@@ -227,6 +227,9 @@ def _fact_meta(_snapshot):
             SELECT 主状态 AS status, 主状态中文 AS label, 子状态 AS sub, 子状态中文 AS sub_label
             FROM dim_trk_status ORDER BY 主状态, 子状态
         """).df().to_dict("records")
+        if core.managed_hub_site():
+            tracking_statuses.append(dict(status="Delivered",label="已签收",sub=postnet.SUB,
+                                          sub_label="PostNet 到站视同妥投"))
         b = con.execute(f"SELECT min(创建日期), max(创建日期), count(*) FROM {facts}").fetchone()
     finally:
         con.close()
@@ -446,9 +449,13 @@ def order_detail(order_no: str, request: Request, q: str = "", response: Respons
         if recipient := local_recipient(con, detail, reader):
             detail["收件人姓名"] = recipient
         if core.columns(con, track_lookup.TABLE):
-            status = con.execute(f"SELECT 状态标签,核对结果,状态,状态中文,子状态 FROM {track_lookup.TABLE} WHERE 履约单号=?", [order_no]).fetchone()
+            status = con.execute(f"SELECT 状态标签,核对结果,状态,状态中文,子状态,签收当地时间 FROM {track_lookup.TABLE} WHERE 履约单号=?", [order_no]).fetchone()
             if status:
-                detail["状态标签"], detail["核对结果"], detail["轨迹状态"], detail["轨迹状态中文"], detail["轨迹子状态"] = status
+                if status[4] == postnet.SUB:
+                    detail["官方主状态"] = detail["轨迹状态中文"]
+                    detail["官方子状态"] = detail["轨迹子状态"]
+                    detail["签收当地时间"] = status[5]
+                detail["状态标签"], detail["核对结果"], detail["轨迹状态"], detail["轨迹状态中文"], detail["轨迹子状态"] = status[:5]
 
         fields = core.columns(con, "履约单明细")
         detail_fields = [

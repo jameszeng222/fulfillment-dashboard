@@ -2802,7 +2802,7 @@ const statusPill = (label, [tone, name]) =>
   `<span class="status-pill tone-${tone}">${icon(name)}${esc(label)}</span>`;
 const trackBadge = (status, label, sub, missing, fallback = '其他履约单 · 无本地结果') => status
   ? `${statusPill(label || status, Object.hasOwn(trackStyles, status) ? trackStyles[status] : ['blue', 'route'])}
-     ${sub ? `<small class="cell-sub mono">${esc(sub)}</small>` : ''}`
+     ${sub ? `<small class="cell-sub mono">${esc(sub === 'PostNet_StationDelivered' ? '官方待自提' : sub)}</small>` : ''}`
   : `<span class="badge gray">${missing ? 'API 账号登记未匹配' : esc(fallback)}</span>`;
 const coverageOptions = [
   ['unshipped', '已创建 · 未出库'],
@@ -2867,7 +2867,7 @@ function monitoringFilterDefs(alerts = false) {
   return [
     trackingLookup(),
     ...common,
-    { type: 'select', label: '17TRACK 状态', key: 'tstat', options: trackingGroups() },
+    { type: 'select', label: '轨迹状态', key: 'tstat', options: trackingGroups() },
     { type: 'select', label: '子状态', key: 'sub' },
   ];
 }
@@ -2987,7 +2987,7 @@ function renderTrackAnalysis(report) {
   };
   const groups = ['stale', 'scan', 'station', 'exception'].map(key => report.groups.find(group => group.name === key));
   const metrics = [['匹配履约单', stats.total], ['有逐条轨迹', stats.tracked],
-    ['17TRACK 已妥投', stats.confirmed], ['未妥投且断更 ≥72 小时', stats.stale]];
+    ['轨迹已妥投', stats.confirmed], ['未妥投且断更 ≥72 小时', stats.stale]];
   $('#trackAnalysisStatus').textContent = report.aiAvailable ? '' : '当前显示本机统计。智能中枢 AI 解读暂不可用。';
   $('#trackAnalysisResult').innerHTML = `
     <div class="track-analysis-metrics">${metrics.map(([label, value]) =>
@@ -6410,6 +6410,7 @@ function orderFields(fields) {
 }
 
 function orderTrackStatus(order) {
+  if (order.轨迹子状态 === 'PostNet_StationDelivered') return '已妥投（PostNet 到站）';
   return order.状态标签 || order.轨迹状态中文 || (order.核对结果 === 'carrier_conflict' ? '承运商待核对' :
     order.WMS签收异常 ? 'WMS 签收时间异常' : order.未注册 ? 'API 账号登记未匹配' :
     order.回补状态 === 'empty' ? '已查询 · 未返回轨迹' :
@@ -6438,7 +6439,7 @@ function showOrderSummary(no, trigger) {
   $('#dSub').textContent = [platform, special?.warehouse || order?.仓库 || alert?.warehouse, channel, country].filter(Boolean).join(' · ');
   const fields = [
     ['运单号', special?.waybill || order?.快递单号 || alert?.tracking_no], ['当前物流渠道', channel], ['收货国家', country],
-    ['出库（北京时间）', shipped && dt(shipped)], ['17TRACK 主状态', officialStatus],
+    ['出库（北京时间）', shipped && dt(shipped)], ['轨迹状态', officialStatus],
     ['C 端承运商', order?.C端承运商 || alert?.last_mile || special?.lastmile],
     ['命中规则', special?.name || alert?.rule_cn],
     ...(!ME.preview ? [['履约单创建', (order?.创建时间 || alert?.created_at) && dt(order?.创建时间 || alert?.created_at)], ['客户下单（支付）', (order?.支付时间 || alert?.paid_at) && dt(order?.支付时间 || alert?.paid_at)]] : []),
@@ -6524,12 +6525,17 @@ function drawerKeyValues(o, d) {
     ['ERP 出库单状态', o.状态],
     ...(!ME.preview ? [[`ERP / WMS 妥投（${o.WMS时间口径 || '原始值'}）`, dt(o.WMS妥投时间 || o.签收时间)]] : []),
     ...(!ME.preview && o.WMS签收异常 ? [['WMS 签收校验', '时间异常 · 不计入时效']] : []),
-    ['17TRACK 妥投', o.签收当地时间 || o.承运商签收时间 ?
+    [o.轨迹子状态 === 'PostNet_StationDelivered' ? 'PostNet 到站妥投' : '17TRACK 妥投', o.签收当地时间 || o.承运商签收时间 ?
       trackTime(o.签收当地时间, o.承运商签收时间) : '—'],
     ['C 端承运商', o.C端承运商],
     ...(!ME.preview ? [['转单号', o.转单号]] : []),
-    ['17TRACK 主状态', orderTrackStatus(o)],
-    ['17TRACK 子状态', o.轨迹子状态],
+    ...(o.轨迹子状态 === 'PostNet_StationDelivered' ? [
+      ['妥投判定', 'PostNet 到站视同妥投'],
+      ['17TRACK 主状态', o.官方主状态 || '待自提'],
+      ['17TRACK 子状态', o.官方子状态 || '—'],
+      ...(o.统计妥投北京时间 && o.签出时间 && o.统计妥投北京时间 < o.签出时间 ?
+        [['时间核对', '到站早于出库，不计出库用时']] : []),
+    ] : [['17TRACK 主状态', orderTrackStatus(o)], ['17TRACK 子状态', o.轨迹子状态]]),
     ...(verification ? [
       ['最近核对（北京时间）', dt(verification.lastAttempt), lastSuccess],
       ['核对结果', verificationStatus[verification.outcome] || verification.outcome],
@@ -6619,6 +6625,7 @@ async function loadOrderDetail(no, path, refresh = false) {
   const fulfillmentTimeline = [
     ['客户下单（支付）', o.支付时间], ['创建履约单', o.创建时间],
     ['库内分配', o.分配时间], ['打包', o.打包时间], ['出库（签出）', o.签出时间],
+    ...(o.轨迹子状态 === 'PostNet_StationDelivered' ? [['PostNet 到站妥投', o.统计妥投北京时间]] : []),
     ...(o.状态 === '已取消' ? [[cancelLabel, cancelStamp]] : []),
   ].filter(([, time]) => time).sort((a, b) => String(a[1]).localeCompare(String(b[1])))
     .map(([label, time]) => `<li><b>${label}</b><time datetime="${esc(time)}">${label === cancelLabel ? esc(String(time).replace('T', ' ').slice(0,19)) : dt(time)}</time></li>`).join('');

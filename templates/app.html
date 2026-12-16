@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-rolling-1216">
+<link rel="stylesheet" href="/static/app.css?v=hub-postnet-1216">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -185,7 +185,7 @@
             <div id="cStatus"></div>
             <button type="button" class="btn ghost sm status-more" id="statusMore" aria-expanded="false" aria-controls="cStatus" hidden>查看全部状态</button>
           </section>
-          <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-scan"/></svg></span>17TRACK 轨迹覆盖与状态</h2></div></div><div id="cTrackingStatus"></div></section>
+          <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-scan"/></svg></span>轨迹覆盖与状态</h2></div></div><div id="cTrackingStatus"></div></section>
           <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-truck"/></svg></span>后台物流商单量</h2></div></div><div id="cCarrier"></div></section>
           <section class="card plot-card"><div class="ct"><div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-warehouse"/></svg></span>发货仓分布</h2></div></div><div id="cWarehouse"></div></section>
           <section class="card plot-card"><div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"/></svg></span>平台分布</h2></div><div id="cPlatform" class="dashboard-platform-list"></div></section>
@@ -229,7 +229,7 @@
             <table class="tbl">
               <thead><tr>
                 <th>履约单号 / 运单号</th><th>当前渠道 / 物流商</th><th>仓库 / 国家 / 平台</th>
-                <th>17TRACK 官方状态</th><th id="trackAlertHeading">业务预警</th><th>下单 / 创建 / 出库（北京时间）</th><th>运输时间</th><th>最新轨迹（当地时间）</th>
+                <th>轨迹状态</th><th id="trackAlertHeading">业务预警</th><th>下单 / 创建 / 出库（北京时间）</th><th>运输时间</th><th>最新轨迹（当地时间）</th>
               </tr></thead>
               <tbody id="trackBody"></tbody>
             </table>
@@ -344,7 +344,7 @@
           </div>
           <ul class="compare-list" id="channelComparisonRows" aria-label="渠道时效图与数据"></ul>
           </div>
-          <p class="tip">轨迹异常率 = 曾触发预警的履约单数 ÷ 渠道总单量。同一单只计一次，包含已解决、已归档和自动恢复。</p>
+          <p class="tip">轨迹异常率 = 曾触发预警的履约单数 ÷ 渠道总单量。同一单只计一次，含已解决、已归档和自动恢复。剔除 PostNet 到站造成的待自提误报，其他历史预警保留。</p>
           <p class="tip compare-empty" id="channelChartEmpty" hidden>暂无符合条件的渠道。</p>
         </section>
         <section class="card table-card" id="channelTrackAttainment" aria-labelledby="channelTrackAttainmentTitle" hidden>
@@ -985,7 +985,8 @@
             <div class="tblwrap"><table class="tbl">
               <thead><tr><th scope="col">项目</th><th scope="col">怎么判断</th></tr></thead>
               <tbody>
-                <tr><th scope="row">轨迹覆盖状态</th><td>17TRACK 官方状态以承运商实际返回为准。「WMS 已签收 · 待核实」表示 ERP 有有效签收记录但暂无承运商结果；「WMS 签收时间异常」表示签收时间未通过校验；「承运商待核对」表示实际登记渠道与可确认渠道不匹配。「已查询 · 未返回轨迹」表示暂无逐条轨迹；「API 账号登记未匹配」表示当前账号未匹配到该运单。</td></tr>
+                <tr><th scope="row">PostNet 到站妥投</th><td>仅 PostNet 渠道的官方待自提单，逐条轨迹或最新摘要含 Shipment delivered to PostNet 时，以首次有效到站时间视同妥投。计入已签收分组，不代表客户已取件。保留 WMS 原状态。到站早于出库时不计算出库用时。</td></tr>
+                <tr><th scope="row">轨迹覆盖状态</th><td>列表按业务状态筛选，详情保留 17TRACK 官方状态。「WMS 已签收 · 待核实」表示 ERP 有有效签收记录但暂无承运商结果；「WMS 签收时间异常」表示签收时间未通过校验；「承运商待核对」表示实际登记渠道与可确认渠道不匹配。「已查询 · 未返回轨迹」表示暂无逐条轨迹；「API 账号登记未匹配」表示当前账号未匹配到该运单。</td></tr>
                 <tr><th scope="row">物流未上网</th><td>已出库且未妥投，超过配置天数，17TRACK 仍显示「已收到信息」，且关键节点和逐条轨迹均没有有效揽收或运输扫描。「查无此单」和无查询结果归入轨迹覆盖。</td></tr>
                 <tr><th scope="row">主预警与待处理</th><td>一单可命中多条规则，按规则优先级展示主预警。待处理数字按仍需处理的履约单去重，包含南非 PostNet。</td></tr>
                 <tr><th scope="row">历史预警</th><td>重算后不再命中的预警留在履约单历史中。手动解决记录可在「运单轨迹 → 处理结果 → 已标记解决」筛选，归档记录集中在归档列表。两种操作都支持撤销，仍命中时回到待处理，已自然消除时保留原预警历史。处理人由系统记录。</td></tr>
@@ -1164,6 +1165,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-rolling-1216" defer></script>
+<script src="/static/app.js?v=hub-postnet-1216" defer></script>
 </body>
 </html>
