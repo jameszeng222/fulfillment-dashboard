@@ -90,7 +90,7 @@ def refresh():
         temporary = destination.with_name(f".building-fees-{uuid4().hex}.duckdb")
         source = core.OPS_DB.as_posix().replace("'", "''")
         try:
-            with duckdb.connect(str(temporary), config={"threads": 2, "memory_limit":"2GB"}) as con:
+            with duckdb.connect(str(temporary), config={"threads": 1, "memory_limit":"1152MB", "preserve_insertion_order": False}) as con:
                 con.execute(f"ATTACH '{source}' AS billing (TYPE sqlite, READ_ONLY)")
                 con.execute("CREATE TABLE winit_resolved AS " + associate_winit("billing"))
             current = revisions()

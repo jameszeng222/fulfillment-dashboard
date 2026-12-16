@@ -94,6 +94,10 @@ def review_orders(end):
     with core.ops() as ops:
         ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_seen(
             number TEXT PRIMARY KEY, checked INTEGER NOT NULL)""")
+        ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_missing(
+            number TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)""")
+        ops.execute("DELETE FROM hub_review_missing WHERE retry_at<unixepoch()-2592000")
+        blocked = [r[0] for r in ops.execute("SELECT number FROM hub_review_missing WHERE retry_at>unixepoch()")]
         seen = ops.execute("SELECT number,checked FROM hub_review_seen WHERE checked>unixepoch()-2592000").fetchall()
     stop = wms_fulfillment.local_time(end)
     with closing(core.duck()) as db:
@@ -111,13 +115,14 @@ def review_orders(end):
             LEFT JOIN fct_analytics a USING(履约单号)
             WHERE o.状态 IS DISTINCT FROM '已取消' AND o.已签收=0
               AND o.创建时间>=? - INTERVAL '30 days' AND o.创建时间<?
+              AND NOT EXISTS (SELECT 1 FROM unnest(?::VARCHAR[]) AS m(num) WHERE m.num=o.履约单号)
               AND (r.checked IS NULL OR r.checked<?-CASE bucket
                    WHEN 0 THEN 3600 WHEN 1 THEN 21600 ELSE 86400 END))
             SELECT bucket,履约单号,创建时间,count(*) OVER() AS eligible,
                    min(checked) OVER() AS oldest, count(*) FILTER(WHERE checked IS NULL) OVER() AS unseen
             FROM candidates
             QUALIFY row_number() OVER(PARTITION BY bucket ORDER BY checked NULLS FIRST,创建时间,履约单号)<=20
-            ORDER BY bucket,创建时间,履约单号""", [stop]*4 + [end//1000]).fetchall()
+            ORDER BY bucket,创建时间,履约单号""", [stop]*4 + [blocked,end//1000]).fetchall()
     with core.ops() as ops:
         ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_stats(id INTEGER PRIMARY KEY,
                        eligible INTEGER, oldest INTEGER, unseen INTEGER)""")
@@ -136,14 +141,19 @@ async def review_batch(end, actor, request):
             return int(dt.replace(tzinfo=wms_fulfillment.BEIJING).timestamp()*1000)
         start = max(0, ms(group[0][2])-60000)
         stop = min(end-1, ms(group[-1][2])+60000)
-        records = await wms_fulfillment.fetch(start, stop, "created", numbers)
+        records = await wms_fulfillment.fetch(start, stop, "created", numbers, partial_review=True)
         if records is None:
             raise GatewayError("WMS_FORBIDDEN", "未获 WMS 查询授权。", 403)
         if request is not None:
             authorize(request)
         batch = await anyio.to_thread.run_sync(lambda: apply(records, actor=actor, commit=True))
         with core.ops() as db:
-            db.executemany("INSERT OR REPLACE INTO hub_review_seen VALUES (?,unixepoch())", [(n,) for n in numbers])
+            returned = {r["performOrderNo"] for r in records}
+            missing = set(numbers) - returned
+            db.executemany("INSERT OR REPLACE INTO hub_review_seen VALUES (?,unixepoch())", [(n,) for n in returned])
+            db.executemany("DELETE FROM hub_review_missing WHERE number=?", [(n,) for n in returned])
+            db.executemany("INSERT OR REPLACE INTO hub_review_missing VALUES (?,unixepoch()+21600)",
+                           [(n,) for n in missing])
             db.execute("DELETE FROM hub_review_seen WHERE checked<unixepoch()-2592000")
         for key in result:
             result[key] += batch[key]
@@ -226,7 +236,7 @@ async def step(lane, actor, now, request=None):
             records = await event_window(start,end,lane)
             break
         except GatewayError as error:
-            if error.code != "WMS_WINDOW_TOO_LARGE" or end - cursor <= 1000:
+            if error.code not in ("WMS_WINDOW_TOO_LARGE","WMS_CHANGED") or end - cursor <= 1000:
                 raise
             end = cursor + (end - cursor) // 2
             start = max(start, cursor - (end - cursor))
@@ -296,7 +306,7 @@ async def repair(request: Request, lane: Literal["created", "shipped", "signed"]
                         records = await event_window(start,end,lane)
                         break
                     except GatewayError as exc:
-                        if exc.code != "WMS_WINDOW_TOO_LARGE" or end-start<=1000:
+                        if exc.code not in ("WMS_WINDOW_TOO_LARGE","WMS_CHANGED") or end-start<=1000:
                             raise
                         end = start+(end-start)//2
                 if records is None:
@@ -349,7 +359,7 @@ async def sync_today(request: Request):
                     records = await event_window(start,end,"created")
                     break
                 except GatewayError as error:
-                    if error.code != "WMS_WINDOW_TOO_LARGE" or end-start <= 1000:
+                    if error.code not in ("WMS_WINDOW_TOO_LARGE","WMS_CHANGED") or end-start <= 1000:
                         raise
                     start += (end-start)//2
             if records is None:

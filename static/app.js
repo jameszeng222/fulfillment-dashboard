@@ -5929,17 +5929,20 @@ function renderSyncStatus(state) {
   $('#pollStatus').textContent = pollLabel;
   $('#pollSummary').innerHTML = sourceRows([
     ['查询范围', '近 3 个月出库的合规运单，以及出库 3–5 个月且未签收的合规运单'],
-    ['运行计划', poll.schedule ? '每 2 小时检查 · 单批最多 4,000 运单' : '计划任务状态暂不可读'],
+    ['运行计划', poll.schedule?.hub ? '每小时目标 4,000 单 · 新单和到期单优先 · 积压连续查' : poll.schedule ? '每 2 小时检查 · 单批最多 4,000 运单' : '计划任务状态暂不可读'],
     ...(poll.coverage ? [
       ['待持续核对范围', `${fmt(poll.coverage.orders)} 单 · 出库 3–5 个月 ${fmt(poll.coverage.olderOrders)} 单`],
       ['逐单核对进度', `近 24 小时成功 ${fmt(poll.coverage.verified24h)} 单 · 待首次核对 ${fmt(poll.coverage.uncheckedOrders)} 单 · 最近一次异常 ${fmt(poll.coverage.exceptionOrders)} 单`],
       ['出库 3–5 个月的未签收单', `近 24 小时成功 ${fmt(poll.coverage.olderVerified24h)} 单 · 待首次核对 ${fmt(poll.coverage.olderUnchecked)} 单`],
     ] : []),
+    ...(poll.schedule?.hub && run?.detail?.filled != null ? [
+      ['本批构成', `新单及到期 ${fmt(run.detail.queried-run.detail.filled)} 单 · 提前复核在途 ${fmt(run.detail.filled)} 单 · 待续查 ${fmt(run.detail.remaining)} 单`],
+    ] : []),
     ['最近成功', syncTime(poll.lastSuccess)],
     ['最近一批', run?.detail?.queried != null ?
       `查询 ${fmt(run.detail.queried)} 个运单 · 取回 ${fmt(run.detail.with_events)} 个运单的逐条轨迹` :
       syncReasons[run?.detail?.reason] || syncRunStates[run?.status]?.[1] || '—'],
-    ['下次计划', syncTime(poll.schedule?.next)],
+    ['下次计划', poll.schedule?.hub && run?.detail?.remaining ? '到期运单连续处理' : syncTime(poll.schedule?.next)],
   ]);
   const [pushTone, pushLabel] = !webhook.ready ? ['h', '待配置验签'] :
     !webhook.url ? ['h', '待接入公网'] :
@@ -6793,8 +6796,12 @@ function renderHubCenter(data) {
   if (a) {
     const days = values => values.length ? values.slice(0, 4).join('、') + (values.length > 4 ? ' 等 ' + values.length + ' 天' : '') : '无';
     audit.querySelector('summary').textContent = '历史数据核对 · ' + when(a.at);
-    const review = data.channels.flatMap(c => c.jobs).find(j => j.job === 'wms_review')?.review;
+    const tasks = data.channels.flatMap(c => c.jobs);
+    const review = tasks.find(j => j.job === 'wms_review')?.review;
+    const late = tasks.find(j => j.job === 'wms_late')?.late;
     audit.querySelector('p').textContent = [
+      late && ('近 72 小时按创建、签出、签收分时段核对 · 上游多 ' + fmt(late.missing) + ' 条 · 站内多 ' + fmt(late.extra) + ' 条，按各时段最近一次检查统计'),
+      review && ('WMS 未返回 ' + fmt(review.missing || 0) + ' 单，独立重试'),
       review && ('近 30 天未完成单 · 本批开始前待查 ' + fmt(review.eligible) + ' 单，其中未轮查 ' + fmt(review.unseen) + ' 单，最早复核 ' + when(review.oldest)),
       '履约件数或明细行数不符 ' + a.items + ' 单', '预警单号或规则不符 ' + a.alerts + ' 条',
       'WMS 签收时间异常 ' + a.anomalies + ' 单，其中 17TRACK 已确认妥投 ' + a.supported + ' 单',
@@ -6804,13 +6811,14 @@ function renderHubCenter(data) {
   }
   const filter = $('#scFilter'), root = $('#scRows');
   function coverage(job, row) {
-    if (job.job === 'track17') return row.due == null ? '—' : row.due + ' 单逾期';
+    if (job.job === 'track17') return row.due ? fmt(row.due) + ' 单待续查' : '每小时 · 目标 4,000 单';
+    if (job.job === 'wms_late') return job.late ? '核对 ' + job.late.windows + ' / 216 时段 · 差 ' + (job.late.missing + job.late.extra) : '近 72 小时';
     if (job.job === 'yunexpress') return job.checked ? '上次查单 ' + when(job.checked) : '暂无查单';
     if (job.job === 'track17_history') return row.due == null ? '—' : row.due + ' 单待复核';
     if (job.job === 'yunexpress_history') return '30 天前 · 到期复核';
     if (job.job === 'daily_check') return '历史数据核对';
     if (job.day) return job.day;
-    if (job.job === 'wms_review') return job.review ? '近 30 天 · 批前待查 ' + fmt(job.review.eligible) : '近 30 天 · 分层复核';
+    if (job.job === 'wms_review') return job.review ? '待查 ' + fmt(job.review.eligible) + ' · 未返回 ' + fmt(job.review.missing || 0) : '近 30 天 · 分层复核';
     return when(row.cursor_ms / 1000);
   }
   function draw() {

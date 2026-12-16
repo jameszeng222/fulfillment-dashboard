@@ -23,6 +23,7 @@ from .waybill import normalized
 
 
 POLL_JOB = "17TRACK 滚动更新"
+HISTORY_JOB = "17TRACK 历史复核"
 PUSH_JOB = "17TRACK Webhook 入库"
 POLL_TASK = "履约控制塔-17TRACK滚动更新"
 WEBHOOK_PATH = "/api/17track/webhook"
@@ -42,23 +43,24 @@ def init_inbox(db):
     db.execute("CREATE INDEX IF NOT EXISTS ix_track17_inbox_queue ON track17_inbox(state,next_attempt_at,id)")
 
 
-def begin_poll():
+def begin_poll(*, historical=False):
+    job = HISTORY_JOB if historical else POLL_JOB
     with core.ops() as db:
         now = core.now_iso()
         db.execute("""
             UPDATE job_runs SET status='failed',finished_at=?,detail=?
             WHERE job=? AND status='running'
-        """, (now, json.dumps({"reason": "interrupted"}), POLL_JOB))
+        """, (now, json.dumps({"reason": "interrupted"}), job))
         return db.execute(
             "INSERT INTO job_runs(job,started_at,status) VALUES (?,?,'running')",
-            (POLL_JOB, now),
+            (job, now),
         ).lastrowid
 
 
-def finish_poll(db, run_id, status, detail=None):
+def finish_poll(db, run_id, status, detail=None, *, historical=False):
     db.execute("""
         UPDATE job_runs SET finished_at=?,status=?,detail=? WHERE id=? AND job=? AND status='running'
-    """, (core.now_iso(), status, json.dumps(detail), run_id, POLL_JOB))
+    """, (core.now_iso(), status, json.dumps(detail), run_id, HISTORY_JOB if historical else POLL_JOB))
 
 
 def public_url():
@@ -256,8 +258,22 @@ def sync_status(request: Request):
     if core.DUCK_DB.is_file():
         with closing(core.duck()) as con:
             coverage, conflicts = tracking_freshness.coverage(con), tracking_freshness.carrier_conflicts(con)
+    schedule = None
+    if core.managed_hub_site():
+        from .sync_center import PERIODS
+        from .hub_progress import status
+        row = next((r for r in status() if r["job"] == "track17"), {})
+        with core.ops() as db:
+            next_at = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='hub_hourly_tracking'").fetchone():
+                rec = db.execute("SELECT datetime(next_at,'unixepoch')||'Z' FROM hub_hourly_tracking WHERE id=1").fetchone()
+                if rec and not row.get("due") and row.get("state") == "ok":
+                    next_at = rec[0]
+        schedule = {"hub": True, "seconds": PERIODS["track17"], "state": row.get("state"), "next": next_at}
+    else:
+        schedule = windows_schedule(int(time.monotonic() // 30))
     return {"now": core.now_iso(), "fullPull": full_pull, "fullPullAvailable": tracking_full.available(),
-            "poll": {"schedule": windows_schedule(int(time.monotonic() // 30)),
+            "poll": {"schedule": schedule,
                                            "coverage": coverage, "carrierConflicts": conflicts,
                                            "lastSuccess": success[0] if success else None, "runs": runs},
             "webhook": {**totals, "url": public_url(), "ready": bool(webhook_key()), "pushes": pushes}}

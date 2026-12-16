@@ -126,7 +126,7 @@ async def discover_orders(session):
     raise GatewayError(code, message, 403)
 
 
-async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False):
+async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False, partial_review=False, count_only=False):
     url = required_url("OPS_SITE_MCP_URL")
     key = setting("OPS_SITE_MCP_KEY")
     if not key:
@@ -159,7 +159,7 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense
                         matched = await discover_orders(session)
                         if drawer:
                             return await read_drawer(session, matched, start, end, numbers)
-                        return await read_window(session, start, end, lane, numbers, matched, dense=dense)
+                        return await read_window(session, start, end, lane, numbers, matched, dense=dense, partial_review=partial_review, count_only=count_only)
     except* GatewayError as errors:
         failure = errors.exceptions[0]
         while isinstance(failure, BaseExceptionGroup):
@@ -177,12 +177,12 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense
     raise failure from None
 
 
-async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL, *, dense=False):
+async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL, *, dense=False, partial_review=False, count_only=False):
     if not is_order_tool(tool):
         raise GatewayError("WMS_FORBIDDEN", "未授权的履约工具。", 403)
     if dense and (numbers is not None or not 0 <= end-start < 120000):
         raise ValueError("Dense mode requires a bounded event interval")
-    limit = 12000 if dense else MAX_ORDERS
+    limit = 100000 if count_only else 12000 if dense else MAX_ORDERS
     clock = CLOCKS[lane]
     params = {clock + "Start": start, clock + "End": end, "pageSize": PAGE_SIZE}
     if numbers is not None:
@@ -190,6 +190,8 @@ async def read_window(session, start, end, lane="created", numbers=None, tool=TO
             raise ValueError("Invalid review size")
         params["performOrderNoList"] = numbers
     total, orders = result_page(await session.call_tool(tool, {**params, "pageNo": 1}), 1, limit=limit)
+    if count_only:
+        return total
     # Only page the current bounded window. Validate every page before committing.
     pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
     async def read_page(page):
@@ -220,7 +222,7 @@ async def read_window(session, start, end, lane="created", numbers=None, tool=TO
     if dense and pages > 1 and await read_page(1) != orders[:PAGE_SIZE]:
         raise GatewayError("WMS_CHANGED", "集中签出分页变化，将重新核对。", 409)
     if len({order["performOrderNo"] for order in orders}) != total:
-        raise ValueError("WMS returned repeated or missing order numbers")
+        raise GatewayError("WMS_CHANGED", "分页单号重复或缺失，将缩小时间范围核对。", 409)
     if not dense and item_count > MAX_ITEMS:
         raise GatewayError("WMS_WINDOW_TOO_LARGE", "该时段 SKU 明细过多，请缩短时间范围。", 422)
     for order in orders:
@@ -228,7 +230,7 @@ async def read_window(session, start, end, lane="created", numbers=None, tool=TO
             raise ValueError("Unexpected WMS scope")
         if not start <= int(order[clock]) <= end:
             raise ValueError("WMS returned an order outside the requested range")
-    if numbers is not None and len(numbers) != total:
+    if numbers is not None and len(numbers) != total and not partial_review:
         raise ValueError("Incomplete WMS review")
     return orders
 

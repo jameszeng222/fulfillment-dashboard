@@ -3,6 +3,7 @@ import asyncio
 from contextlib import closing, contextmanager
 import json
 import logging
+from pathlib import Path
 import sqlite3
 from time import time
 
@@ -51,11 +52,33 @@ def prepare():
         db.execute("INSERT OR REPLACE INTO hub_fee_home VALUES(1,?,?)", (at,body))
 
 
+def memory_available(root=Path("/sys/fs/cgroup/memory"), groups=Path("/proc/self/cgroup")):
+    """Defer background aggregation under pressure in the hub's shared cgroup."""
+    try:
+        for line in groups.read_text().splitlines():
+            _, controllers, group = line.split(":",2)
+            if "memory" not in controllers.split(","):
+                continue
+            folder = root / group.lstrip("/")
+            if ".." in folder.parts:
+                return True
+            while folder != root and root in folder.parents:
+                if (folder/"memory.limit_in_bytes").is_file():
+                    limit = int((folder/"memory.limit_in_bytes").read_text())
+                    values = dict(line.split() for line in (folder/"memory.stat").read_text().splitlines())
+                    if limit - int(values["total_rss"]) < 1800 * 1024**2:
+                        return False
+                folder = folder.parent
+    except (OSError, KeyError, ValueError):
+        pass
+    return True
+
+
 async def maintain():
     await asyncio.sleep(2)
     while True:
         try:
-            if not await asyncio.to_thread(read, 300):
+            if not await asyncio.to_thread(read, 300) and await asyncio.to_thread(memory_available):
                 await asyncio.to_thread(billing_worker.run, "中枢费用首页", prepare)
         except Exception as exc:
             logging.getLogger("uvicorn.error").warning("Fee preview unavailable (%s)", type(exc).__name__)
@@ -70,7 +93,7 @@ def reader():
         return
     # Materialise the cohort in memory, then detach the live database before
     # the much longer aggregation over millions of ledger rows.
-    with closing(duckdb.connect(":memory:", config={"threads": 2, "memory_limit": "2GB"})) as db:
+    with closing(duckdb.connect(":memory:", config={"threads": 1, "memory_limit": "1152MB", "preserve_insertion_order": False})) as db:
         path = core.DUCK_DB.as_posix().replace("'", "''")
         for attempt in range(30):
             try:

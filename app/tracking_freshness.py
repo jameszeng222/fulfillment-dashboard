@@ -59,7 +59,10 @@ def full_numbers(con):
     """).fetchall()]
 
 
-def candidates(con, limit, *, repair=False, numbers=None, historical=False):
+def candidates(con, limit, *, repair=False, numbers=None, historical=False, fill=False, stats=None):
+    """Only the first regular batch may use spare slots for active shipments."""
+    if fill and (repair or historical or numbers is not None):
+        raise ValueError("Filling is only valid for regular polling")
     with_followups = not historical and not repair and numbers is None
     if with_followups:
         from .trajectory_rules import followup_numbers
@@ -77,21 +80,29 @@ def candidates(con, limit, *, repair=False, numbers=None, historical=False):
     if numbers is not None:
         due = "number IN (SELECT unnest(?::VARCHAR[]))"
         args.append(numbers)
-    return con.execute(scope(con, with_followups, historical=historical) + f""",
+    extra = """OR (last_status IN ('InTransit','OutForDelivery','AvailableForPickup','PickUp','InfoReceived')
+                    AND outcome='verified' AND checked_at<=now-INTERVAL '1 hour')""" if fill else ""
+    rows = con.execute(scope(con, with_followups, historical=historical) + f""",
+        classified AS (SELECT *, ({due}) AS ready FROM scope),
         due_orders AS (
             SELECT *, followup AND coalesce(last_status,'')='Delivered' AS delivered_followup,
                    count(DISTINCT nullif(lower(trim(C端承运商)),'')) OVER (PARTITION BY number)>1 AS conflict
-            FROM scope WHERE {due}
+            FROM classified WHERE ready {extra}
             QUALIFY row_number() OVER (PARTITION BY number ORDER BY shipped_at DESC, order_no)=1
         ), ranked AS (
-            SELECT *, row_number() OVER (PARTITION BY delivered_followup
-                ORDER BY followup DESC, checked_at NULLS FIRST, shipped_at DESC, number) AS lane_rank
+            SELECT *, row_number() OVER (PARTITION BY ready, delivered_followup
+                ORDER BY (ready AND followup) DESC, checked_at NULLS FIRST, shipped_at DESC, number) AS lane_rank
             FROM due_orders
         )
-        SELECT number, 物流商, C端承运商, carrier, last_event, last_status, conflict FROM ranked
-        ORDER BY lane_rank / (CASE WHEN delivered_followup THEN 1.0 ELSE 3.0 END),
+        SELECT number, 物流商, C端承运商, carrier, last_event, last_status, conflict,
+               count(*) FILTER (WHERE ready) OVER() AS waiting,ready FROM ranked
+        ORDER BY ready DESC, lane_rank / (CASE WHEN delivered_followup THEN 1.0 ELSE 3.0 END),
                  delivered_followup, number LIMIT ?
     """, [*args, limit]).fetchall()
+    if stats is not None:
+        waiting = rows[0][-2] if rows else 0
+        stats.update(remaining=max(0, waiting-limit), filled=max(0, len(rows)-waiting))
+    return [r[:-2] for r in rows]
 
 
 def save_checks(con, rows):

@@ -54,17 +54,18 @@ def write_tracks(by_number, batch, totals):
             raise
 
 
-def sync_tracking(limit=TRACK_BATCH, *, historical=False):
+def sync_tracking(limit=TRACK_BATCH, *, historical=False, fill=False):
     if not 1 <= limit <= TRACK_BATCH:
         raise ValueError("Invalid tracking batch limit")
     token = os.environ.get("TRACK17_TOKEN", "").strip()
     if not token:
         raise RuntimeError("missing Track17 config")
     with exclusive("hub-track17"):
-        run_id = tracking_sync.begin_poll()
+        run_id = tracking_sync.begin_poll(historical=historical)
+        stats = {}
         try:
             with closing(core.duck()) as db:
-                candidates = tracking_freshness.candidates(db, limit, historical=historical)
+                candidates = tracking_freshness.candidates(db, limit, historical=historical, fill=fill, stats=stats)
             by_number = {row[0]: row[1:] for row in candidates}
             totals = Counter()
             for batch in track_batches(candidates, token):
@@ -82,17 +83,17 @@ def sync_tracking(limit=TRACK_BATCH, *, historical=False):
                     """).fetchone()[0]
                 else:
                     overdue = tracking_freshness.coverage(db)["overdueAttempts"]
-            result = {"queried": len(candidates), "overdue": overdue,
+            result = {"queried": len(candidates), "overdue": overdue, **stats,
                       **{k: totals[k] for k in ("accepted", "with_events", "verified", "unmatched",
                                                 "empty", "read_error", "carrier_conflict", "older")}}
             if candidates and totals["read_error"] == len(candidates):
                 raise RuntimeError("Tracking requests failed")
         except Exception:
             with core.ops() as db:
-                tracking_sync.finish_poll(db, run_id, "failed", {"reason": "carrier_sync_failed"})
+                tracking_sync.finish_poll(db, run_id, "failed", {"reason": "carrier_sync_failed"}, historical=historical)
             raise
         with core.ops() as db:
-            tracking_sync.finish_poll(db, run_id, "ok", result)
+            tracking_sync.finish_poll(db, run_id, "ok", result, historical=historical)
         return result
 
 
