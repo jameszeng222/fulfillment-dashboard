@@ -1,5 +1,5 @@
 """Prefer carrier delivery instants, with a warehouse-aware WMS fallback."""
-from . import core
+from . import core, postnet
 from .order_time import wms_clock_basis
 from .tracking_archive import EVENT_TABLE as ARCHIVE_EVENTS, TABLE as ARCHIVE
 
@@ -140,6 +140,9 @@ def confirmed_delivery_facts(con, facts, *, page_only=False):
         """
         instant = """CASE WHEN h.delivered IS NOT NULL AND h.carrier IS DISTINCT FROM n.carrier
                       THEN h.delivered ELSE greatest(h.delivered,n.delivered) END"""
+    station_join, _ = postnet.join(con)
+    if station_join:
+        instant = f"coalesce(station.instant,{instant})"
     return f"""(
         SELECT f.* EXCLUDE (物流分钟, wms_valid),
                coalesce(f.{DELIVERED_UTC} + INTERVAL '8 hours',f.wms_valid) AS {DELIVERED_BJ},
@@ -165,7 +168,7 @@ def confirmed_delivery_facts(con, facts, *, page_only=False):
                 FROM (
                     SELECT o.*, {instant} AS carrier_instant, {wms_clock_basis("o")} AS {WMS_CLOCK}
                     FROM {facts} o LEFT JOIN ({native}) n ON n.单号=o.单号归一
-                    {archive_join}
+                    {archive_join} {station_join}
                 ) classified
             ) j
         ) f

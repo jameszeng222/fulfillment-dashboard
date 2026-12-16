@@ -1,5 +1,5 @@
 """One current tracking row per fulfillment, refreshed with the DuckDB snapshot."""
-from . import core, tracking_archive, tracking_freshness
+from . import core, postnet, tracking_archive, tracking_freshness
 
 
 TABLE = "fct_track_lookup"
@@ -40,17 +40,25 @@ def projection(con, *, orders="fct_order"):
         counts = "SELECT NULL::VARCHAR AS 单号,0::BIGINT AS n WHERE FALSE"
         event_join = ""
         event_count = "0"
+    station_join, matched = postnet.join(con)
+    delivered = "coalesce(station.instant,t.签收时间)" if station_join else "t.签收时间"
+    local = f"IF({matched},station.wall,t.签收当地时间)" if station_join else "t.签收当地时间"
     labels = " ".join(f"WHEN '{key}' THEN '{label}'" for key,label in LABELS.items())
     return f"""
         WITH native_counts AS ({counts}), merged AS (
-            SELECT o.履约单号,t.单号,t.carrier,t.状态,t.状态中文,t.子状态,t.签收时间,t.签收当地时间,
+            SELECT o.履约单号,t.单号,t.carrier,
+                   IF({matched},'Delivered',t.状态) AS 状态,
+                   IF({matched},'已妥投（PostNet 到站）',t.状态中文) AS 状态中文,
+                   IF({matched},'{postnet.SUB}',t.子状态) AS 子状态,
+                   {delivered} AS 签收时间,{local} AS 签收当地时间,
                    t.最新事件时间,t.最新事件当地时间,t.最新描述,t.地点,t.停滞天数,
                    h.carrier AS 回补运输商代码,h.回补状态,
                    coalesce(t.查询时间,h.查询时间) AS 查询时间,
                    v.outcome AS 核对结果,
                    t.单号 IS NULL AND m.单号 IS NOT NULL AS 未注册,
                    coalesce(nullif(h.事件数,0),{event_count}) AS 逐条事件数,
-                   CASE WHEN v.outcome='carrier_conflict' AND coalesce(nullif(h.事件数,0),{event_count})=0 THEN 'carrier_conflict'
+                   CASE WHEN {matched} THEN 'tracked'
+                        WHEN v.outcome='carrier_conflict' AND coalesce(nullif(h.事件数,0),{event_count})=0 THEN 'carrier_conflict'
                         WHEN t.单号 IS NOT NULL THEN 'tracked'
                         WHEN v.outcome='carrier_conflict' THEN 'carrier_conflict'
                         WHEN {abnormal} THEN 'signed_time_invalid'
@@ -63,7 +71,7 @@ def projection(con, *, orders="fct_order"):
             LEFT JOIN {missing} m ON m.单号=o.单号归一
             LEFT JOIN {archive} h ON h.履约单号=o.履约单号 AND h.单号=o.单号归一
             LEFT JOIN {checks} v ON v.number=o.单号归一
-            {event_join}
+            {event_join} {station_join}
             QUALIFY row_number() OVER (PARTITION BY o.履约单号 ORDER BY t.最新事件时间 DESC NULLS LAST,
                 (h.carrier IS NOT DISTINCT FROM t.carrier) DESC,h.事件数 DESC NULLS LAST,t.carrier)=1
         )
@@ -71,7 +79,8 @@ def projection(con, *, orders="fct_order"):
             CASE WHEN 覆盖='carrier_conflict' THEN NULL ELSE 状态 END AS 状态,
             CASE WHEN 覆盖='carrier_conflict' THEN NULL ELSE 状态中文 END AS 状态中文,
             CASE WHEN 覆盖='carrier_conflict' THEN NULL ELSE 子状态 END AS 子状态),
-            CASE WHEN 覆盖='carrier_conflict' THEN '{LABELS['carrier_conflict']}'
+            CASE WHEN 子状态='{postnet.SUB}' THEN '已签收'
+                 WHEN 覆盖='carrier_conflict' THEN '{LABELS['carrier_conflict']}'
                  ELSE coalesce(状态中文,CASE 覆盖 {labels} ELSE '17TRACK 状态未提供' END) END AS 状态标签
         FROM merged
     """
@@ -82,6 +91,8 @@ def source(con):
 
 
 def build(con):
+    if core.managed_hub_site():
+        postnet.refresh(con, "fct_order")
     con.execute(f"CREATE OR REPLACE TABLE {TABLE} AS {projection(con)}")
     if con.execute(f"SELECT count(*) FROM {TABLE}").fetchone()[0] != con.execute("SELECT count(*) FROM fct_order").fetchone()[0]:
         raise RuntimeError("轨迹筛选表行数与履约单不一致")

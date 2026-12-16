@@ -6,7 +6,7 @@ from hashlib import sha256
 
 import track17
 from backfill_tracking import ReadOnlyClient
-from app import hub_tracking, hub_progress
+from app import hub_tracking, hub_progress, postnet
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from collections import Counter
@@ -114,22 +114,46 @@ def write_tracks(by_number, batch, totals, event_delays):
                 CREATE TEMP TABLE carrier_scope AS SELECT * FROM fct_order
                 WHERE 单号归一 IN (SELECT unnest(?::VARCHAR[]))
             """, [list(changed)])
-            projection = track_lookup.projection(db, orders="carrier_scope")
-            db.execute("CREATE TEMP TABLE next_lookup AS " + projection)
-            db.execute(f"DELETE FROM {track_lookup.TABLE} USING next_lookup n "
-                       f"WHERE {track_lookup.TABLE}.履约单号=n.履约单号")
-            db.execute(f"INSERT INTO {track_lookup.TABLE} BY NAME SELECT * FROM next_lookup")
-            measured = reporting_facts(db, "carrier_scope", page_only=True)
-            columns = ("物流分钟", DELIVERED_BJ, DELIVERED_UTC, DELIVERY_CLOCK, DELIVERY_SOURCE)
-            assignments = ",".join(f"{field}=n.{field}" for field in columns)
-            db.execute(f"UPDATE fct_analytics a SET {assignments} FROM {measured} n "
-                       "WHERE n.履约单号=a.履约单号")
-            refresh_scans(db, "carrier_scope")
-            queue_alerts(db, "carrier_scope")
+            refresh_carrier_scope(db)
             db.commit()
         except BaseException:
             db.rollback()
             raise
+
+
+def refresh_carrier_scope(db):
+    postnet.refresh(db,"carrier_scope")
+    projection = track_lookup.projection(db, orders="carrier_scope")
+    db.execute("CREATE TEMP TABLE next_lookup AS " + projection)
+    db.execute(f"DELETE FROM {track_lookup.TABLE} USING next_lookup n "
+               f"WHERE {track_lookup.TABLE}.履约单号=n.履约单号")
+    db.execute(f"INSERT INTO {track_lookup.TABLE} BY NAME SELECT * FROM next_lookup")
+    measured = reporting_facts(db, "carrier_scope", page_only=True)
+    columns = ("物流分钟", DELIVERED_BJ, DELIVERED_UTC, DELIVERY_CLOCK, DELIVERY_SOURCE)
+    assignments = ",".join(f"{field}=n.{field}" for field in columns)
+    db.execute(f"UPDATE fct_analytics a SET {assignments} FROM {measured} n "
+               "WHERE n.履约单号=a.履约单号")
+    refresh_scans(db, "carrier_scope")
+    queue_alerts(db, "carrier_scope")
+
+
+def reconcile_postnet(*, commit=False):
+    """Rebuild the affected fulfillment projections and enqueue scoped alerts."""
+    with facts_writer() as db:
+        db.begin()
+        old = f"OR o.履约单号 IN (SELECT 履约单号 FROM {postnet.TABLE})" if core.columns(db,postnet.TABLE) else ""
+        db.execute(f"""CREATE TEMP TABLE carrier_scope AS SELECT o.* FROM fct_order o
+            JOIN {track_lookup.TABLE} t USING(履约单号)
+            WHERE ({postnet.channel('o')} AND t.状态='AvailableForPickup') {old}""")
+        refresh_carrier_scope(db)
+        counts = db.execute(f"""SELECT count(*),count(*) FILTER(WHERE a.统计妥投北京时间=p.instant+INTERVAL '8 hours'),
+            count(*) FILTER(WHERE t.状态='Delivered' AND t.子状态='{postnet.SUB}'),count(*) FILTER(WHERE a.物流分钟<0)
+            FROM {postnet.TABLE} p LEFT JOIN fct_analytics a USING(履约单号)
+            LEFT JOIN {track_lookup.TABLE} t USING(履约单号)""").fetchone()
+        if counts[0]!=counts[1] or counts[0]!=counts[2] or counts[3]:
+            raise ValueError("PostNet delivery read-back mismatch")
+        db.commit() if commit else db.rollback()
+        return counts[0]
 
 
 def sync_tracking(limit=TRACK_BATCH, *, historical=False):

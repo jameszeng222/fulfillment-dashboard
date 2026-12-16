@@ -209,7 +209,8 @@ def track_download(user, rows, *, tracks=False):
         ("运输时间", lambda row: duration(row.get("运输分钟"))),
         ("历史预警", lambda row: (row.get("历史预警") or {}).get("rule_cn")),
         ("ERP / WMS 妥投（原始值）", "签收时间"), ("WMS 时间口径", "WMS时间口径"), ("妥投统计来源", "妥投统计来源"),
-        ("17TRACK 妥投（当地时间或标注 UTC）", lambda row: local_or_utc(row.get("签收当地时间"), row.get("承运商签收时间"))),
+        ("妥投判定", lambda row: "PostNet 到站视同妥投（官方待自提）" if row.get("轨迹子状态")=="PostNet_StationDelivered" else ""),
+        ("轨迹妥投（当地时间或标注 UTC）", lambda row: local_or_utc(row.get("签收当地时间"), row.get("承运商签收时间"))),
     ] + LOGISTICS
     return spreadsheet(user, "track", "履约轨迹-本页", rows, fields, detail=True, tracks=tracks)
 

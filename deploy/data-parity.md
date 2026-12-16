@@ -11,6 +11,10 @@ Cloudflare 的主要业务查询由 Windows 源站处理。站点 11 在 Linux �
 | 渠道费用 `GET /api/fulfillment-costs`、单票费用 `GET /api/winit/orders/{order_no}/fees` | 履约事实、本站账本和包裹映射，包括 `winit_fee`、`fulfillment_fee_ledger`、`winit_package` | 现有操作库导出分别从两张费用表最新账单时间往前取 3 天，带相关万邑通包裹映射。独立快照仅有日及费用项汇总，无法还原履约单、渠道匹配和去重计费票数。 |
 | 采集、同步状态、首页费用预览 | Windows 与中枢分别执行供应商拉取。Cloudflare Worker 提供 `/api/fulfillment-costs/initial` 的边缘快照 | 中枢沿用自己的登录、角色与实时费用查询。中枢调度与 WMS 进度见[中枢后台采集](README.md#中枢后台采集)。下文的文件迁移范围只描述离线导出脚本。 |
 
+## 对账时区分原始记录和中枢判定
+
+按履约单号核对 WMS 的创建、签出、完成和取消。按运单号、承运商和事件时间核对 17TRACK 原始轨迹。中枢的 `hub_postnet_delivery` 记录[PostNet 到站证据](README.md#postnet-到站妥投)，因此中枢妥投数可以高于 17TRACK 官方妥投数或 WMS 完成数。先按同一范围列出这些差异，再查其余缺口。单条离线签收事件无法替代完整轨迹，不能直接用源站统计表覆盖中枢的 `fct_analytics`、`fct_track_lookup` 和预警。
+
 ## 先核对实际覆盖
 
 下列命令在仓库根目录运行，路径换成各自数据库的位置。脚本以只读方式输出 SQLite 表状态、行数及首末日期；没有匹配日期字段的映射表只计数。缺文件、缺表、空表和缺日期列分别报告。输出不包含订单、SKU 或账单明细。首末日期只能说明边界；连续性、覆盖率和合计金额还需按日核对。

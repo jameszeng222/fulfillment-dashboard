@@ -105,6 +105,8 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides, *, scoped=Fa
     enabled = [row["key"] for row in effective if row["enabled"]]
     facts = confirmed_delivery_facts(con, delivery_facts(con, raw_facts))
     tracking, _, _ = tracking_sources(con)
+    from app import postnet
+    station_join, station_hit = postnet.join(con)
     slas = rules.current_channel_slas(con, raw_facts, sla_overrides)
     sla_sql, sla_values = rules.sla_table(slas)
     have_online = any(config["basis"] == "online" for config in slas.values())
@@ -123,7 +125,8 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides, *, scoped=Fa
            o.物流商 AS 物流服务商, o.当前渠道,
            o.仓库 AS 仓库代码, o.目的国, o.单号归一 AS 快递单号,
            o.支付时间, o.创建时间, o.签出时间, o.{DELIVERED_BJ} AS 签收时间, o.创建日期,
-           t.状态 AS 轨迹状态, t.子状态 AS 轨迹子状态, t.最新事件时间, t.停滞天数,
+           IF({station_hit},'Delivered',t.状态) AS 轨迹状态,
+           IF({station_hit},'{postnet.SUB}',t.子状态) AS 轨迹子状态, t.最新事件时间, t.停滞天数,
            o.{DELIVERED_BJ} IS NULL AND t.状态 IS DISTINCT FROM 'Delivered'
                AND {address_issue_sql("t.子状态", "t.最新描述")} AS 地址异常,
            {scanned} AS 已有有效运输扫描,
@@ -142,6 +145,7 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides, *, scoped=Fa
            (SELECT wd FROM cal_idx WHERE d = DATE '{asof}') AS 基准wd
     FROM {facts} o
     LEFT JOIN {tracking} t ON t.单号 = o.单号归一
+    {station_join}
     LEFT JOIN target ON target.ch=o.当前渠道
     {scan_join}
     """, sla_values)

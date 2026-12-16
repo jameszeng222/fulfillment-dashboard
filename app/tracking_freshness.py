@@ -1,7 +1,7 @@
 """Scope and audit records for regular 17TRACK verification."""
 from contextlib import closing
 
-from . import core, tracking_archive
+from . import core, postnet, tracking_archive
 
 
 TABLE = "trk_verification"
@@ -16,6 +16,12 @@ def scope(con, with_followups=False, *, historical=False):
         SELECT NULL::VARCHAR AS number, NULL::TIMESTAMP AS checked_at,
         NULL::TIMESTAMP AS verified_at, NULL::VARCHAR AS outcome WHERE FALSE
     )"""
+    # Summary-only proof gets a low-frequency detail repair. Completed
+    # station deliveries with detailed events leave all rolling queues.
+    station_filter = ""
+    if core.columns(con,postnet.TABLE):
+        station_filter = f"""AND NOT EXISTS (SELECT 1 FROM {postnet.TABLE} p
+            WHERE p.履约单号=o.履约单号 AND p.number=o.单号归一 AND p.evidence<>'summary')"""
     followup_join = "LEFT JOIN track_rule_followups f ON f.number=o.单号归一" if with_followups else ""
     followup = "f.number IS NOT NULL" if with_followups else "false"
     return f"""
@@ -34,7 +40,7 @@ def scope(con, with_followups=False, *, historical=False):
             LEFT JOIN {checks} c ON c.number=o.单号归一
             {followup_join}
             WHERE {core.active_order()} AND length(o.单号归一) BETWEEN 8 AND 50
-              AND {dispatch}
+              AND {dispatch} {station_filter}
               AND (o.签出时间>=date_trunc('day', now)-INTERVAL '3 months' OR o.已签收=0 OR {followup})
               AND ({followup} OR coalesce(t.状态,'')<>'Delivered' OR (
                    NOT (coalesce(h.事件数,0)>0 AND h.carrier IS NOT DISTINCT FROM t.carrier)
