@@ -5,7 +5,7 @@ import time
 
 import duckdb
 
-from . import core
+from . import core, hub_priority
 from .ops_gateway import GatewayError
 
 
@@ -24,7 +24,7 @@ def exclusive(name):
 
 @contextmanager
 def facts_writer():
-    with exclusive("hub-facts"):
+    with hub_priority.write_turn(), exclusive("hub-facts"):
         for attempt in range(50):
             try:
                 db = duckdb.connect(str(core.DUCK_DB), config={"threads": 2, "memory_limit": "768MB"})

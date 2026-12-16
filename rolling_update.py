@@ -5,7 +5,7 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import file_digest
 import json
 import os
@@ -108,7 +108,7 @@ def track_batches(candidates, token):
             yield from workers.map(read, groups[offset:offset + 4])
 
 
-def apply_track_batch(con, by_number, batch, totals, *, checked_at=None):
+def apply_track_batch(con, by_number, batch, totals, *, checked_at=None, event_delays=None):
     numbers, registered, found, failed, pending = batch
     codes = defaultdict(set)
     for number, code in registered:
@@ -158,6 +158,12 @@ def apply_track_batch(con, by_number, batch, totals, *, checked_at=None):
                 if has_events:
                     totals["with_events"] += 1
                 outcome = "verified" if has_events and latest is not None else "empty"
+                # Only an advance over a previously stored event qualifies. Event
+                # clocks are UTC, whereas the hub passes a Beijing check time.
+                if event_delays is not None and outcome == "verified" and last_event and latest > last_event:
+                    minutes = int((checked - timedelta(hours=8) - latest).total_seconds() // 60)
+                    if minutes >= 0:
+                        event_delays.append(minutes)
         totals[outcome] += 1
         registration = ",".join(map(str, sorted(registered_codes))) if pending is not None else None
         checks.append((number, carrier_code, checked, checked if outcome == "verified" else None, outcome, error, registration))

@@ -1994,12 +1994,6 @@ button, input, select { accent-color: var(--brand); }
 .compare-alerts b { color:#ab5316; }
 
 /* Daily creation reconciliation and order totals */
-#dashKpi {grid-template-columns:repeat(8,minmax(0,1fr))}
-@media(max-width:1360px){
-  #dashKpi {grid-template-columns:repeat(4,minmax(0,1fr))}
-  #dashKpi .kpi:nth-child(5) {border-inline-start:0}
-}
-@media(max-width:720px){#dashKpi {grid-template-columns:repeat(2,minmax(0,1fr))}}
 .wms-check {font-variant-numeric:tabular-nums;min-width:0}
 .wms-check .ct {display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between}
 .wms-check .tip {margin:6px 0 0}

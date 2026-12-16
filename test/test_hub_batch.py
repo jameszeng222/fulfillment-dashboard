@@ -53,6 +53,46 @@ class HubBatchTest(TestCase):
             with self.assertRaises(ValueError):
                 tf.candidates(db, 2, fill=True, historical=True)
 
+    def test_tiered_hub_and_latest_events(self):
+        with duckdb.connect() as db, patch("app.trajectory_rules.followup_numbers",return_value=[]):
+            db.execute("""CREATE TABLE fct_order AS SELECT i 履约单号,'NUMBER000'||i 单号归一,
+                'T' 物流商,'T' C端承运商,'在途' 状态,0 已签收,
+                current_date-IF(i=0 OR i=4,35,2) 签出时间 FROM range(6) t(i)""")
+            db.execute("""CREATE TABLE trk_status AS SELECT 'NUMBER000'||i 单号,1 carrier,
+                IF(i=1,'DeliveryFailure','InTransit') 状态,current_date 最新事件时间 FROM range(6) t(i)""")
+            db.execute("CREATE TABLE trk_event(单号 VARCHAR,运输商代码 INT)")
+            db.execute("""CREATE TABLE trk_verification AS SELECT 'NUMBER000'||i AS number,
+                timezone('Asia/Shanghai',current_timestamp) - INTERVAL '1 hour' *
+                CASE i WHEN 1 THEN 2 WHEN 2 THEN 3 ELSE 5 END checked_at,
+                current_date verified_at,'verified' outcome FROM range(1,5) t(i)""")
+            self.assertEqual([r[0][-1] for r in tf.candidates(db,10,tiered=True)],['5','1','3','0'])
+
+    def test_priority_age_and_reserved_capacity(self):
+        from app import hub_priority as pr
+        due = {key:1000 for key in pr.LEVEL}
+        batch = list(pr.ready(due,{},1000))
+        self.assertLessEqual(len(batch),pr.WORKERS)
+        self.assertEqual(set(batch[:2]),{'wms_created','wms_review'})
+        self.assertNotIn('wms_shipped',batch)
+        self.assertNotIn('track17_history',batch)
+        self.assertEqual(list(pr.ready({'track17_history':0,'track17':1000},{},1000)),['track17_history'])
+        self.assertEqual(list(pr.ready({'yunexpress':1000},['a','b','c','d'],1000)),[])
+        self.assertLess(pr.writer_rank((0,3,2),4),pr.writer_rank((3,1,1),4))
+        self.assertLess(pr.writer_rank((3,1,1),18),pr.writer_rank((0,17,2),18))
+
+    def test_advanced_event_clock_and_initial_import(self):
+        from collections import Counter
+        import rolling_update as update
+        group = (["N"],[("N",1)],{("N",1):{"track_info":{"tracking":{"providers":[{"events":[{}]}]}}}}, {}, [])
+        delays = []
+        with (patch.object(update.track17,"carrier_lookup",return_value=(1,None)),
+              patch.object(update.track17,"tracking_utc",return_value=datetime(2026,1,1,1)),
+              patch.object(update.track17,"save_many"), patch.object(tf,"save_checks")):
+            for previous in [None,datetime(2026,1,1),datetime(2026,1,1,1),datetime(2026,1,1,2)]:
+                update.apply_track_batch(None,{"N":("A","B",1,previous,"InTransit",False)},group,Counter(),
+                                         checked_at=datetime(2026,1,1,10),event_delays=delays)
+        self.assertEqual(delays,[60])
+
     def test_hourly_and_catch_up(self):
         timer = jobs.Scheduler(4000)
         results = [dict(queried=4000,remaining=20,overdue=0),dict(queried=20,remaining=0,overdue=0)]

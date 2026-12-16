@@ -99,6 +99,12 @@ def stage_items(con, rows):
     con.execute(f"""UPDATE wms_items i SET {updates} FROM (
         SELECT 履约单号, any_value(快递单号) AS waybill, {existing} FROM 履约单明细 SEMI JOIN wms_items USING(履约单号)
         GROUP BY 履约单号) o WHERE i.履约单号=o.履约单号""")
+    # Compare raw WMS wall clocks with raw clocks, not with a converted
+    # Beijing timestamp. A completion-only replay may omit the signature.
+    con.execute("""UPDATE wms_items i SET 签收时间_ts=o.签收时间
+        FROM fct_order o WHERE i.履约单号=o.履约单号 AND i.出库单状态='已完成'
+          AND i.快递单号 IS NOT DISTINCT FROM o.快递单号 AND o.签收北京时间 IS NOT NULL
+          AND (i.签收时间_ts IS NULL OR i.签收时间_ts<o.签收时间)""")
     # Refuse ambiguous mappings. Keep terminal states and later timestamps on replay.
     if _one(con, """SELECT count(*) FROM wms_items i JOIN fct_order o USING (履约单号)
                    WHERE o.平台 IS DISTINCT FROM i.平台 OR
@@ -109,7 +115,8 @@ def stage_items(con, rows):
         SELECT DISTINCT i.履约单号 FROM wms_items i LEFT JOIN fct_order o USING (履约单号)
         WHERE o.履约单号 IS NULL OR (
           (o.状态 IS DISTINCT FROM '已取消' OR i.出库单状态='已取消')
-          AND (o.签收北京时间 IS NULL OR i.签收时间_ts>=o.签收北京时间)
+          AND (o.状态 IS DISTINCT FROM '已完成' OR i.出库单状态 IN ('已完成','已取消'))
+          AND (o.签收北京时间 IS NULL OR i.签收时间_ts>=o.签收时间)
           AND (o.签出时间 IS NULL OR i.签出时间_ts>=o.签出时间 OR i.出库单状态='已取消'))
     """)
     if _one(con, """SELECT count(*) FROM eligible e SEMI JOIN 履约单明细 USING (履约单号)

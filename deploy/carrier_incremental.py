@@ -17,7 +17,7 @@ YUN_BATCH = 48
 WINIT_ROW_LIMIT = 100000
 
 
-def write_tracks(by_number, batch, totals):
+def write_tracks(by_number, batch, totals, event_delays):
     numbers = batch[0]
     with facts_writer() as db:
         db.begin()
@@ -31,7 +31,7 @@ def write_tracks(by_number, batch, totals):
                 row = by_number[number]
                 by_number[number] = (*row[:2], carrier, event, status, row[-1])
             checked = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
-            apply_track_batch(db, by_number, batch, totals, checked_at=checked)
+            apply_track_batch(db, by_number, batch, totals, checked_at=checked, event_delays=event_delays)
             db.execute("""
                 CREATE TEMP TABLE carrier_scope AS SELECT * FROM fct_order
                 WHERE 单号归一 IN (SELECT unnest(?::VARCHAR[]))
@@ -65,14 +65,15 @@ def sync_tracking(limit=TRACK_BATCH, *, historical=False, fill=False):
         stats = {}
         try:
             with closing(core.duck()) as db:
-                candidates = tracking_freshness.candidates(db, limit, historical=historical, fill=fill, stats=stats)
+                candidates = tracking_freshness.candidates(db, limit, historical=historical, fill=fill, stats=stats, tiered=True)
             by_number = {row[0]: row[1:] for row in candidates}
             totals = Counter()
+            event_delays = []
             for batch in track_batches(candidates, token):
                 numbers, registered, found, failed, pending = batch
                 for offset in range(0, len(numbers), 80):
                     group = numbers[offset:offset+80]
-                    write_tracks(by_number, (group, registered, found, failed, pending), totals)
+                    write_tracks(by_number, (group, registered, found, failed, pending), totals, event_delays)
                     # Give waiting report readers a turn before reacquiring the DuckDB file.
                     sleep(.8)
             with closing(core.duck()) as db:
@@ -83,6 +84,10 @@ def sync_tracking(limit=TRACK_BATCH, *, historical=False, fill=False):
                     """).fetchone()[0]
                 else:
                     overdue = tracking_freshness.coverage(db)["overdueAttempts"]
+            if event_delays:
+                event_delays.sort()
+                stats.update(advanced=len(event_delays), eventMinutesP50=event_delays[(len(event_delays)-1)//2],
+                             eventMinutesP95=event_delays[(len(event_delays)*95-1)//100])
             result = {"queried": len(candidates), "overdue": overdue, **stats,
                       **{k: totals[k] for k in ("accepted", "with_events", "verified", "unmatched",
                                                 "empty", "read_error", "carrier_conflict", "older")}}
