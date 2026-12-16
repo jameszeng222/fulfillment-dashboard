@@ -492,7 +492,7 @@ def cmd_poll(con, args):
     _summary(con)
 
 
-def save_one(con, a: dict):
+def _tracking_rows(a: dict):
     n = norm(a.get("number"))
     ti = a.get("track_info") or {}
     st = ti.get("latest_status") or {}
@@ -515,12 +515,51 @@ def save_one(con, a: dict):
                 delivered_at, delivered_local = instant, local
 
     status = st.get("status") or ""
+    summary = (n, a.get("carrier"), status, STATUS_CN.get(status, status), st.get("sub_status"),
+          _stored_utc(le), (le.get("description") or "")[:300], (le.get("location") or "")[:120],
+          status == "Delivered", delivered_at,
+          tm.get("days_of_transit"), tm.get("days_after_order"), tm.get("days_after_last_update"),
+          parse_dt(str(edd.get("from"))[:10]) if edd.get("from") else None,
+          parse_dt(str(edd.get("to"))[:10]) if edd.get("to") else None,
+          (ti.get("misc_info") or {}).get("risk_factor"),
+          datetime.now(), local_event_time(le), delivered_local)
+    milestones = {}
+    for m in ms:
+        t = _stored_utc(m)
+        if not t:
+            continue
+        key = m.get("key_stage")
+        local = local_event_time(m)
+        old = milestones.get(key)
+        if not local and old and old[2] == t:
+            local = old[3]
+        milestones[key] = (n, key, t, local)
+    return summary, milestones.values(), ti
+
+
+def save_one(con, a: dict):
+    save_many(con, [a])
+
+
+def save_many(con, records):
+    """Write a bounded poll batch in sets, keeping status and event history atomic."""
+    if not records:
+        return
+    statuses, milestones, shipments = [], [], []
+    for a in records:
+        summary, marks, info = _tracking_rows(a)
+        statuses.append(summary)
+        milestones.extend(marks)
+        shipments.append((summary[0], int(summary[1] or 0), info))
+    numbers = [r[0] for r in statuses]
+    if len(numbers) != len(set(numbers)):
+        raise ValueError("Duplicate tracking number in poll group")
     con.execute("""
         INSERT INTO trk_status (
             单号, carrier, 状态, 状态中文, 子状态, 最新事件时间, 最新描述, 地点,
             是否签收, 签收时间, 运输天数, 下单后天数, 停滞天数, EDD起, EDD止, 风险因子, 查询时间,
             最新事件当地时间, 签收当地时间)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        SELECT unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?)
         ON CONFLICT (单号) DO UPDATE SET
             carrier=excluded.carrier, 状态=excluded.状态, 状态中文=excluded.状态中文,
             子状态=excluded.子状态, 最新事件时间=excluded.最新事件时间,
@@ -533,42 +572,26 @@ def save_one(con, a: dict):
                 CASE WHEN trk_status.最新事件时间=excluded.最新事件时间 THEN trk_status.最新事件当地时间 END),
             签收当地时间=coalesce(excluded.签收当地时间,
                 CASE WHEN trk_status.签收时间=excluded.签收时间 THEN trk_status.签收当地时间 END)
-    """, [n, a.get("carrier"), status, STATUS_CN.get(status, status), st.get("sub_status"),
-          _stored_utc(le), (le.get("description") or "")[:300], (le.get("location") or "")[:120],
-          status == "Delivered", delivered_at,
-          tm.get("days_of_transit"), tm.get("days_after_order"), tm.get("days_after_last_update"),
-          parse_dt(str(edd.get("from"))[:10]) if edd.get("from") else None,
-          parse_dt(str(edd.get("to"))[:10]) if edd.get("to") else None,
-          (ti.get("misc_info") or {}).get("risk_factor"),
-          datetime.now(), local_event_time(le), delivered_local])
-
-    for m in ms:
-        t = _stored_utc(m)
-        if not t:
-            continue
+    """, list(zip(*statuses)))
+    if milestones:
         con.execute("""
-            INSERT INTO trk_milestone (单号, 节点, 时间, 当地时间) VALUES (?,?,?,?)
+            INSERT INTO trk_milestone (单号, 节点, 时间, 当地时间)
+            SELECT unnest(?),unnest(?),unnest(?),unnest(?)
             ON CONFLICT (单号, 节点) DO UPDATE SET 时间 = excluded.时间,
                 当地时间=coalesce(excluded.当地时间,
                     CASE WHEN trk_milestone.时间=excluded.时间 THEN trk_milestone.当地时间 END)
-        """, [n, m.get("key_stage"), t, local_event_time(m)])
-
-    save_events(con, n, a.get("carrier"), ti)
-    con.execute("DELETE FROM trk_missing WHERE 单号 = ?", [n])
+        """, list(zip(*milestones)))
+    _save_event_batch(con, shipments)
+    con.execute("DELETE FROM trk_missing WHERE 单号 IN (SELECT unnest(?))", [numbers])
 
 
 def save_events(con, number, lookup_code, track_info):
-    """保存每条承运商事件，多次拉取时保留已经取得的历史记录。"""
+    _save_event_batch(con, [(number, int(lookup_code or 0), track_info)])
+
+
+def _event_rows(number, lookup_code, track_info):
     providers = (track_info.get("tracking") or {}).get("providers") or []
-    if not any(group.get("events") for group in providers):
-        return
-    lookup_code = int(lookup_code or 0)
-    existing = {row[0] for row in con.execute(
-        "SELECT 事件键 FROM trk_event WHERE 单号=? AND 运输商代码=?", [number, lookup_code],
-    ).fetchall()}
     counts = Counter()
-    rows = []
-    display_updates = []
     received = datetime.now()
     for group in providers:
         provider = group.get("provider") or {}
@@ -585,24 +608,39 @@ def save_events(con, number, lookup_code, track_info):
             counts[fingerprint] += 1
             key = hashlib.sha256(f"{fingerprint}:{counts[fingerprint]}".encode()).hexdigest()
             local = local_event_time(event)
-            if key in existing:
-                if local:
-                    display_updates.append((local, number, lookup_code, key))
-                continue
-            timestamp = _stored_utc(event)
-            rows.append((number, timestamp, stage, sub, desc, location, stage == "Delivered", received,
-                         lookup_code, provider_code, name, key, sequence, local))
+            yield (number, _stored_utc(event), stage, sub, desc, location, stage == "Delivered", received,
+                   lookup_code, provider_code, name, key, sequence, local)
+
+
+def _save_event_batch(con, shipments):
+    # Read keys once per batch. Never rewrite clocks already saved for older events.
+    numbers = [n for n, _, info in shipments if (info.get("tracking") or {}).get("providers")]
+    if not numbers:
+        return
+    existing = {(n, code, key): local for n, code, key, local in con.execute("""
+        SELECT 单号,运输商代码,事件键,当地时间 FROM trk_event WHERE 单号 IN (SELECT unnest(?))
+    """, [numbers]).fetchall()}
+    rows, updates = [], []
+    for number, code, info in shipments:
+        for row in _event_rows(number, code, info):
+            identity = (number, code, row[11])
+            if identity not in existing:
+                rows.append(row)
+            elif row[-1] and existing[identity] is None:
+                updates.append((*identity, row[-1]))
     if rows:
-        con.executemany("""
+        con.execute("""
             INSERT INTO trk_event (单号,事件时间,主状态,子状态,描述,地点,是否签收,入库时间,
                                    运输商代码,事件承运商代码,事件承运商,事件键,原始顺序,当地时间)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, rows)
-    if display_updates:
-        con.executemany("""
-            UPDATE trk_event SET 当地时间=?
-            WHERE 单号=? AND 运输商代码=? AND 事件键=? AND 当地时间 IS NULL
-        """, display_updates)
+            SELECT unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),
+                   unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?)
+        """, list(zip(*rows)))
+    if updates:
+        con.execute("""
+            UPDATE trk_event t SET 当地时间=u.wall FROM (
+                SELECT unnest(?) AS num, unnest(?) AS code, unnest(?) AS event_key, unnest(?) AS wall
+            ) u WHERE t.单号=u.num AND t.运输商代码=u.code AND t.事件键=u.event_key AND t.当地时间 IS NULL
+        """, list(zip(*updates)))
 
 
 def cmd_status(con, args):

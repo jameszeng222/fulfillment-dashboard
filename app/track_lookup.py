@@ -17,7 +17,8 @@ LABELS = {
 def projection(con, *, orders="fct_order"):
     if orders not in ("fct_order", "carrier_scope", "track_scope"):
         raise ValueError("Invalid tracking scope")
-    tracking, missing, archive = tracking_archive.sources(con)
+    numbers = f"SELECT 单号归一 FROM {orders}" if orders != "fct_order" else None
+    tracking, missing, archive = tracking_archive.sources(con, numbers)
     fields = core.columns(con, "trk_event")
     checks = tracking_freshness.TABLE
     if not core.columns(con, checks):

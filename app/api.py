@@ -353,7 +353,11 @@ async def wms_detail(order_no: str, request: Request, response: Response, refres
     day, warehouse, tracking = await anyio.to_thread.run_sync(drawer_scope, order_no)
     with core.ops() as db:
         old = cached_drawer(db, order_no, warehouse, tracking)
-    if old and time.time() - old["fetched"] < (10 if refresh else 900):
+    # Older open tabs may still POST on drawer open. Only an explicit
+    # operator refresh may contact WMS, even when local fields are blank.
+    if not refresh:
+        return old or {"fields": {}, "fetched": None}
+    if old and time.time() - old["fetched"] < 10:
         return old
     start = int(datetime.combine(day, datetime.min.time(), tzinfo=wms.BEIJING).timestamp()*1000)
     try:
