@@ -377,13 +377,17 @@ def evaluated_orders(con, config, groups, condition, filters, asof, detail_state
                 yield rule, order, hit, columns
 
 
-def followup_numbers(con):
+def followup_numbers(con, *, active_only=False):
     with core.ops() as db:
         config = configuration(db)
         groups = channel_groups.load(db)["groups"]
     pending_rules = config.model_copy(update={"rules": [rule for rule in config.rules if rule.anchor == "event"]})
+    condition = f"AND o.签出时间>={OLDEST_DISPATCH}"
+    if active_only:
+        pending_rules = config
+        condition += " AND o.单号归一 IN (SELECT number FROM hub_poll_scope WHERE last_status IS DISTINCT FROM 'Delivered')"
     return sorted({order[1] for _, order, hit, _ in evaluated_orders(
-        con, pending_rules, groups, f"AND o.签出时间>={OLDEST_DISPATCH}", (), datetime.now(UTC))
+        con, pending_rules, groups, condition, (), datetime.now(UTC))
         if hit["state"] in ("pending", "unverified", "missing") and hit["event_at"] is None})
 
 

@@ -57,7 +57,7 @@ def full_numbers(con):
     """).fetchall()]
 
 
-def candidates(con, limit, *, repair=False, numbers=None, historical=False, fill=False, stats=None, tiered=False):
+def candidates(con, limit, *, repair=False, numbers=None, historical=False, fill=False, stats=None):
     """Only the first regular batch may use spare slots for active shipments."""
     if fill and (repair or historical or numbers is not None):
         raise ValueError("Filling is only valid for regular polling")
@@ -66,23 +66,11 @@ def candidates(con, limit, *, repair=False, numbers=None, historical=False, fill
         from .trajectory_rules import followup_numbers
         con.execute("CREATE OR REPLACE TEMP TABLE track_rule_followups AS SELECT unnest(?::VARCHAR[]) AS number",
                     [followup_numbers(con)])
-    tiered = tiered and with_followups
-    cadence = """WHEN last_status IN ('OutForDelivery','DeliveryFailure','Exception','AvailableForPickup')
-                              AND outcome='verified' THEN INTERVAL '110 minutes'
-                  WHEN shipped_at>=now-INTERVAL '14 days' AND outcome IN ('verified','empty','unmatched')
-                              THEN INTERVAL '4 hours'
-                  WHEN shipped_at<now-INTERVAL '30 days' AND outcome IN ('empty','unmatched','carrier_conflict')
-                              THEN INTERVAL '24 hours'""" if tiered else ""
-    priority = """CASE WHEN followup OR (checked_at IS NULL AND shipped_at>=now-INTERVAL '14 days')
-                         OR (last_status IN ('OutForDelivery','DeliveryFailure','Exception','AvailableForPickup')
-                             AND outcome='verified') THEN 0
-                       WHEN shipped_at>=now-INTERVAL '14 days' THEN 1 ELSE 2 END""" if tiered else "0"
-    due = "outcome='carrier_conflict'" if repair else f"""checked_at IS NULL OR checked_at <= now - CASE
+    due = "outcome='carrier_conflict'" if repair else """checked_at IS NULL OR checked_at <= now - CASE
               WHEN followup AND last_status='Delivered' AND last_event < now - INTERVAL '7 days 8 hours'
                   THEN INTERVAL '7 days'
               WHEN followup AND last_status='Delivered' THEN INTERVAL '12 hours'
               WHEN followup THEN INTERVAL '110 minutes' WHEN outcome='read_error' THEN INTERVAL '6 hours'
-              {cadence}
               ELSE INTERVAL '12 hours' END"""
     if historical:
         due = "checked_at IS NULL OR checked_at<=now-INTERVAL '7 days'"
@@ -93,7 +81,7 @@ def candidates(con, limit, *, repair=False, numbers=None, historical=False, fill
     extra = """OR (last_status IN ('InTransit','OutForDelivery','AvailableForPickup','PickUp','InfoReceived')
                     AND outcome='verified' AND checked_at<=now-INTERVAL '1 hour')""" if fill else ""
     rows = con.execute(scope(con, with_followups, historical=historical) + f""",
-        classified AS (SELECT *, ({due}) AS ready, {priority} AS priority FROM scope),
+        classified AS (SELECT *, ({due}) AS ready FROM scope),
         due_orders AS (
             SELECT *, followup AND coalesce(last_status,'')='Delivered' AS delivered_followup,
                    count(DISTINCT nullif(lower(trim(C端承运商)),'')) OVER (PARTITION BY number)>1 AS conflict
@@ -101,7 +89,7 @@ def candidates(con, limit, *, repair=False, numbers=None, historical=False, fill
             QUALIFY row_number() OVER (PARTITION BY number ORDER BY shipped_at DESC, order_no)=1
         ), ranked AS (
             SELECT *, row_number() OVER (PARTITION BY ready, delivered_followup
-                ORDER BY CASE WHEN ready THEN priority END, (ready AND followup) DESC, checked_at NULLS FIRST, shipped_at DESC, number) AS lane_rank
+                ORDER BY (ready AND followup) DESC, checked_at NULLS FIRST, shipped_at DESC, number) AS lane_rank
             FROM due_orders
         )
         SELECT number, 物流商, C端承运商, carrier, last_event, last_status, conflict,
