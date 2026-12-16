@@ -5954,6 +5954,10 @@ function renderSyncStatus(state) {
   const { poll, webhook } = state;
   renderFullPull(state.fullPull || null, Boolean(state.fullPullAvailable));
   const run = poll.runs[0];
+  const latest = poll.runs.find(r => r.status === 'ok' && r.detail?.coverage);
+  const batch = latest?.detail;
+  const metrics = batch?.coverage;
+  const ratio = (checked,total) => total ? (checked * 100 / total).toFixed(1) + '% (' + fmt(checked) + '/' + fmt(total) + ')' : '暂无运单';
   let pollBadge = run ? syncRunStates[run.status] : ['gray', '等待首次同步'];
   if (poll.schedule?.state === 'Running' && run?.status !== 'running') pollBadge = syncRunStates.running;
   if (poll.schedule?.state === 'Ready' && poll.schedule.result && poll.schedule.result !== 267011) {
@@ -5972,23 +5976,28 @@ function renderSyncStatus(state) {
   $('#pollStatus').textContent = pollLabel;
   $('#pollSummary').innerHTML = sourceRows([
     ['查询范围', '近 3 个月出库的合规运单，以及出库 3–5 个月且未签收的合规运单'],
-    ['运行计划', poll.schedule?.hub ? '每小时启动 · 每批最多 4,000 单 · 到期连续查' : poll.schedule ? '每 2 小时检查 · 单批最多 4,000 运单' : '计划任务状态暂不可读'],
+    ['运行计划', poll.schedule?.hub ? '每 5 分钟筛选 · 每批最多 4,000 单 · 有积压连续查' : poll.schedule ? '每 2 小时检查 · 单批最多 4,000 运单' : '计划任务状态暂不可读'],
     ...(poll.schedule?.hub ? [
-      ['复查间隔', '派送中、待取件、投递失败及异常约 2 小时 · 近 14 天普通在途约 4 小时 · 较早在途约 12 小时'],
+      ['复查目标', '出库首小时每 15 分钟 · 派送中及规则重点单每 30 分钟 · 普通活跃单每小时 · 历史未匹配低频复查'],
+      ...(metrics ? [
+        ['活跃运单查询覆盖率', `1 小时 ${ratio(metrics.checked60,metrics.active)} · 2 小时 ${ratio(metrics.checked120,metrics.active)}`],
+        ['新出库及重点单', `新单 15 分钟 ${ratio(metrics.checked15,metrics.fresh)} · 重点 30 分钟 ${ratio(metrics.checked30,metrics.priority)}`],
+        ['统计时点', `${syncTime(latest.started_at)} 批前 · 超过复查目标 ${fmt(metrics.late)} 单 · 待首查 ${fmt(metrics.firstPending)} 单，按运单号去重，含未匹配的查询`],
+        ['接口请求成功率', `${ratio(batch.successful, batch.requests)} · 含重试，接口响应成功仍可能未匹配运单`],
+        ['上批读取', `${fmt(batch.queried)} 单 · 读取错误 ${fmt(batch.read_error)} 单 · 请求 ${fmt(batch.requests)} 次 · 限流 ${fmt(batch.throttles)} 次 · 结束时上限 ${batch.rate} 次/秒${batch.slow ? ' · 已主动让行' : ''}`],
+        ['上批入库', `复用承运商 ${fmt(batch.cached)} 单 · 跳过重复计算 ${fmt(batch.unchanged)} 单 · 待续查 ${fmt(batch.remaining)} 单`],
+      ] : []),
       ...(poll.coverage?.recentCheckP95Hours != null ? [
         ['近 14 天出库', `已查单中 95% 在最近 ${poll.coverage.recentCheckP95Hours} 小时内查过 · 未首查 ${fmt(poll.coverage.recentUnchecked)} 单`],
       ] : []),
-      ...(run?.detail?.advanced ? [
-        ['本批新轨迹从发生到查到', `${fmt(run.detail.advanced)} 单 · 中位 ${fmt(run.detail.eventMinutesP50)} 分钟 · 95% 在 ${fmt(run.detail.eventMinutesP95)} 分钟内（含承运商上报时间，不含首次查询）`],
+      ...(batch?.advanced ? [
+        ['上批新轨迹从发生到查到', `${fmt(batch.advanced)} 单 · 中位 ${fmt(batch.eventMinutesP50)} 分钟 · 95% 在 ${fmt(batch.eventMinutesP95)} 分钟内（含承运商上报时间，不含首次查询）`],
       ] : []),
     ] : []),
     ...(poll.coverage ? [
       ['待持续核对范围', `${fmt(poll.coverage.orders)} 单 · 出库 3–5 个月 ${fmt(poll.coverage.olderOrders)} 单`],
       ['逐单核对进度', `近 24 小时成功 ${fmt(poll.coverage.verified24h)} 单 · 待首次核对 ${fmt(poll.coverage.uncheckedOrders)} 单 · 最近一次异常 ${fmt(poll.coverage.exceptionOrders)} 单`],
       ['出库 3–5 个月的未签收单', `近 24 小时成功 ${fmt(poll.coverage.olderVerified24h)} 单 · 待首次核对 ${fmt(poll.coverage.olderUnchecked)} 单`],
-    ] : []),
-    ...(poll.schedule?.hub && run?.detail?.filled != null ? [
-      ['本批构成', `新单及到期 ${fmt(run.detail.queried-run.detail.filled)} 单 · 提前复核在途 ${fmt(run.detail.filled)} 单 · 待续查 ${fmt(run.detail.remaining)} 单`],
     ] : []),
     ['最近成功', syncTime(poll.lastSuccess)],
     ['最近一批', run?.detail?.queried != null ?
@@ -6009,6 +6018,15 @@ function renderSyncStatus(state) {
   ]);
   $('#webhookHelp').textContent = !webhook.url ?
     '需要将公网 HTTPS 回调地址配置到 17TRACK 后台。' : '验签通过后入队，本机每 5 分钟检查待入库的推送。';
+  if (poll.schedule?.hub) {
+    $('#webhookStatus').className = 'badge blue';
+    $('#webhookStatus').textContent = '由 WMS 接收';
+    $('#webhookSummary').innerHTML = sourceRows([
+      ['运单注册', '由 WMS 负责'],
+      ['中枢同步', '仅读取已注册运单的列表和详情'],
+    ]);
+    $('#webhookHelp').textContent = '中枢不自动注册，不调用付费实时查询。遇到限流自动等待并降速。';
+  }
   $('#syncObserved').textContent = `状态读取于 ${syncTime(state.now)} · 此页每 30 秒刷新 · 北京时间`;
   $('#carrierConflicts').innerHTML = (poll.carrierConflicts || []).map(row =>
     `<tr><td>${esc(row.provider || '—')}</td><td>${esc(row.channel || '—')}</td><td>${esc(String(row.expectedCarrier ?? '—'))}</td><td>${esc(row.registeredCodes === '' ? '账号无登记' : row.registeredCodes ?? '尚未记录')}</td><td>${fmt(row.orders)}</td></tr>`
@@ -6030,7 +6048,16 @@ function renderSyncStatus(state) {
 
 function refreshSyncStatus() {
   loadSyncStatus().catch(() => {
-    $('#syncObserved').textContent = '暂时读不到同步状态，稍后会自动重试。';
+    if (poll.schedule?.hub) {
+    $('#webhookStatus').className = 'badge blue';
+    $('#webhookStatus').textContent = '由 WMS 接收';
+    $('#webhookSummary').innerHTML = sourceRows([
+      ['运单注册', '由 WMS 负责'],
+      ['中枢同步', '仅读取已注册运单的列表和详情'],
+    ]);
+    $('#webhookHelp').textContent = '中枢不自动注册，不调用付费实时查询。遇到限流自动等待并降速。';
+  }
+  $('#syncObserved').textContent = '暂时读不到同步状态，稍后会自动重试。';
   });
 }
 
@@ -6512,7 +6539,9 @@ function drawerKeyValues(o, d) {
   return kv;
 }
 
+const detailTimings = [];
 async function loadOrderDetail(no, path, refresh = false) {
+  const started = performance.now();
   const body = $('#dBody');
   let d;
   try {
@@ -6666,6 +6695,10 @@ async function loadOrderDetail(no, path, refresh = false) {
     });
   });
   body.scrollTop = oldScroll;
+  if (!refresh) {
+    detailTimings.push(performance.now() - started);
+    if (detailTimings.length > 20) detailTimings.shift();
+  }
 }
 
 function closeDrawer() {
@@ -6879,6 +6912,10 @@ function renderHubCenter(data) {
     (issues ? ' · ' + issues + ' 项需关注' : data.worker ? ' · 任务运行正常' : '');
   health.classList.toggle('sc-offline', !data.worker);
   $('#scTime').textContent = '北京时间 ' + when(data.now) + ' 更新 · 本页每 30 秒刷新';
+  if (detailTimings.length) {
+    const fast = detailTimings.filter(ms => ms <= 2000).length;
+    $('#scTime').textContent += ` · 本页最近 ${detailTimings.length} 次成功加载履约详情，${fast} 次在 2 秒内`;
+  }
   const audit = $('#scAudit'), a = data.audit;
   audit.hidden = !a;
   if (a) {
@@ -6899,7 +6936,11 @@ function renderHubCenter(data) {
   }
   const filter = $('#scFilter'), root = $('#scRows');
   function coverage(job, row) {
-    if (job.job === 'track17') return row.due ? fmt(row.due) + ' 单待续查' : '每小时 · 目标 4,000 单';
+    if (job.job === 'track17') {
+      const m = job.tracking;
+      const label = m?.active ? '批前 1 小时覆盖 ' + (100*m.checked60/m.active).toFixed(1) + '%' : '活跃单每小时复查';
+      return label + (row.due ? ' · 待续查 ' + fmt(row.due) : '');
+    }
     if (job.job === 'wms_late') return job.late ? '核对 ' + job.late.windows + ' / 216 时段 · 差 ' + (job.late.missing + job.late.extra) : '近 72 小时';
     if (job.job === 'yunexpress') return job.checked ? '上次查单 ' + when(job.checked) : '暂无查单';
     if (job.job === 'track17_history') return row.due == null ? '—' : row.due + ' 单待复核';

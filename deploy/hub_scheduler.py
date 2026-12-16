@@ -75,7 +75,7 @@ class Scheduler:
     def __init__(self, limit, *, wms=False):
         self.jobs = {
             "daily_check": (hub_reconcile.run, PERIODS["daily_check"]),
-            "track17": (lambda: sync_tracking(limit, fill=not self.draining), PERIODS["track17"]),
+            "track17": (lambda: sync_tracking(limit), PERIODS["track17"]),
             "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
             "track17_history": (lambda: sync_tracking(self.history_limit, historical=True), PERIODS["track17_history"]),
             "yunexpress_history": (partial(sync_yunexpress, historical=True), PERIODS["yunexpress_history"]),
@@ -85,7 +85,7 @@ class Scheduler:
         self.history_limit = 200
         self.wms = wms
         self.draining = False
-        self.next_hour = 0
+        self.next_poll = 0
 
     def delay(self, job, result):
         interval = self.jobs[job][1]
@@ -96,21 +96,20 @@ class Scheduler:
         if job == "alerts":
             return 2 if result["processed"] >= 4000 else interval
         if job == "track17":
-            # An hourly run can consist of several requests. Never fill the
-            # catch-up batches with shipments that have just been refreshed.
-            with core.ops() as db:
-                db.execute("CREATE TABLE IF NOT EXISTS hub_hourly_tracking(id INTEGER PRIMARY KEY, next_at INTEGER)")
-                db.execute("INSERT OR REPLACE INTO hub_hourly_tracking VALUES(1,?)", (int(self.next_hour),))
             self.draining = bool(result.get("remaining") and result["queried"])
+            delay = max(2,self.next_poll-time())
             if self.draining:
-                return 2
-            return max(2, self.next_hour - time()) if self.next_hour else interval
+                delay = 15 if result.get("slow") or result.get("throttles") else 2
+            with core.ops() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS hub_tracking_tick(id INTEGER PRIMARY KEY, next_at INTEGER)")
+                db.execute("INSERT OR REPLACE INTO hub_tracking_tick VALUES(1,?)", (int(time()+delay),))
+            return delay
         return interval
 
     def run(self, job):
         start = time()
-        if job == "track17" and not self.draining:
-            self.next_hour = start + PERIODS[job]
+        if job == "track17":
+            self.next_poll = start + PERIODS[job]
         hub_progress.record(job, start, None, state="running")
         result = {}
         count = 0
@@ -137,20 +136,15 @@ class Scheduler:
         due = {k: (last.get(k, {}).get("success") or 0) + interval
                for k, (_, interval) in self.jobs.items()}
         track = last.get("track17", {})
-        # Run once after moving from short polls to hourly batches.
+        # Ignore the old hourly timer on upgrade.
+        due["track17"] = 0
         if track.get("state") in ("ok", "partial"):
-            due["track17"] = (track.get("attempted") or 0) + PERIODS["track17"]
             with core.ops() as db:
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hub_hourly_tracking'").fetchone():
-                    due["track17"] = 0
-                else:
-                    row = db.execute("SELECT next_at FROM hub_hourly_tracking WHERE id=1").fetchone()
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='hub_tracking_tick'").fetchone():
+                    row = db.execute("SELECT next_at FROM hub_tracking_tick WHERE id=1").fetchone()
                     if row:
-                        due["track17"] = row[0]
-                        self.next_hour = row[0]
+                        due["track17"] = min(row[0],time()+PERIODS["track17"])
                         self.draining = bool(track.get("due"))
-                if track.get("due"):
-                    due["track17"] = 0
         for key in ("track17", "yunexpress"):
             if last.get(key, {}).get("state") in ("failed", "running"):
                 due[key] = 0

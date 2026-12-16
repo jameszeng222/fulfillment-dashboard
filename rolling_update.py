@@ -91,13 +91,13 @@ def import_exports(con, exports):
     return imported
 
 
-def track_batches(candidates, token):
-    client = ReadOnlyClient(token, requests_per_second=2.8)
+def track_batches(candidates, token, *, client=None, known=None):
+    client = client or ReadOnlyClient(token, requests_per_second=2.8)
     by_number = {row[0]: row[1:] for row in candidates}
 
     def read(numbers):
         try:
-            return fetch_batch(client, numbers)
+            return fetch_batch(client, numbers, known)
         except RetryableRequestError:
             return numbers, (), {}, {}, None
 
@@ -108,7 +108,7 @@ def track_batches(candidates, token):
             yield from workers.map(read, groups[offset:offset + 4])
 
 
-def apply_track_batch(con, by_number, batch, totals, *, checked_at=None, event_delays=None):
+def apply_track_batch(con, by_number, batch, totals, *, checked_at=None, event_delays=None, save_results=None):
     numbers, registered, found, failed, pending = batch
     codes = defaultdict(set)
     for number, code in registered:
@@ -167,8 +167,13 @@ def apply_track_batch(con, by_number, batch, totals, *, checked_at=None, event_d
         totals[outcome] += 1
         registration = ",".join(map(str, sorted(registered_codes))) if pending is not None else None
         checks.append((number, carrier_code, checked, checked if outcome == "verified" else None, outcome, error, registration))
-    track17.save_many(con, accepted)
+    changed = None
+    if save_results is None:
+        track17.save_many(con, accepted)
+    else:
+        changed = save_results(con,accepted,checks)
     tracking_freshness.save_checks(con, checks)
+    return changed
 
 
 def refresh_tracks(con, candidates, token):

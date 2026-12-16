@@ -64,6 +64,13 @@ def duck() -> duckdb.DuckDBPyConnection:
             if attempt == 34:
                 from .ops_gateway import GatewayError
                 raise GatewayError("FACTS_BUSY", "履约库正在更新，请稍后重试。", 503) from None
+            if attempt==4:
+                # A reader has been waiting for ~750 ms. Let the independent
+                # scheduler back off without writing to either business DB.
+                try:
+                    OPS_DB.with_name("hub-reader-wait").touch()
+                except OSError:
+                    pass
             time.sleep(min(.05 * 2**attempt, .5))
 
 

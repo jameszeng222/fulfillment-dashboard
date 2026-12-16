@@ -265,8 +265,8 @@ def sync_status(request: Request):
         row = next((r for r in status() if r["job"] == "track17"), {})
         with core.ops() as db:
             next_at = None
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='hub_hourly_tracking'").fetchone():
-                rec = db.execute("SELECT datetime(next_at,'unixepoch')||'Z' FROM hub_hourly_tracking WHERE id=1").fetchone()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='hub_tracking_tick'").fetchone():
+                rec = db.execute("SELECT datetime(next_at,'unixepoch')||'Z' FROM hub_tracking_tick WHERE id=1").fetchone()
                 if rec and not row.get("due") and row.get("state") == "ok":
                     next_at = rec[0]
         schedule = {"hub": True, "seconds": PERIODS["track17"], "state": row.get("state"), "next": next_at}

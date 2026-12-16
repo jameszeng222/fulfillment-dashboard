@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 import json
 from pathlib import Path
@@ -106,10 +107,22 @@ class RetryableRequestError(RuntimeError):
     """A transient API failure left the batch available for another attempt."""
 
 
+def retry_seconds(header, attempt):
+    floor = 2 ** (attempt + 1)
+    try:
+        return max(floor, int(header) if header.isdecimal() else
+                   parsedate_to_datetime(header).timestamp() - time.time())
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return floor
+
+
 class ReadOnlyClient:
     def __init__(self, token, requests_per_second):
         self.token = token
         self.interval = 1 / requests_per_second
+        self.base_interval = self.interval
+        self.recover_at = 0.0
+        self.requests = self.throttles = self.successful = 0
         self.lock = Lock()
         self.next_call = 0.0
 
@@ -118,13 +131,21 @@ class ReadOnlyClient:
             with self.lock:
                 delay = self.next_call - time.monotonic()
                 if delay <= 0:
-                    self.next_call = time.monotonic() + self.interval
+                    now = time.monotonic()
+                    if now>=self.recover_at and self.interval>self.base_interval:
+                        self.interval = max(self.base_interval,self.interval*.8)
+                        self.recover_at = now+60
+                    self.requests += 1
+                    self.next_call = now + self.interval
                     return
             time.sleep(delay)
 
     def pause(self, seconds):
         with self.lock:
+            self.throttles += 1
+            self.interval = min(max(5.0,self.base_interval),self.interval*2)
             self.next_call = max(self.next_call, time.monotonic() + seconds)
+            self.recover_at = self.next_call + 60
 
     def read(self, operation, payload):
         if operation not in {"gettracklist", "gettrackinfo", "getquota"}:
@@ -142,8 +163,7 @@ class ReadOnlyClient:
                     raise RuntimeError(f"{operation}: HTTP {error.code}") from None
                 if error.code == 429:
                     retry_after = error.headers.get("Retry-After", "")
-                    delay = int(retry_after) if retry_after.isdecimal() else 2 ** (attempt + 1)
-                    self.pause(max(delay, 2))
+                    self.pause(retry_seconds(retry_after,attempt))
                 if attempt == 5:
                     raise RetryableRequestError(f"{operation}: HTTP {error.code}") from None
                 if error.code != 429:
@@ -156,11 +176,16 @@ class ReadOnlyClient:
                     raise RetryableRequestError(f"{operation}: {type(error).__name__}") from None
                 time.sleep(2 ** attempt)
                 continue
+            if str(answer.get("code")) == "429":
+                self.pause(2 ** (attempt+1))
+                continue
             if answer.get("code") != 0:
                 raise RuntimeError(f"{operation}: API code {answer.get('code')}")
             result = answer.get("data") or {}
             if operation == "gettracklist" and isinstance(answer.get("page"), dict):
                 result["_page"] = answer["page"]
+            with self.lock:
+                self.successful += 1
             return result
         raise RetryableRequestError(f"{operation}: retry limit reached")
 
@@ -219,8 +244,10 @@ def registered_pairs(client, numbers):
         page += 1
 
 
-def fetch_batch(client, numbers):
-    pairs = registered_pairs(client, numbers)
+def fetch_batch(client, numbers, known=None):
+    cached = {n:known[n] for n in numbers if known and n in known}
+    unknown = [n for n in numbers if n not in cached]
+    pairs = list(cached.items()) + (registered_pairs(client, unknown) if unknown else [])
     pending = set(pairs)
     accepted = {}
     failed = {}
@@ -253,6 +280,17 @@ def fetch_batch(client, numbers):
             break
         if round_no == 0:
             time.sleep(1)
+    # If a confirmed carrier disappears, resolve its registration again now.
+    retry = [n for n,c in cached.items() if (n,c) not in accepted]
+    if retry:
+        _, fresh, results, errors, unresolved = fetch_batch(client,retry)
+        stale = {(n,cached[n]) for n in retry}
+        pairs = [pair for pair in pairs if pair not in stale] + fresh
+        accepted.update(results)
+        for pair in stale:
+            failed.pop(pair,None)
+        failed.update(errors)
+        pending = (pending-stale) | unresolved
     return numbers, pairs, accepted, failed, pending
 
 

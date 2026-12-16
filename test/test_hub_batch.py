@@ -65,7 +65,8 @@ class HubBatchTest(TestCase):
                 timezone('Asia/Shanghai',current_timestamp) - INTERVAL '1 hour' *
                 CASE i WHEN 1 THEN 2 WHEN 2 THEN 3 ELSE 5 END checked_at,
                 current_date verified_at,'verified' outcome FROM range(1,5) t(i)""")
-            self.assertEqual([r[0][-1] for r in tf.candidates(db,10,tiered=True)],['5','1','3','0'])
+            from app import hub_tracking
+            self.assertEqual({r[0][-1] for r in hub_tracking.select_batch(db,10,{})},set("012345"))
 
     def test_priority_age_and_reserved_capacity(self):
         from app import hub_priority as pr
@@ -93,14 +94,14 @@ class HubBatchTest(TestCase):
                                          checked_at=datetime(2026,1,1,10),event_delays=delays)
         self.assertEqual(delays,[60])
 
-    def test_hourly_and_catch_up(self):
+    def test_rolling_and_catch_up(self):
         timer = jobs.Scheduler(4000)
         results = [dict(queried=4000,remaining=20,overdue=0),dict(queried=20,remaining=0,overdue=0)]
         with patch.object(jobs,"sync_tracking",side_effect=results) as fetch:
             self.assertEqual(timer.run("track17"),2)
-            self.assertGreater(timer.run("track17"),3590)
-        self.assertEqual([c.kwargs['fill'] for c in fetch.call_args_list], [True,False])
-        self.assertEqual(jobs.PERIODS['track17'],3600)
+            self.assertGreater(timer.run("track17"),290)
+        self.assertTrue(all(c.args==(4000,) and not c.kwargs for c in fetch.call_args_list))
+        self.assertEqual(jobs.PERIODS['track17'],300)
 
     def test_review_one_missing_does_not_block_other_orders(self):
         with core.ops() as db:
