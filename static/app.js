@@ -447,7 +447,7 @@ async function latest(key, path, options) {
   const generation = readGeneration;
   pendingRequests.set(key, id);
   const cached = cachedPages.has(key);
-  const stillCurrent = () => pendingRequests.get(key) === id && (!cached || generation === readGeneration);
+  const stillCurrent = () => pendingRequests.get(key) === id && (!cached || key === 'drawer' || generation === readGeneration);
   try {
     const result = await (cached ? readPage(path, options) : api(path, options));
     return stillCurrent() ? result : null;
@@ -2786,7 +2786,7 @@ let renderedTrack = null;
 let alertRows = [];
 let alertPage = 1;
 const alertPageSize = {alerts: 40, archive: 40};
-const trackingGroups = () => [...new Map(META.trackStatuses.map(row => [row.status, row.label]))]
+const trackingGroups = () => [...new Map((META?.trackStatuses || []).map(row => [row.status, row.label]))]
   .map(([v, t]) => ({ v, t }));
 const ruleOptions = () => META.ruleOptions || META.rules.map(row => ({ v: row.rule, t: row.rule_cn }));
 const blankRow = (cols, message) => `<tr><td colspan="${cols}" class="empty">${message}</td></tr>`;
@@ -4982,6 +4982,7 @@ async function drawSkuTrend(report) {
 let trajectorySettings;
 let editingTrackRule = null;
 let exceptionFilters;
+let exceptionRows = [];
 let exceptionDateRange;
 let exceptionPageSize = 40;
 let exceptionSearchTimer;
@@ -5006,6 +5007,7 @@ function loadTrajectorySettings() {
     trajectorySettingsRead = api(trajectoryPath).then(settings => {
       trajectorySettings ||= settings;
       renderTrackRuleOptions();
+      renderTrackRuleCards([]);
       return trajectorySettings;
     }).finally(() => { trajectorySettingsRead = null; });
   }
@@ -5034,7 +5036,6 @@ function renderTrackRuleCards(counts) {
 
 async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   if (!exceptionDateRange.validate()) {
-    exceptionDownloadPath = null;
     return;
   }
   const status = $('#trackExceptionStatus');
@@ -5048,22 +5049,25 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
     const filters = {...readF(exceptionFilters), q:exceptionFilters.q.value.trim()};
     if (filters.days === 'custom') delete filters.days;
     const endpoint = '/api/channel-track-exceptions?';
-    const exportPath = endpoint + qs(filters);
-    if (exceptionDownloadPath !== exportPath) exceptionDownloadPath = null;
     const path = endpoint + qs(filters, page, size);
     [data] = await Promise.all([
-      latest('trackExceptions', path, {signal: AbortSignal.timeout(20_000)}),
+      latest('trackExceptions', path, {signal: AbortSignal.timeout(45_000)}),
       loadTrajectorySettings(),
     ]);
-    if (data && VIEW === 'track' && trackMode === 'special-tracking') exceptionDownloadPath = exportPath;
   } catch (error) {
-    if (VIEW === 'track' && trackMode === 'special-tracking') status.textContent = error.message;
+    if (VIEW === 'track' && trackMode === 'special-tracking') {
+      status.textContent = error.name === 'TimeoutError' ? '轨迹核对超时，请重试或缩小日期范围。' : error.message;
+      exceptionRows = [];
+      $('#trackExceptionBody').innerHTML = blankRow(6, '未能读取命中清单，请点击刷新');
+      $('#trackExceptionPager').replaceChildren();
+    }
     return;
   }
   if (!data || VIEW !== 'track' || trackMode !== 'special-tracking') return;
   const lastPage = Math.max(1, Math.ceil(data.total / data.size));
   if (data.page > lastPage) return loadTrackExceptions(lastPage, data.size);
   exceptionPageSize = data.size;
+  exceptionRows = data.rows;
   renderTrackRuleCards(data.counts);
   const dateRange = data.from && data.through ? `出库 ${data.from} 至 ${data.through}` :
     data.from ? `出库自 ${data.from} 起` : data.through ? `出库截至 ${data.through}` : '全部出库日期';
@@ -6378,20 +6382,23 @@ function setDrawerOrderLink(no) {
 }
 
 function showOrderSummary(no, trigger) {
-  const alert = trackMode !== 'tracking' ? alertRows.find(row => row.order_no === no) : null;
+  const special = trackMode === 'special-tracking' ? exceptionRows.find(row => row.order_no === no) : null;
+  const alert = ['alerts','archive'].includes(trackMode) ? alertRows.find(row => row.order_no === no) : null;
   const order = trackMode === 'tracking' ? trackRows.find(row => row.履约单号 === no) : null;
-  const channel = order?.当前渠道 || alert?.current_channel || order?.物流商 || alert?.carrier;
+  const channel = special?.channel || order?.当前渠道 || alert?.current_channel || order?.物流商 || alert?.carrier;
   const country = order?.目的国中文 || alert?.country;
-  const shipped = order?.签出时间 || alert?.shipped_at || alert?.shipped_date;
+  const shipped = special?.shipped_at || order?.签出时间 || alert?.shipped_at || alert?.shipped_date;
   const platform = order && (order.平台名称 || (order.平台 && platformName(order.平台)));
-  const officialStatus = order ? orderTrackStatus(order) :
-    trackingGroups().find(row => row.v === alert?.track_status)?.t || alert?.track_status;
+  const officialStatus = order ? orderTrackStatus(order) : alert?.track_status &&
+    (trackingGroups().find(row => row.v === alert.track_status)?.t || alert.track_status);
   setDrawerOrderLink(no);
-  $('#dSub').textContent = [platform, order?.仓库 || alert?.warehouse, channel, country].filter(Boolean).join(' · ');
+  $('#dSub').textContent = [platform, special?.warehouse || order?.仓库 || alert?.warehouse, channel, country].filter(Boolean).join(' · ');
   const fields = [
-    ['运单号', order?.快递单号 || alert?.tracking_no], ['当前物流渠道', channel], ['收货国家', country],
+    ['运单号', special?.waybill || order?.快递单号 || alert?.tracking_no], ['当前物流渠道', channel], ['收货国家', country],
     ['出库（北京时间）', shipped && dt(shipped)], ['17TRACK 主状态', officialStatus],
-    ['C 端承运商', order?.C端承运商],
+    ['C 端承运商', order?.C端承运商 || alert?.last_mile || special?.lastmile],
+    ['命中规则', special?.name || alert?.rule_cn],
+    ...(!ME.preview ? [['履约单创建', (order?.创建时间 || alert?.created_at) && dt(order?.创建时间 || alert?.created_at)], ['客户下单（支付）', (order?.支付时间 || alert?.paid_at) && dt(order?.支付时间 || alert?.paid_at)]] : []),
     ...(!ME.preview && order?.订单号 ? [['订单号', order.订单号]] : []),
   ].filter(([, value]) => value);
   const recent = order?.最新描述 ? `<section class="timeline-panel carrier-timeline" aria-label="最新物流轨迹">
@@ -6488,46 +6495,18 @@ function drawerKeyValues(o, d) {
   return kv;
 }
 
-function setupWmsDetail(no, path, data) {
-  const panel = $('#wmsDrawer');
-  if (!panel) return;
-  const info = panel.querySelector('span'), button = panel.querySelector('button');
-  const timestamp = () => data.wmsFetched ? 'WMS 已保存 · ' + new Date(data.wmsFetched * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) + ' 北京时间' : '本站履约数据';
-  const update = async manual => {
-    button.disabled = true;
-    info.textContent = '正在核对 WMS 履约信息…';
-    try {
-      const result = await api('/api/orders/' + encodeURIComponent(no) + '/wms-detail' + (manual ? '?refresh=true' : ''),
-        {method:'POST',cache:'no-store',signal:AbortSignal.timeout(26000)});
-      pageResponses.delete(path);
-      if (!panel.isConnected || drawerOrder !== no) return;
-      Object.assign(data.order, result.fields);
-      data.wmsFetched = result.fetched;
-      $('#drawerFields').innerHTML = orderFields(drawerKeyValues(data.order, data));
-      info.textContent = timestamp();
-    } catch (error) {
-      if (!panel.isConnected || drawerOrder !== no) return;
-      info.textContent = timestamp() + ' · ' + (error.name === 'TimeoutError' ? 'WMS 查询超时' : error.message);
-    } finally {
-      button.disabled = false;
-    }
-  };
-  button.onclick = () => update(true);
-  info.textContent = timestamp();
-  if (!data.wmsFetched && !data.order.目的邮编 && !data.order.目的城市) update(false);
-}
-
 async function loadOrderDetail(no, path, refresh = false) {
   const body = $('#dBody');
   let d;
   try {
     d = await latest('drawer', path, {signal: AbortSignal.timeout(12_000), priority: 'high'});
     if (!d) return;
-    if (!d.order) throw new Error('详情数据不完整');
+    if (!d.order || d.order.履约单号 !== no) throw new Error('详情数据不完整');
   } catch (error) {
     pageResponses.delete(path);
     if (refresh) throw error;
     const progress = $('#drawerProgress');
+    if (!progress || drawerOrder !== no) return;
     progress.textContent = error.name === 'TimeoutError' ? '完整详情加载超时。' : '完整详情加载失败。' + error.message;
     const retry = el('button', 'btn ghost sm', '重试加载详情');
     retry.type = 'button';
@@ -6602,8 +6581,8 @@ async function loadOrderDetail(no, path, refresh = false) {
     || '<div class="tip">暂无备注</div>';
 
   $('#dBody').innerHTML = `
-    ${ME.siteAccess && !ME.preview ? `<div id="wmsDrawer" class="drawer-section" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
-      <span class="tip" role="status"></span><button class="btn ghost sm" type="button">刷新 WMS</button></div>` : ''}
+    ${ME.siteAccess && !ME.preview ? `<div id="localOrderSource" class="drawer-section" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
+      <span class="tip" role="status">中枢本地数据 · 后台自动同步</span><button class="btn ghost sm" type="button">刷新本地数据</button></div>` : ''}
     <div id="drawerFields">${orderFields(kv)}</div>
     ${ME.preview ? '' : `<div class="sect">待处理预警</div>${activeAlerts || '<p class="note">当前没有待处理预警</p>'}
       ${pastAlerts ? `<div class="sect">历史预警</div>${pastAlerts}` : ''}`}
@@ -6632,7 +6611,12 @@ async function loadOrderDetail(no, path, refresh = false) {
       <h3 class="sect" id="winitFeeTitle">履约费用</h3>
       <div id="winitFeeContent" aria-live="polite">正在读取费用…</div>
     </section>`}`;
-  setupWmsDetail(no, path, d);
+  const localRefresh = $('#localOrderSource button');
+  if (localRefresh) localRefresh.onclick = () => run(async () => {
+    localRefresh.disabled = true;
+    try { await refreshOrder(no); }
+    finally { localRefresh.disabled = false; }
+  });
   loadWinitFees(no, $('#winitFeeContent'));
 
   const form = $('#noteForm');

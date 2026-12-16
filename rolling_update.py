@@ -114,7 +114,7 @@ def apply_track_batch(con, by_number, batch, totals, *, checked_at=None):
     for number, code in registered:
         codes[number].add(code)
     checked = checked_at or datetime.fromisoformat(core.now_iso()).replace(tzinfo=None)
-    checks = []
+    checks, accepted = [], []
     for number in numbers:
         carrier, last_mile, previous, last_event, last_status, conflict = by_number[number]
         primary, alternate = track17.carrier_lookup(carrier, last_mile, previous, last_event is not None)
@@ -153,7 +153,7 @@ def apply_track_batch(con, by_number, batch, totals, *, checked_at=None):
             )):
                 outcome = "older"
             else:
-                track17.save_one(con, result)
+                accepted.append(result)
                 totals["accepted"] += 1
                 if has_events:
                     totals["with_events"] += 1
@@ -161,6 +161,7 @@ def apply_track_batch(con, by_number, batch, totals, *, checked_at=None):
         totals[outcome] += 1
         registration = ",".join(map(str, sorted(registered_codes))) if pending is not None else None
         checks.append((number, carrier_code, checked, checked if outcome == "verified" else None, outcome, error, registration))
+    track17.save_many(con, accepted)
     tracking_freshness.save_checks(con, checks)
 
 

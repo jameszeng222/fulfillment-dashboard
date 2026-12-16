@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
+from threading import Lock
 import json
 import re
 from typing import Annotated, Literal
@@ -386,7 +387,12 @@ def followup_numbers(con):
         if hit["state"] in ("pending", "unverified", "missing") and hit["event_at"] is None})
 
 
-@lru_cache(maxsize=10)
+# A full-history result can contain tens of thousands of matches. Bound
+# retained generations and coalesce concurrent misses from page filters.
+_compute_lock = Lock()
+
+
+@lru_cache(maxsize=2)
 def compute(_snapshot, payload, group_payload, condition, filters, asof, include_rows=False):
     config = Configuration.model_validate_json(payload)
     counts = rule_counts(config)
@@ -430,8 +436,9 @@ def exceptions(request: Request, days: int = Query(30, ge=0, le=90), rule: str =
     prepared = trajectory_snapshot.read(revision, settings, groups, lower, upper, asof)
     if prepared is None:
         filters = [(f"AND o.签出时间{op}?", bound) for op, bound in ((">=", lower), ("<", upper)) if bound is not None]
-        prepared = compute(revision, settings.model_dump_json(), json.dumps(groups),
-                           " ".join(term for term, _ in filters), tuple(bound for _, bound in filters), asof, True)
+        with _compute_lock:
+            prepared = compute(revision, settings.model_dump_json(), json.dumps(groups),
+                               " ".join(term for term, _ in filters), tuple(bound for _, bound in filters), asof, True)
     counts, rows = prepared
     key = q.strip().casefold()
     matches = [item for item in rows if (not rule or item["rule"] == rule) and (not state or item["state"] == state) and

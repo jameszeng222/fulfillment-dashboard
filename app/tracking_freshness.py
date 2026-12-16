@@ -113,14 +113,17 @@ def save_checks(con, rows):
         )
     """)
     con.execute(f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS registered_codes VARCHAR")
-    con.executemany(f"""
-        INSERT INTO {TABLE} (number,carrier,checked_at,verified_at,outcome,error_code,registered_codes) VALUES (?,?,?,?,?,?,?)
+    if not rows:
+        return
+    con.execute(f"""
+        INSERT INTO {TABLE} (number,carrier,checked_at,verified_at,outcome,error_code,registered_codes)
+        SELECT unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?),unnest(?)
         ON CONFLICT (number) DO UPDATE SET carrier=excluded.carrier, checked_at=excluded.checked_at,
             verified_at=CASE WHEN excluded.carrier IS DISTINCT FROM {TABLE}.carrier THEN excluded.verified_at
                              ELSE coalesce(excluded.verified_at,{TABLE}.verified_at) END,
             outcome=excluded.outcome, error_code=excluded.error_code,
             registered_codes=coalesce(excluded.registered_codes,{TABLE}.registered_codes)
-    """, rows)
+    """, list(zip(*rows)))
 
 
 def order_check(con, number):
