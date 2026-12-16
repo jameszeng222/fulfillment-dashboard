@@ -1,4 +1,4 @@
-"""Fixed WMS fulfillment query. Keep recipient and free-text order fields out of storage."""
+"""Fixed WMS fulfillment query. Keep contact details, street addresses and free-text remarks out of storage."""
 from datetime import datetime, timedelta, timezone
 import asyncio
 import csv
@@ -38,7 +38,7 @@ def postal_zones():
 
 
 def destination_zone(record):
-    # Never retain the full address, name or contact details.
+    # Only the postal code is used to resolve the zone.
     address = record.get("address") or {}
     if not isinstance(address, dict):
         return None
@@ -65,6 +65,19 @@ def detail_weight(value):
     return weight if 0 < weight < 10_000_000 else None
 
 
+def recipient_name(record):
+    # Orders may be projected again by the importer. Keep the API's formatted
+    # name when available. Never copy the full address or contact fields.
+    name = detail_text(record.get("consigneeName"))
+    if name:
+        return name
+    address = record.get("address")
+    if isinstance(address, dict):
+        parts = [detail_text(address.get(key)) for key in ("firstName", "lastName")]
+        return detail_text(" ".join(part for part in parts if part))
+    return None
+
+
 def project(record):
     items = record.get("performDetails")
     if not isinstance(items, list):
@@ -73,6 +86,7 @@ def project(record):
     address = address if isinstance(address, dict) else {}
     zone = destination_zone(record) or record.get("destinationZone")
     return {**{name: record.get(name) for name in ORDER_FIELDS}, "destinationZone": zone,
+            "consigneeName": recipient_name(record),
             "province": detail_text(address.get("province") or address.get("provinceCode") or record.get("province")),
             "city": detail_text(address.get("city") or record.get("city")),
             "postalCode": detail_text(address.get("postalCode") or record.get("postalCode")),

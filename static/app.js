@@ -2211,6 +2211,7 @@ let overviewTimingFilters;
 let overviewMonthly;
 let paintedOverview = null;
 const DEFAULT_DATE_BASIS = 'shipped';
+const TRACK_DATE_BASIS = 'created';
 const dateBasisLabel = {paid: '支付时间', created: '创建时间', shipped: '出库时间'};
 const commonFilterLabels = {month:'月份', week:'周次', wh:'仓库', pf:'平台', cr:'后台物流商',
   channel:'当前渠道', channel_group:'自定义渠道', lastmile:'C 端渠道', cn:'国家'};
@@ -2804,6 +2805,7 @@ const trackBadge = (status, label, sub, missing, fallback = '其他履约单 · 
      ${sub ? `<small class="cell-sub mono">${esc(sub)}</small>` : ''}`
   : `<span class="badge gray">${missing ? 'API 账号登记未匹配' : esc(fallback)}</span>`;
 const coverageOptions = [
+  ['unshipped', '已创建 · 未出库'],
   ['detailed', '有逐条承运商事件'],
   ['tracked', '有 17TRACK 查询记录'],
   ['unmatched', 'API 账号登记未匹配'],
@@ -2855,6 +2857,7 @@ const trackingLookup = () => ({type: 'text', label: '履约单号 / 运单号 / 
 
 function monitoringFilterDefs(alerts = false) {
   const common = commonDateFilters();
+  if (!alerts) common.find(def => def.key === 'date_basis').defaultValue = TRACK_DATE_BASIS;
   if (alerts) {
     const channels = META.alertChannels || [];
     Object.assign(common.find(def => def.key === 'channel'), {
@@ -2883,7 +2886,7 @@ function prepareTrack() {
     { type: 'select', label: '处理结果', key: 'resolved_only', options: [{v: 'true', t: '已标记解决'}] },
     { type: 'select', label: '轨迹覆盖', key: 'coverage',
       options: coverageOptions.map(([v, t]) => ({ v, t })) },
-    { type: 'select', label: '排序', key: 'sort', options: ['创建时间', '签出时间', '停滞天数', '逐条事件数'] },
+    { type: 'select', label: '排序', key: 'sort', defaultLabel: '排序：按筛选时间倒序', options: ['创建时间', '签出时间', '停滞天数', '逐条事件数'] },
   ], (_, action) => {
     updateDateOptions(TF, TF.date_basis.value);
     updateSubstates(TF);
@@ -2907,7 +2910,7 @@ function openTracking(values = {}) {
   if (!ME.preview && !META) return run(async () => { await loadMeta(); openTracking(values); });
   prepareTrack();
   if (!ME.preview) {
-    TF.date_basis.value = values.date_basis || DEFAULT_DATE_BASIS;
+    TF.date_basis.value = values.date_basis || TRACK_DATE_BASIS;
     updateDateOptions(TF, TF.date_basis.value);
   }
   Object.entries(TF).forEach(([key, control]) => {
@@ -3092,7 +3095,9 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
     if (!TF || VIEW !== 'track' || trackMode !== 'tracking') return;
   } else if (!TF) run(loadTrackFilters);
   const filters = readTimedFilters(TF || {});
-  let f = {sort: filters.resolved_only ? '解决时间' : '签出时间', ...filters};
+  const basis = filters.date_basis || TRACK_DATE_BASIS;
+  const defaultSort = filters.resolved_only ? '解决时间' : dateBasisLabel[basis];
+  let f = {date_basis:basis, sort:defaultSort, ...filters};
   const query = f.q?.trim();
   const {q, sort, ...scope} = f;
   const status = $('#trackListStatus');
@@ -3115,17 +3120,17 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
     if (!d || VIEW !== 'track' || trackMode !== 'tracking') return;
     if (fromSearch && query && !d.total && !scope.channel_group?.length && !scope.resolved_only &&
         Object.keys(scope).some(key => key !== 'date_basis')) {
-      const broad = await fetchRows({q, sort}, 1);
+      const broad = await fetchRows({q, sort:filters.sort || '创建时间', date_basis:TRACK_DATE_BASIS}, 1);
       if (!broad || VIEW !== 'track' || trackMode !== 'tracking') return;
       if (broad.total) {
-        for (const key of Object.keys(scope)) TF[key].value = key === 'date_basis' ? DEFAULT_DATE_BASIS : '';
+        for (const key of Object.keys(scope)) TF[key].value = key === 'date_basis' ? TRACK_DATE_BASIS : '';
         TF.range_days.value = '';
         TF.syncDatePreset();
-        updateDateOptions(TF, DEFAULT_DATE_BASIS);
+        updateDateOptions(TF, TRACK_DATE_BASIS);
         updateSubstates(TF);
         syncFilterPreset(TF);
         clearedFilters = true;
-        f = {q, sort};
+        f = {q, sort:filters.sort || '创建时间', date_basis:TRACK_DATE_BASIS};
         d = broad;
       }
     }
@@ -3166,7 +3171,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
         r.已签收 ? 'WMS 已签收 · 待核实' :
         r.签出时间 ? '已出库 · 待同步轨迹' : undefined))}</td>
       ${ME.preview ? '' : `<td>${trackingAlerts(r)}</td>`}
-      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}出库 ${dt(r.签出时间)}</td>
+      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}${r.签出时间 ? '出库 ' + dt(r.签出时间) : '未出库'}</td>
       <td>${durationText(r.运输分钟)}</td>
       <td><span class="cell-truncate" title="${esc(r.最新描述 || '')}">${esc(r.最新描述 || '—')}</span>
         <small class="cell-sub mono">${r.最新事件当地时间 || r.最新事件时间 ? esc(trackTime(r.最新事件当地时间, r.最新事件时间)) : '—'}${r.逐条事件数 ? ` · ${fmt(r.逐条事件数)} 条事件` : ''}</small></td></tr>`).join('') :
@@ -6474,6 +6479,7 @@ function drawerKeyValues(o, d) {
       ['履约单创建人', o.履约单创建人], ['履约单创建原因', o.履约单创建原因],
       ['签出重', o['签出重/g'] == null ? '—' : `${o['签出重/g'].toLocaleString('zh-CN')} g`],
     ] : []),
+    ...(!ME.preview && !ME.openTest && ME.siteAccess ? [['收件人姓名', o.收件人姓名]] : []),
     ['收货国家', o.目的国中文 || o.目的国],
     ...(!ME.preview ? [['州 / 省', o.目的州省], ['城市', o.目的城市], ['邮编', o.目的邮编]] : []),
     ['当前库内节点', o.签出时间 ? '已出库' : o.状态],
@@ -6775,7 +6781,7 @@ function setupTodaySync() {
           pageResponses.clear();
           await revalidateMeta(true).catch(() => {});
           if (VIEW === 'track' && trackMode === 'tracking') {
-            if (first) openTracking({date_basis:'created', sort:'创建时间'});
+            if (first) openTracking({date_basis:'created', sort:'创建时间', start:day, end:day});
             else run(loadTrack);
           }
         }

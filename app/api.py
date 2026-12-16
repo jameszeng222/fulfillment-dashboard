@@ -386,9 +386,24 @@ async def wms_detail(order_no: str, request: Request, response: Response, refres
     return {"fields": merged, "fetched": now}
 
 
+def local_recipient(con, order, reader):
+    if (not core.managed_hub_site() or reader.get("preview") or reader.get("openTest")
+            or "track" not in reader.get("rights", ())
+            or not core.columns(con, "hub_wms_recipients")):
+        return None
+    row = con.execute("""SELECT recipient FROM hub_wms_recipients
+        WHERE number=? AND platform=? AND warehouse=? AND created=?
+          AND order_id IS NOT DISTINCT FROM ?""",
+        [order.get(key) for key in ("履约单号", "平台", "仓库", "创建时间", "订单号")]).fetchone()
+    return row[0] if row else None
+
+
 @router.get("/orders/{order_no}")
-def order_detail(order_no: str, request: Request, q: str = ""):
-    preview = core.require_reader(request)["preview"]
+def order_detail(order_no: str, request: Request, q: str = "", response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    reader = core.require_reader(request)
+    preview = reader["preview"]
     match = public_preview.lookup(q) if preview else ("", [])
     if not match:
         raise HTTPException(status_code=404, detail="履约单不存在")
@@ -416,6 +431,8 @@ def order_detail(order_no: str, request: Request, q: str = ""):
             raise HTTPException(status_code=404, detail="履约单不存在")
         cols = [d[0] for d in con.description]
         detail = dict(zip(cols, row))
+        if recipient := local_recipient(con, detail, reader):
+            detail["收件人姓名"] = recipient
         if core.columns(con, track_lookup.TABLE):
             status = con.execute(f"SELECT 状态标签,核对结果,状态,状态中文,子状态 FROM {track_lookup.TABLE} WHERE 履约单号=?", [order_no]).fetchone()
             if status:

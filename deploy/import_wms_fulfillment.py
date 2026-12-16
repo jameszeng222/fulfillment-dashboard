@@ -13,7 +13,7 @@ from app.carrier_delivery import DELIVERED_BJ, DELIVERY_CLOCK, reporting_facts
 from app.order_time import wms_clock_basis
 from app.ops_gateway import GatewayError
 from app.waybill import key_sql, shipped_waybill_sql
-from app.wms_fulfillment import MAX_ITEMS, MAX_ORDERS, local_time, project, postal_zones
+from app.wms_fulfillment import MAX_ITEMS, MAX_ORDERS, local_time, project, postal_zones, recipient_name
 from build_orders import DDL
 from deploy.apply_hub_fulfillment import _apply_tables, _columns, _fields, _one
 
@@ -209,6 +209,37 @@ def stage_orders(con, records):
         con.execute(f"CREATE TEMP TABLE in_{name} AS SELECT * FROM {table} LIMIT 0")
 
 
+def save_recipients(db, records, *, fill_only=False):
+    """Keep one local name per matched fulfillment, separate from report and SKU tables."""
+    rows = [(field(r["performOrderNo"], required=True), field(r["platCode"], required=True),
+             field(r["warehouseCode"], required=True), local_time(r["createTime"]),
+             field(r.get("orderNo")), name)
+            for r in records if (name := recipient_name(r))]
+    if not rows:
+        return 0
+    db.execute("""CREATE TABLE IF NOT EXISTS hub_wms_recipients (
+        number VARCHAR PRIMARY KEY, platform VARCHAR NOT NULL, warehouse VARCHAR NOT NULL,
+        created TIMESTAMP NOT NULL, order_id VARCHAR, recipient VARCHAR NOT NULL)""")
+    condition = "prior.number IS NULL" if fill_only else """(
+        prior.number IS NULL OR prior.recipient IS DISTINCT FROM s.recipient
+        OR prior.platform<>s.platform OR prior.warehouse<>s.warehouse
+        OR prior.created<>s.created OR prior.order_id IS DISTINCT FROM o.订单号)"""
+    return db.execute(f"""
+        INSERT OR REPLACE INTO hub_wms_recipients
+        WITH incoming AS (
+            SELECT unnest(?::VARCHAR[]) AS number, unnest(?::VARCHAR[]) AS platform,
+                   unnest(?::VARCHAR[]) AS warehouse, unnest(?::TIMESTAMP[]) AS created,
+                   unnest(?::VARCHAR[]) AS order_id, unnest(?::VARCHAR[]) AS recipient
+        )
+        SELECT s.number,s.platform,s.warehouse,s.created,o.订单号,s.recipient
+        FROM incoming s JOIN fct_order o ON o.履约单号=s.number AND o.平台=s.platform
+            AND o.仓库=s.warehouse AND o.创建时间=s.created
+            AND (s.order_id IS NULL OR s.order_id=o.订单号)
+        LEFT JOIN hub_wms_recipients prior ON prior.number=s.number
+        WHERE o.状态 IS DISTINCT FROM '已取消' AND {condition}
+    """, list(zip(*rows))).fetchone()[0]
+
+
 def apply(records, *, actor, commit):
     if not core.managed_hub_site() or not core.DUCK_DB.is_file() or not core.OPS_DB.is_file():
         raise GatewayError("WMS_WRONG_SITE", "站点履约库或操作库不可用。", 503)
@@ -235,6 +266,10 @@ def apply(records, *, actor, commit):
                     refresh_scans(db, "in_orders")
                     queue_alerts(db, "in_orders")
                     result.update(verified=verified, committed=True)
+                # A name can arrive later without any SKU or status change.
+                names = save_recipients(db, records) if commit else 0
+                if commit and (changed or names):
+                    result.update(recipients=names, committed=True)
                     with core.ops() as ops:
                         ops.execute("BEGIN IMMEDIATE")
                         core.audit(actor, "wms_fulfillment_import", "", result, connection=ops)
