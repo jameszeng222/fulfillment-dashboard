@@ -13,12 +13,15 @@ from deploy.import_wms_fulfillment import item_rows
 
 
 class SyncCenterTest(TestCase):
-    def test_project_only_reference_zone(self):
+    def test_project_only_needed_geography(self):
         order = project({"performDetails": [], "countryCode": "US",
-                         "address": {"postalCode": "00601", "city": "example"}})
+                         "address": {"postalCode": "00601", "city": "example","phoneNumber":"sensitive","address":"secret"}})
         self.assertEqual(order["destinationZone"], "America/Puerto_Rico")
         self.assertNotIn("address", order)
-        self.assertNotIn("00601", str(order))
+        self.assertEqual(order["postalCode"], "00601")
+        self.assertEqual(project(order)["city"], "example")
+        self.assertNotIn("sensitive", str(order))
+        self.assertNotIn("secret", str(order))
         self.assertIsNone(project({"performDetails": [], "countryCode": "GB",
                                    "address": {"postalCode": "00601"}})["destinationZone"])
 

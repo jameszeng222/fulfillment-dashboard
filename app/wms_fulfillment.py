@@ -38,7 +38,7 @@ def postal_zones():
 
 
 def destination_zone(record):
-    # Discard address data at the boundary. Keep only the reference time zone.
+    # Never retain the full address, name or contact details.
     address = record.get("address") or {}
     if not isinstance(address, dict):
         return None
@@ -49,11 +49,35 @@ def destination_zone(record):
             return postal_zones().get(code[1])
 
 
+def detail_text(value):
+    if isinstance(value, (str, int)):
+        text = str(value).strip()
+        if 0 < len(text) <= 200 and text.lower() not in ("-", "—", "null", "none"):
+            return text
+    return None
+
+
+def detail_weight(value):
+    try:
+        weight = float(value)
+    except (ValueError, TypeError):
+        return None
+    return weight if 0 < weight < 10_000_000 else None
+
+
 def project(record):
     items = record.get("performDetails")
     if not isinstance(items, list):
         raise ValueError("Missing WMS item details")
-    return {**{name: record.get(name) for name in ORDER_FIELDS}, "destinationZone": destination_zone(record),
+    address = record.get("address")
+    address = address if isinstance(address, dict) else {}
+    zone = destination_zone(record) or record.get("destinationZone")
+    return {**{name: record.get(name) for name in ORDER_FIELDS}, "destinationZone": zone,
+            "province": detail_text(address.get("province") or address.get("provinceCode") or record.get("province")),
+            "city": detail_text(address.get("city") or record.get("city")),
+            "postalCode": detail_text(address.get("postalCode") or record.get("postalCode")),
+            "signOffWeight": detail_weight(record.get("signOffWeight")),
+            **{k:detail_text(record.get(k)) for k in ("actuallySupplierName","createUsername","performReason")},
             "performDetails": [{name: item.get(name) for name in ITEM_FIELDS} for item in items]}
 
 
@@ -258,13 +282,14 @@ async def read_drawer(session, tool, start, end, numbers):
     if record["performOrderNo"] != numbers[0] or not start <= int(record["createTime"]) <= end:
         raise ValueError("WMS order mismatch")
     address = record.get("address") or {}
-    fields = {"订单号": record.get("orderNo"), "平台订单号": record.get("platOrderNo"),
+    fields = {"C端承运商":record.get("actuallySupplierName"),"转单号":record.get("zhuanDanHao"),
+              "订单号": record.get("orderNo"), "平台订单号": record.get("platOrderNo"),
               "履约单创建人": record.get("createUsername"), "履约单创建原因": record.get("performReason"),
               "目的州省": address.get("province"), "目的城市": address.get("city"),
               "目的邮编": address.get("postalCode"), "目的国": address.get("country") or record.get("country")}
     fields = {k: v.strip() for k, v in fields.items() if isinstance(v, str) and
               0 < len(v.strip()) <= 200 and v.strip().lower() not in {"-", "—", "null", "none"}}
-    weight = record.get("signOffWeight")
-    if type(weight) in (int, float) and 0 < weight < 10000000:
+    weight = detail_weight(record.get("signOffWeight"))
+    if weight:
         fields["签出重/g"] = weight
     return record["warehouseCode"], record.get("expressOrderNo"), fields

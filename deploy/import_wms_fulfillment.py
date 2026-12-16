@@ -22,7 +22,8 @@ ITEM_COLUMNS = (
     "履约单号", "出库单号", "订单号", "平台订单号", "平台", "仓库代码", "出库单状态",
     "物流服务商", "当前渠道", "快递单号", "转单号", "头程运单号", "目的国家英文名称",
     "创建时间_ts", "支付时间_ts", "签出时间_ts", "签收时间_ts", "打包时间_ts",
-    "创建日期", "创建月份", "sku", "商品名称", "产品类目（二级类目）", "批次码", "数量",
+    "创建日期", "创建月份", "C端显示物流服务商名称", "省、州", "城市", "邮编", "签出重/g",
+    "履约单创建人", "履约单创建原因", "sku", "商品名称", "产品类目（二级类目）", "批次码", "数量",
 )
 
 
@@ -68,6 +69,8 @@ def item_rows(records):
             field(order["zhuanDanHao"]), field(order["boxExpressOrderNo"]),
             field(order["country"] or order["countryCode"]), created, local_time(order["payTime"]),
             shipped, signed, local_time(order["packFinishTime"]), created.date(), created.strftime("%Y-%m"),
+            order["actuallySupplierName"], order["province"], order["city"], order["postalCode"],
+            order["signOffWeight"], order["createUsername"], order["performReason"],
         )
         for item in active:
             amount = int(item["amount"])
@@ -82,6 +85,20 @@ def stage_items(con, rows):
     names = _fields(ITEM_COLUMNS)
     con.execute(f"CREATE TEMP TABLE wms_items AS SELECT {names} FROM 履约单明细 LIMIT 0")
     con.executemany(f"INSERT INTO wms_items VALUES ({','.join('?' for _ in ITEM_COLUMNS)})", rows)
+    # List responses omit some ERP fields. Never erase a verified value on replay.
+    carry = ("支付时间_ts","打包时间_ts","C端显示物流服务商名称","省、州","城市","邮编",
+             "签出重/g","履约单创建人","履约单创建原因","转单号")
+    existing = ", ".join(f'any_value("{k}") AS "{k}"' for k in carry)
+    shipment = {"C端显示物流服务商名称", "签出重/g", "转单号"}
+    def fallback(k):
+        field = f'o."{k}"'
+        if k in shipment:
+            return f'CASE WHEN i.快递单号 IS NOT DISTINCT FROM o.waybill THEN {field} END'
+        return field
+    updates = ", ".join(f'"{k}"=coalesce(i."{k}",{fallback(k)})' for k in carry)
+    con.execute(f"""UPDATE wms_items i SET {updates} FROM (
+        SELECT 履约单号, any_value(快递单号) AS waybill, {existing} FROM 履约单明细 SEMI JOIN wms_items USING(履约单号)
+        GROUP BY 履约单号) o WHERE i.履约单号=o.履约单号""")
     # Refuse ambiguous mappings. Keep terminal states and later timestamps on replay.
     if _one(con, """SELECT count(*) FROM wms_items i JOIN fct_order o USING (履约单号)
                    WHERE o.平台 IS DISTINCT FROM i.平台 OR
@@ -119,8 +136,14 @@ def stage_orders(con, records):
     if zones:
         con.executemany("INSERT INTO zones VALUES (?,?)", zones)
     con.execute("""
-        CREATE TEMP TABLE wms_raw AS SELECT i.*, o.目的国中文 AS 目的国家中文名称,
-             o.C端承运商 AS "C端显示物流服务商名称" FROM in_items i LEFT JOIN fct_order o USING (履约单号)
+        CREATE TEMP TABLE wms_raw AS
+        SELECT i.* REPLACE(coalesce(i."C端显示物流服务商名称",
+               CASE WHEN i.快递单号 IS NOT DISTINCT FROM o.快递单号 THEN o.C端承运商 END) AS "C端显示物流服务商名称"),
+               coalesce(o.目的国中文,c.cn) AS 目的国家中文名称
+        FROM in_items i LEFT JOIN fct_order o USING (履约单号)
+        LEFT JOIN (SELECT 目的国, min(目的国中文) AS cn FROM fct_order
+                   WHERE 目的国中文 IS NOT NULL GROUP BY 1 HAVING count(DISTINCT 目的国中文)=1) c
+               ON c.目的国=i.目的国家英文名称
     """)
     con.execute(f"""
         CREATE TEMP TABLE in_clock AS WITH base AS (
@@ -149,7 +172,8 @@ def stage_orders(con, records):
            .replace("FROM 履约单明细", "FROM wms_raw").replace("LEFT JOIN fct_delivery_clock", "LEFT JOIN in_clock"))
     con.execute(ddl)
     con.execute("""
-        UPDATE wms_orders w SET 目的国中文=o.目的国中文, C端承运商=o.C端承运商,
+        UPDATE wms_orders w SET 目的国中文=coalesce(w.目的国中文,o.目的国中文), C端承运商=coalesce(w.C端承运商,
+            CASE WHEN w.快递单号 IS NOT DISTINCT FROM o.快递单号 THEN o.C端承运商 END),
             支付时间=coalesce(w.支付时间,o.支付时间), 订单号=coalesce(w.订单号,o.订单号),
             平台订单号=coalesce(w.平台订单号,o.平台订单号)
         FROM fct_order o WHERE w.履约单号=o.履约单号
@@ -169,6 +193,18 @@ def stage_orders(con, records):
              analytics_online=CASE WHEN s.单号归一=a.单号归一 THEN a.analytics_online END
         FROM fct_analytics a WHERE a.履约单号=s.履约单号
     """)
+    from app.us_analysis import _state_reference, _normalize, US_COUNTRIES
+    states, aliases = _state_reference()
+    resolved = []
+    for num, state in con.execute(f"""SELECT DISTINCT 履约单号,"省、州" FROM in_items
+            WHERE lower(trim(目的国家英文名称)) IN {US_COUNTRIES} AND "省、州" IS NOT NULL""").fetchall():
+        code = aliases.get(_normalize(state))
+        if code:
+            resolved.append((num,code,states[code]["region"]))
+    if resolved:
+        con.execute("""UPDATE in_orders o SET analytics_state=s.code, analytics_region=s.region
+            FROM (SELECT unnest(?::VARCHAR[]) AS num, unnest(?::VARCHAR[]) AS code,
+                         unnest(?::VARCHAR[]) AS region) s WHERE o.履约单号=s.num""", list(zip(*resolved)))
     for name, table in (("status", "trk_status"), ("events", "trk_event"), ("ledger", "sync_ledger")):
         con.execute(f"CREATE TEMP TABLE in_{name} AS SELECT * FROM {table} LIMIT 0")
 

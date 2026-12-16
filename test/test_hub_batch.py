@@ -57,12 +57,14 @@ class HubBatchTest(TestCase):
             db.execute("CREATE TABLE hub_review_seen(number TEXT PRIMARY KEY,checked INTEGER)")
             db.execute("CREATE TABLE hub_review_missing(number TEXT PRIMARY KEY,retry_at INTEGER)")
         day = datetime(2026,1,1)
-        groups = [[(0,'a',day),(0,'b',day)],[(1,'c',day)]]
+        groups = [[(0,'a',day,3,None,3,True),(0,'b',day,3,None,3,True)],[(1,'c',day,3,None,3,True)]]
         with (patch.object(api,"review_orders",return_value=groups),
               patch.object(api.wms_fulfillment,"fetch",AsyncMock(side_effect=[
                   [{"performOrderNo":"a"}],[{"performOrderNo":"c"}]])),
-              patch.object(api,"apply",return_value={"read":1,"new":0,"updated":0})):
-            self.assertEqual(asyncio.run(api.review_batch(1800000000000,"test",None))["read"],2)
+              patch.object(api,"commit_window",return_value={"read":2,"new":0,"updated":0}) as commit):
+            result=asyncio.run(api.review_batch(1800000000000,"test",None))
+            self.assertEqual((result["read"],result["unseen"]), (2,0))
+            self.assertEqual(len(commit.call_args.args[0]),2)
         with core.ops() as db:
             self.assertEqual({r[0] for r in db.execute("SELECT number FROM hub_review_seen")},{"a","c"})
             self.assertEqual(db.execute("SELECT number FROM hub_review_missing WHERE retry_at>unixepoch()").fetchone()[0],"b")
