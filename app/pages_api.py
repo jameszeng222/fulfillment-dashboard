@@ -336,7 +336,7 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
         platforms = con.execute("SELECT 平台 AS k, count(*) AS n FROM overview_timing GROUP BY 1 ORDER BY n DESC, k").df().to_dict("records")
         by_country = by("目的国中文", 15)
         country_timing = _overview_country_timing(con, "overview_timing")
-        status_cond, status_args = filters(date_basis)
+        status_cond, status_args = cond, args
         by_status = con.execute(f"""
             SELECT coalesce(o.状态, '未填写状态') k, count(*) n
             FROM {all_orders} o WHERE 1=1{status_cond} GROUP BY 1 ORDER BY n DESC,k
@@ -364,6 +364,8 @@ def _overview(_snapshot, month, wh, pf, cr, cn, start, end, lastmile, channel, w
         "asof": str(asof),
         "kpi": {
             "orders": n, "items": int(k[1] or 0),
+            "totalOrders": sum(int(r["n"]) for r in by_status),
+            "canceledOrders": sum(int(r["n"]) for r in by_status if r["k"] == "已取消"),
             "signRate": round(100.0 * (k[2] or 0) / n, 1) if n else None,
             "inboundHours": round(k[3] / 60.0, 2) if k[3] else None,
             "transitDays": round(k[4] / 1440.0, 2) if k[4] else None,
@@ -484,7 +486,7 @@ def _track_selection(channel_group, resolved_only):
 
 
 def _track_conditions(*, q, month, wh, pf, cr, cn, tstat, rule, signed, start, end,
-                      lastmile, sub, coverage, channel, week, date_basis, selection):
+                      lastmile, sub, coverage, channel, week, date_basis, selection, fulfillment=""):
     cond, args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q, lastmile=lastmile, channel=channel,
                        date_basis=date_basis, week=week, group_selection=selection)
 
@@ -493,10 +495,14 @@ def _track_conditions(*, q, month, wh, pf, cr, cn, tstat, rule, signed, start, e
         if vals:
             cond += f' AND {column} IN ({",".join("?" * len(vals))})'
             args.extend(vals)
+    if fulfillment == "active":
+        cond += " AND o.状态 IS DISTINCT FROM '已取消'"
+    elif fulfillment == "canceled":
+        cond += " AND o.状态='已取消'"
     if coverage == "canceled_unstored":
         cond += " AND FALSE"
     if coverage == "unshipped":
-        cond += " AND o.签出时间 IS NULL"
+        cond += " AND o.签出时间 IS NULL AND o.状态 IS DISTINCT FROM '已取消'"
     elif coverage == "tracked":
         cond += " AND t.覆盖 IN ('tracked','queried_empty')"
     elif coverage == "unknown":
@@ -550,8 +556,9 @@ class TrackAnalysisScope(BaseModel):
     lastmile: str = Field("", max_length=4096)
     sub: str = Field("", max_length=128)
     coverage: str = Field("", max_length=64)
+    fulfillment: Literal["", "active", "canceled"] = ""
     channel: str = Field("", max_length=8192)
-    date_basis: DateBasis = DEFAULT_DATE_BASIS
+    date_basis: DateBasis = "created"
     channel_group: str = Field("", max_length=4096)
     resolved_only: bool = False
 
@@ -574,7 +581,7 @@ def analyze_track(body: TrackAnalysisScope, request: Request, interpret: bool = 
         raise HTTPException(429, "已有轨迹分析正在计算，请稍后再试")
     try:
         with core.duck() as con:
-            facts = delivery_facts(con, core.active_facts(core.order_facts(con)))
+            facts = delivery_facts(con, core.order_facts(con))
             if resolved is not None:
                 con.register("analysis_resolved", pd.DataFrame({"id": pd.Series(resolved.keys(), dtype="string")}))
                 cond += " AND o.履约单号 IN (SELECT id FROM analysis_resolved)"
@@ -629,6 +636,7 @@ def track(request: Request, tracks: bool = False,
           start: str = "", end: str = "", lastmile: str = "",
           sub: str = "", coverage: str = "", channel: str = "", week: str = "",
           date_basis: DateBasis = "created", channel_group: str = "", resolved_only: bool = False,
+          fulfillment: Literal["", "active", "canceled"] = "",
           part: Literal["all", "rows", "summary"] = "all"):
     actor = exports.authorize(request) if request.method == "POST" else None
     if actor:
@@ -647,7 +655,7 @@ def track(request: Request, tracks: bool = False,
     cond, args = _track_conditions(q=q, month=month, wh=wh, pf=pf, cr=cr, cn=cn, tstat=tstat,
                                    rule=rule, signed=signed, start=start, end=end, lastmile=lastmile,
                                    sub=sub, coverage=coverage, channel=channel, week=week,
-                                   date_basis=date_basis, selection=selection)
+                                   date_basis=date_basis, selection=selection, fulfillment=fulfillment)
 
     sort_cols = {"停滞天数": "t.停滞天数", "签出时间": "o.签出时间", "创建时间": "o.创建时间", "支付时间": "o.支付时间",
                  "物流分钟": "o.物流分钟", "履约单号": "o.履约单号", "逐条事件数": "逐条事件数"}
@@ -660,7 +668,7 @@ def track(request: Request, tracks: bool = False,
 
     con = core.duck()
     try:
-        facts = delivery_facts(con, core.active_facts(core.order_facts(con)))
+        facts = delivery_facts(con, core.order_facts(con))
         export_ids = None
         if actor:
             # Bound the candidate order IDs before joining alert and tracking data.

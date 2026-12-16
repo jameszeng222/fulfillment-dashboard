@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-created-1216">
+<link rel="stylesheet" href="/static/app.css?v=hub-integrity-1216">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -827,7 +827,25 @@
             </div>
             <div id="scRows"></div>
             <details id="scAudit" hidden><summary>历史数据核对</summary><p class="tip"></p></details>
-            <p class="tip">未完成单复核会轮查近 30 天未签收的履约单，检查发货、运单、签收和取消变化。每轮最多 240 单，首次轮查有积压时每轮结束后等待 1 分钟继续，常规每 5 分钟检查。待复核包含正常在途单，未返回单独重试。履约时间为已核对的截止点，万邑通日期为最近快照或业务日。</p>
+            <p class="tip">近 30 天未出库单分批复核，每批最多 240 单。有积压时每批结束 1 分钟后继续。已出库单只跟进签收、轨迹和费用等后续变化。</p>
+          </section>
+          <section class="card wms-check" aria-labelledby="integrityTitle">
+            <div class="ct">
+              <div>
+                <h2 id="integrityTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-check"/></svg></span>WMS 履约数据完整性</h2>
+                <p id="integrityNote" class="tip" role="status">正在读取按创建日期核对的结果…</p>
+              </div>
+              <div class="toolbar">
+                <label><input id="integrityDiff" type="checkbox"> 只看差异</label>
+                <select id="integrityDays" aria-label="履约数据完整性日期范围"><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
+              </div>
+            </div>
+            <div class="tblwrap"><table class="tbl">
+              <thead><tr><th>创建日期</th><th>履约总数</th><th>有效单数</th><th>取消单数</th><th>未出库</th>
+                <th>WMS 总数</th><th>WMS 取消</th><th>核对结果</th><th>最近核对</th></tr></thead>
+              <tbody id="integrityRows"></tbody>
+            </table></div>
+            <p class="tip">按北京时间创建日统计。未出库仅含有效单，取消中仍为有效。WMS 仅含接口可见范围，核对总数和取消数，不验证单号是否逐一相同。今日按已同步时段核对。</p>
           </section>
         </div>
         <div class="workspace-stack" id="rules-sync" hidden>
@@ -925,7 +943,7 @@
               <tbody>
                 <tr><th scope="row">库内处理</th><td>出库时间减创建履约单时间。按分钟计算，取大于 0 的样本平均值，换算为小时。分配、打包节点供核对过程。</td></tr>
                 <tr><th scope="row">妥投时效</th><td>各页的平均时效、P90、P95 和时长趋势按上表的分仓时间口径计算。缺有效起点、国内仓直邮缺 17TRACK 原始当地妥投时间，或耗时小于等于 0 的订单，不计入有效时效样本。</td></tr>
-                <tr><th scope="row">妥投覆盖率</th><td>有有效妥投时间的履约单数 ÷ 本次筛选范围内的履约单数。取消单仅计入出库单状态统计。</td></tr>
+                <tr><th scope="row">妥投覆盖率</th><td>有有效妥投时间的履约单数 ÷ 本次筛选范围内的履约单数。取消单不计入妥投覆盖率。</td></tr>
                 <tr><th scope="row">海外仓发货占比</th><td>海外仓已出库履约单 ÷ 筛选范围内全部已出库履约单。按仓库代码判断，WINIT、NF01 和 MGZYTH01 归为海外仓，未归类仓库单独显示。</td></tr>
                 <tr><th scope="row">X 天内妥投率</th><td>在对应天数内妥投的履约单数 ÷ 筛选范围内全部有效履约单数。渠道时效按所选支付、签出或上网日起算，数据总览与区域分析按签出日起算。起点取北京时间日期，海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，缺起点或妥投日期早于起点的订单只计入分母。</td></tr>
                 <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。工作日从起点次日起累计至妥投日，只计周一至周五。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
@@ -941,14 +959,14 @@
             <div class="tblwrap"><table class="tbl">
               <thead><tr><th scope="col">项目</th><th scope="col">口径</th></tr></thead>
               <tbody>
-                <tr><th scope="row">履约单数与总件数</th><td>按履约单号汇总，一张履约单计一单。总件数来自订单明细的商品数量之和，同一平台订单拆成多个履约单时分别计数。</td></tr>
+                <tr><th scope="row">履约总数、有效单数与取消单数</th><td>按所选时间口径统计。履约总数为有效单数与已取消单数之和，取消中仍计入有效单。出库时间口径仅含有出库时间的单，核对创建量请选择创建时间。总件数来自订单明细的商品数量之和，同一平台订单拆成多个履约单时分别计数。</td></tr>
                 <tr><th scope="row">日单量</th><td>可按支付时间、创建时间或出库时间的北京时间自然日统计。点击图中的日期会打开对应口径的履约单列表。</td></tr>
                 <tr><th scope="row">近 45 天与有单日均</th><td>近 45 天从当前口径下最后一个有单日倒推。日均用范围内单量除以有单的天数，峰值取其中单量最高的一天。</td></tr>
-                <tr><th scope="row">周次与日期范围</th><td>履约单列表默认按创建时间展示，包含未出库单。其他报表默认按出库时间筛选，可按需切换时间口径。周次、月份和日期范围使用所选时间字段并取交集。下拉数字是该时间口径下的全量有效履约单数。只选日期时默认从 00:00 到 23:59，包含最后一分钟的记录。</td></tr>
+                <tr><th scope="row">周次与日期范围</th><td>履约单列表默认按创建时间展示，包含未出库和已取消单。其他报表默认按出库时间筛选，可按需切换时间口径。周次、月份和日期范围使用所选时间字段并取交集。下拉数字是该时间口径下的全量有效履约单数。只选日期时默认从 00:00 到 23:59，包含最后一分钟的记录。</td></tr>
                 <tr><th scope="row">分布占比</th><td>分组单量 ÷ 筛选范围内的履约单总量。出库单状态的分母包含取消单。只显示排名靠前的分组时，仍以全部筛选结果为分母。</td></tr>
                 <tr><th scope="row">自定义渠道分组</th><td>按履约单的「当前渠道」归组，在「数据与规则 → 自定义渠道」维护。各业务页面可多选分组，也可筛选「未归组」。同时选择当前渠道时，取两项条件的交集。</td></tr>
                 <tr><th scope="row">渠道与物流商</th><td>「后台物流商」是 ERP 物流服务商，「当前渠道」用于配置 SLA，「C 端渠道」是客户可见的承运商名称。三个字段分别筛选。</td></tr>
-                <tr><th scope="row">取消单</th><td>只纳入「出库单状态」统计。总览单量、日单量、时效、轨迹清单及业务预警均按有效履约单统计。</td></tr>
+                <tr><th scope="row">取消单</th><td>履约单列表默认包含已取消单，可按履约状态筛选。日单量、时效和业务预警按有效单统计。</td></tr>
               </tbody>
             </table></div>
           </section>
@@ -969,7 +987,7 @@
               <tbody>
                 <tr><th scope="row">轨迹覆盖状态</th><td>17TRACK 官方状态以承运商实际返回为准。「WMS 已签收 · 待核实」表示 ERP 有有效签收记录但暂无承运商结果；「WMS 签收时间异常」表示签收时间未通过校验；「承运商待核对」表示实际登记渠道与可确认渠道不匹配。「已查询 · 未返回轨迹」表示暂无逐条轨迹；「API 账号登记未匹配」表示当前账号未匹配到该运单。</td></tr>
                 <tr><th scope="row">物流未上网</th><td>已出库且未妥投，超过配置天数，17TRACK 仍显示「已收到信息」，且关键节点和逐条轨迹均没有有效揽收或运输扫描。「查无此单」和无查询结果归入轨迹覆盖。</td></tr>
-                <tr><th scope="row">主预警与待处理</th><td>一单可命中多条规则，按规则优先级展示主预警。待处理数字按仍需处理的履约单去重，Postnet 暂缓显示。</td></tr>
+                <tr><th scope="row">主预警与待处理</th><td>一单可命中多条规则，按规则优先级展示主预警。待处理数字按仍需处理的履约单去重，包含南非 PostNet。</td></tr>
                 <tr><th scope="row">历史预警</th><td>重算后不再命中的预警留在履约单历史中。手动解决记录可在「运单轨迹 → 处理结果 → 已标记解决」筛选，归档记录集中在归档列表。两种操作都支持撤销，仍命中时回到待处理，已自然消除时保留原预警历史。处理人由系统记录。</td></tr>
                 <tr><th scope="row">运输时间</th><td>从实际出库开始计时，已妥投算到妥投时间，未妥投算到查询时刻。妥投优先 17TRACK，缺失时按仓库时区规则用 ERP / WMS 补算。</td></tr>
                 <tr><th scope="row">时效与预警评估基准</th><td>通常取有效履约单中最新建单日。业务规则中配置为工作日的项目按周一至周五计算，其他项目根据各规则采用小时或自然日。</td></tr>
@@ -1146,6 +1164,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-created-1216" defer></script>
+<script src="/static/app.js?v=hub-integrity-1216" defer></script>
 </body>
 </html>

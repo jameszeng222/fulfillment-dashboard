@@ -410,7 +410,8 @@ def order_detail(order_no: str, request: Request, q: str = "", response: Respons
     match_sql, match_args = match
     con = core.duck()
     try:
-        orders = delivery_facts(con, core.active_facts(core.order_facts(con)))
+        source = core.order_facts(con)
+        orders = delivery_facts(con, core.active_facts(source) if preview else source)
         facts = reporting_facts(con, "selected_order", page_only=True)
         tracking, missing, archive = tracking_archive.sources(con, "SELECT 单号归一 FROM selected_order")
         row = con.execute(f"""
@@ -431,6 +432,17 @@ def order_detail(order_no: str, request: Request, q: str = "", response: Respons
             raise HTTPException(status_code=404, detail="履约单不存在")
         cols = [d[0] for d in con.description]
         detail = dict(zip(cols, row))
+        if not preview and detail.get("状态") == "已取消" and core.columns(con, "hub_wms_cancellations"):
+            clocks = con.execute("""SELECT canceled,confirmed FROM hub_wms_cancellations
+                WHERE number=? AND created=?""", [order_no, detail.get("创建时间")]).fetchone()
+            if clocks:
+                detail["取消时间"], detail["取消首次确认时间"] = clocks
+        if not preview and detail.get("状态") == "已取消" and core.columns(con, "hub_delivery_cancel_check"):
+            updated = con.execute("""SELECT updated FROM hub_delivery_cancel_check
+                WHERE number=? AND created=? AND delivery_id=?""",
+                [order_no, detail.get("创建时间"), detail.get("出库单号")]).fetchone()
+            if updated and updated[0]:
+                detail["已取消出库单更新时间"] = updated[0]
         if recipient := local_recipient(con, detail, reader):
             detail["收件人姓名"] = recipient
         if core.columns(con, track_lookup.TABLE):

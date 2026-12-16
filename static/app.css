@@ -1992,3 +1992,22 @@ button, input, select { accent-color: var(--brand); }
 .order-clocks { white-space:nowrap; line-height:1.55; }
 .order-clocks .cell-sub { margin-top:0; }
 .compare-alerts b { color:#ab5316; }
+
+/* Daily creation reconciliation and order totals */
+#dashKpi {grid-template-columns:repeat(8,minmax(0,1fr))}
+@media(max-width:1360px){
+  #dashKpi {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #dashKpi .kpi:nth-child(5) {border-inline-start:0}
+}
+@media(max-width:720px){#dashKpi {grid-template-columns:repeat(2,minmax(0,1fr))}}
+.wms-check {font-variant-numeric:tabular-nums;min-width:0}
+.wms-check .ct {display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between}
+.wms-check .tip {margin:6px 0 0}
+.wms-check .toolbar label {font-size:13px;color:var(--ink2);cursor:pointer}
+.wms-check input {accent-color:var(--brand)}
+.wms-check .tblwrap {max-height:440px;overflow:auto}
+.wms-check .tbl {min-width:830px}
+.wms-check .tbl :is(th,td):nth-child(n+2):nth-child(-n+7) {text-align:right}
+.wms-check .tbl :is(th,td):nth-child(8) {padding-left:24px}
+.wi-count {font:inherit;font-weight:600;color:var(--brand);border:0;background:none;padding:4px 0;cursor:pointer}
+.wi-count:hover {text-decoration:underline}

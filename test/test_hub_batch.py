@@ -42,6 +42,7 @@ class HubBatchTest(TestCase):
                        timezone('Asia/Shanghai',current_timestamp) -
                        INTERVAL '1 hour' * IF(i=1,16,IF(i=8,0,i)) AS checked_at,
                        current_date verified_at,IF(i=5,'read_error','verified') outcome FROM range(1,9) t(i)""")
+            db.execute("UPDATE fct_order SET 物流商='postnet', C端承运商='postnet' WHERE 履约单号=0")
             stats = {}
             batch = tf.candidates(db, 4, fill=True, stats=stats)
             self.assertEqual([r[0][-1] for r in batch], ['0','1','4','3'])

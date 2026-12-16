@@ -520,7 +520,7 @@ class OpsTests(unittest.TestCase):
             self.assertEqual(orders("特快", view="archive"), {"E"})
             self.assertEqual(orders("已删除分组"), set())
 
-    def test_alerts_show_newest_dispatch_and_suspend_postnet(self):
+    def test_alerts_show_newest_dispatch_and_include_postnet(self):
         with patch.dict("os.environ", {"FULFILLMENT_OPEN_TEST": "true"}):
             with core.ops() as db:
                 db.executemany(
@@ -532,22 +532,22 @@ class OpsTests(unittest.TestCase):
                      ("D", "Posnet", "2026-11-20", "2026-11-20 09:00:00", "Route B"),
                      ("E", None, None, None, None)]
                 )
-            for page, order_no in enumerate(("B", "A", "E"), 1):
+            for page, order_no in enumerate(("D", "C", "B", "A", "E"), 1):
                 status, _, result = self.browser.request(f"/api/alerts?page={page}&size=1")
                 self.assertEqual(status, 200)
                 data = json.loads(result)
-                self.assertEqual(data["total"], 3)
+                self.assertEqual(data["total"], 5)
                 self.assertEqual(data["rows"][0]["order_no"], order_no)
-                self.assertEqual(sum(row["n"] for row in data["summary"]), 3)
+                self.assertEqual(sum(row["n"] for row in data["summary"]), 5)
             status, _, result = self.browser.request("/api/alerts?cr=Posnet")
             self.assertEqual(status, 200)
-            self.assertEqual(json.loads(result)["rows"], [])
+            self.assertEqual([r["order_no"] for r in json.loads(result)["rows"]], ["D"])
             filters = urlencode({"channel": json.dumps(["Route A", "__empty__"])})
             status, _, result = self.browser.request("/api/alerts?" + filters)
             self.assertEqual(status, 200)
             data = json.loads(result)
-            self.assertEqual([row["current_channel"] for row in data["rows"]], ["Route A", None])
-            self.assertEqual(sum(row["n"] for row in data["summary"]), 2)
+            self.assertEqual([row["current_channel"] for row in data["rows"]], ["Route A", "Route A", None])
+            self.assertEqual(sum(row["n"] for row in data["summary"]), 3)
             with core.ops() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM alerts").fetchone()[0], 5)
 
@@ -675,7 +675,7 @@ class OpsTests(unittest.TestCase):
         con = duckdb.connect()
         self.addCleanup(con.close)
         con.execute("""CREATE TABLE facts AS SELECT
-            id AS 履约单号,id AS 单号归一,timestamp '2026-11-15' AS 签出时间,
+            id AS 履约单号,id AS 单号归一,timestamp '2026-11-15' AS 签出时间,date '2026-11-15' AS 创建日期,
             'sample' AS C端承运商,'sample' AS 物流商,'W' AS 仓库,'C' AS 当前渠道,
             0 AS 已签收 FROM (VALUES ('A'), ('B')) s(id)""")
         con.execute("""CREATE TABLE tracking AS SELECT

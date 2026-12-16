@@ -204,9 +204,6 @@ def apply_pushes(con, pushes):
         if too_old:
             outcomes.append([push_id, "ignored", "outside_tracking_window"])
             continue
-        if any((name or "").strip().casefold() == "postnet" for name in (raw_carrier, lastmile)):
-            outcomes.append([push_id, "ignored", "postnet"])
-            continue
         if previous and last_event and carrier != previous:
             outcomes.append([push_id, "ignored", "different_carrier"])
             continue

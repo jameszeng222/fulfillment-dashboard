@@ -209,6 +209,34 @@ def stage_orders(con, records):
         con.execute(f"CREATE TEMP TABLE in_{name} AS SELECT * FROM {table} LIMIT 0")
 
 
+def save_cancellations(db, records):
+    """Keep first confirmation separate from the source's optional cancellation clock."""
+    rows = []
+    for record in records:
+        if record.get("performOrderState") != "CANCELED" and record.get("performOrderStateRemark") != "已取消":
+            continue
+        created = local_time(record["createTime"])
+        try:
+            stamp = local_time(record.get("cancelTime"))
+        except (ValueError, TypeError, OverflowError, OSError):
+            stamp = None
+        rows.append((record["performOrderNo"], created, stamp if stamp and stamp >= created else None))
+    if not rows:
+        return 0
+    db.execute("""CREATE TABLE IF NOT EXISTS hub_wms_cancellations(
+        number VARCHAR PRIMARY KEY, created TIMESTAMP NOT NULL, confirmed TIMESTAMP NOT NULL, canceled TIMESTAMP)""")
+    return db.execute("""INSERT OR REPLACE INTO hub_wms_cancellations
+        WITH batch AS (SELECT unnest(?::VARCHAR[]) AS number, unnest(?::TIMESTAMP[]) AS created,
+                       unnest(?::TIMESTAMP[]) AS stamp),
+        clock AS (SELECT timezone('Asia/Shanghai',current_timestamp) AS observed)
+        SELECT b.number,b.created,coalesce(h.confirmed,observed),coalesce(h.canceled,CASE WHEN b.stamp<=observed THEN b.stamp END)
+        FROM batch b JOIN fct_order o ON b.number=o.履约单号 AND b.created=o.创建时间
+        LEFT JOIN hub_wms_cancellations h ON h.number=b.number AND h.created=b.created
+        CROSS JOIN clock WHERE o.状态='已取消' AND
+            (h.number IS NULL OR (h.canceled IS NULL AND b.stamp<=observed))
+    """, list(zip(*rows))).fetchone()[0]
+
+
 def save_recipients(db, records, *, fill_only=False):
     """Keep one local name per matched fulfillment, separate from report and SKU tables."""
     rows = [(field(r["performOrderNo"], required=True), field(r["platCode"], required=True),
@@ -268,7 +296,8 @@ def apply(records, *, actor, commit):
                     result.update(verified=verified, committed=True)
                 # A name can arrive later without any SKU or status change.
                 names = save_recipients(db, records) if commit else 0
-                if commit and (changed or names):
+                cancellations = save_cancellations(db, records) if commit else 0
+                if commit and (changed or names or cancellations):
                     result.update(recipients=names, committed=True)
                     with core.ops() as ops:
                         ops.execute("BEGIN IMMEDIATE")

@@ -10,7 +10,7 @@ import anyio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import AwareDatetime, BaseModel, StrictBool
 
-from . import permissions, core, hub_progress, hub_reconcile, ops_auth, wms_fulfillment
+from . import permissions, core, hub_progress, hub_reconcile, wms_integrity, ops_auth, wms_fulfillment
 from .hub_writer import exclusive
 from .sync_center import WMS_SECONDS as INTERVAL, overview
 from .ops_assistant import PrivateJSON
@@ -59,7 +59,8 @@ def sync_status(request: Request):
     now = int(time())
     heartbeat = next((r["success"] for r in tasks if r["job"] == "wms_worker"), None)
     return {"tasks": tasks, "now": now, "worker": bool(heartbeat and 0 <= now - heartbeat < 150),
-            "channels": overview(tasks, now), "audit": hub_reconcile.latest()}
+            "channels": overview(tasks, now), "audit": hub_reconcile.latest(),
+            "integrity": wms_integrity.latest(now)}
 
 
 @router.post("/api/wms/fulfillment-sync")
@@ -102,7 +103,7 @@ def review_orders(end):
             number TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)""")
         ops.execute("DELETE FROM hub_review_missing WHERE retry_at<unixepoch()-2592000")
         blocked = [r[0] for r in ops.execute("SELECT number FROM hub_review_missing WHERE retry_at>unixepoch()")]
-        seen = ops.execute("SELECT number,checked FROM hub_review_seen WHERE checked>unixepoch()-2592000").fetchall()
+        seen = ops.execute("SELECT number,checked FROM hub_review_seen WHERE checked>=?", (end//1000-2592000,)).fetchall()
     stop = wms_fulfillment.local_time(end)
     with closing(core.duck()) as db:
         db.execute("""CREATE TEMP TABLE reviewed AS
@@ -111,23 +112,31 @@ def review_orders(end):
         rows = db.execute("""WITH candidates AS (
             SELECT o.履约单号, o.创建时间, r.checked,
                 CASE WHEN o.创建时间 < ? - INTERVAL '7 days' THEN 2
-                     WHEN a.妥投统计来源='17TRACK' OR o.状态 LIKE '%异常%'
-                          OR (o.签出时间 IS NULL AND o.创建时间<? - INTERVAL '48 hours')
-                          OR (o.签出时间 IS NOT NULL AND nullif(o.单号归一,'') IS NULL) THEN 0
+                     WHEN o.状态 LIKE '%异常%' OR o.状态 IN ('取消中','预报失败')
+                          OR o.创建时间<? - INTERVAL '48 hours' THEN 0
                      ELSE 1 END bucket
             FROM fct_order o LEFT JOIN reviewed r ON r.n=o.履约单号
-            LEFT JOIN fct_analytics a USING(履约单号)
             WHERE o.状态 IS DISTINCT FROM '已取消' AND o.已签收=0
+              AND o.签出时间 IS NULL AND o.签收时间 IS NULL
+              AND coalesce(o.状态,'') NOT IN ('已签出','待收货','已完成','已出库','已签收')
               AND o.创建时间>=? - INTERVAL '30 days' AND o.创建时间<?
               AND NOT EXISTS (SELECT 1 FROM unnest(?::VARCHAR[]) AS m(num) WHERE m.num=o.履约单号)
               AND (r.checked IS NULL OR r.checked<?-CASE bucket
-                   WHEN 0 THEN 3600 WHEN 1 THEN 21600 ELSE 86400 END))
+                   WHEN 0 THEN 1800 WHEN 1 THEN 3600 ELSE 86400 END))
             SELECT bucket,履约单号,创建时间,count(*) OVER() AS eligible,
                    min(checked) OVER() AS oldest, count(*) FILTER(WHERE checked IS NULL) OVER() AS unseen, checked IS NULL AS first_pass
             FROM candidates
             ORDER BY row_number() OVER(PARTITION BY bucket ORDER BY checked NULLS FIRST,创建时间,履约单号),
                      bucket LIMIT ?""", [stop]*4 + [blocked,end//1000,REVIEW_LIMIT]).fetchall()
+        # Retire missing-order retries as soon as an order ships or leaves scope.
+        pending = db.execute("""SELECT o.履约单号 FROM fct_order o
+            WHERE o.签出时间 IS NULL AND o.签收时间 IS NULL AND o.已签收=0
+              AND coalesce(o.状态,'') NOT IN ('已取消','已签出','待收货','已完成','已出库','已签收')
+              AND o.创建时间>=? - INTERVAL '30 days'
+              AND o.履约单号 IN (SELECT unnest(?::VARCHAR[]))""", [stop,blocked]).fetchall() if blocked else []
     with core.ops() as ops:
+        resolved = set(blocked) - {r[0] for r in pending}
+        ops.executemany("DELETE FROM hub_review_missing WHERE number=?", [(n,) for n in resolved])
         ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_stats(id INTEGER PRIMARY KEY,
                        eligible INTEGER, oldest INTEGER, unseen INTEGER)""")
         ops.execute("INSERT OR REPLACE INTO hub_review_stats VALUES(1,?,?,?)",
@@ -176,6 +185,7 @@ async def review_batch(end, actor, request):
             db.execute("DELETE FROM hub_review_seen WHERE checked<unixepoch()-2592000")
         for key in result:
             result[key] += batch[key]
+    result["remaining"] = max(0, groups[0][0][3] - sum(map(len, groups)))
     result["unseen"] = max(0, groups[0][0][5] - sum(r[6] for group in groups for r in group))
     return result
 
@@ -248,7 +258,7 @@ async def step(lane, actor, now, request=None):
         return {"waiting": True}
     if lane == "review":
         result = await review_batch(end, actor, request)
-        hub_progress.record(job, now, result["read"], cursor=end, due=result.get("unseen",0))
+        hub_progress.record(job, now, result["read"], cursor=end, due=result.get("remaining",0))
         return result
     else:
         # Resume at the persisted cursor even across a multi-day outage. Each

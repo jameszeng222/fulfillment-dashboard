@@ -125,7 +125,6 @@ def _refresh_summary(con, frame):
                 JOIN fct_order o ON o.履约单号=p.fulfillment_no AND o.单号归一=p.tracking_no
                 LEFT JOIN trk_status s ON s.单号=p.tracking_no
                 LEFT JOIN archive_carriers c ON c.name=lower(trim(o.C端承运商))
-                WHERE lower(coalesce(o.物流商,''))<>'postnet'
             )
             SELECT tracking_no AS 单号, fulfillment_no AS 履约单号, state AS 回补状态,
                    carrier_code::INTEGER AS carrier, coalesce(event_count,0) AS 事件数,

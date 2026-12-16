@@ -72,7 +72,6 @@ QUEUE = """
 SELECT o.单号归一, min(o.履约单号), min(o.签收时间::DATE)
 FROM fct_order o
 WHERE o.已签收=1 AND o.签收时间::DATE BETWEEN ? AND ?
-  AND lower(coalesce(o.物流商,'')) <> 'postnet'
   AND length(o.单号归一) BETWEEN 8 AND 50
   AND NOT EXISTS (SELECT 1 FROM trk_status t WHERE t.单号=o.单号归一)
   AND NOT EXISTS (SELECT 1 FROM trk_missing m WHERE m.单号=o.单号归一)
@@ -84,9 +83,7 @@ WITH waybills AS (
     SELECT {key_sql("o.快递单号")} AS tracking_no, o.履约单号,
            coalesce(o.签收时间::DATE,o.签出时间::DATE,o.创建日期) AS activity_day
     FROM fct_order o
-    WHERE lower(coalesce(trim(o.物流商),''))<>'postnet'
-      AND lower(coalesce(trim(o.C端承运商),''))<>'postnet'
-      AND NOT contains({number_text_sql("o.快递单号")}, '+')
+    WHERE NOT contains({number_text_sql("o.快递单号")}, '+')
 )
 SELECT w.tracking_no,min(w.履约单号),max(w.activity_day)
 FROM waybills w

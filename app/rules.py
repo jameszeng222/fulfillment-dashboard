@@ -14,8 +14,8 @@ LEVEL_ORDER = {"紧急": 0, "高": 1, "中": 2}
 
 
 def visible_alerts(carrier="carrier"):
-    """Pause Postnet in the visible alert workflow while keeping its history."""
-    return f"lower(trim(coalesce({carrier},''))) NOT IN ('postnet','posnet')"
+    """All carriers participate in current alerts and history."""
+    return "TRUE"
 
 
 # 判定优先级（数字越小越优先，一单多命中时取最小者为主预警）
@@ -188,12 +188,16 @@ CHANNEL_TARGETS = {
 WORKDAY_RULE = "周一至周五计为工作日；法定节假日未剔除（如需精确请接入节假日日历）"
 
 
+def _carrier_name(channel):
+    return "postnet" if (channel or "").strip().casefold() in {"posnet", "postnet"} else channel
+
+
 def sla_days(channel: str) -> int:
-    return CHANNEL_SLA.get(channel, DEFAULT_SLA_DAYS)
+    return CHANNEL_SLA.get(_carrier_name(channel), DEFAULT_SLA_DAYS)
 
 
 def targets(channel: str) -> dict:
-    return CHANNEL_TARGETS.get(channel, DEFAULT_TARGETS)
+    return CHANNEL_TARGETS.get(_carrier_name(channel), DEFAULT_TARGETS)
 
 
 def public_rules():

@@ -28,6 +28,17 @@ def run_wms(lane):
         with exclusive("hub-wms-review" if lane == "review" else "hub-wms"):
             start = time()
             try:
+                if lane == "cancel_times":
+                    from app import wms_cancel_clocks
+                    count = asyncio.run(wms_cancel_clocks.supplement())
+                    hub_progress.record(job, start, count)
+                    return WMS_SECONDS[lane]
+                if lane == "integrity":
+                    from app import wms_integrity
+                    from app.wms_fulfillment_api import commit_window
+                    result = asyncio.run(wms_integrity.check(start, commit_window))
+                    hub_progress.record(job, start, result["read"], due=result["mismatch"])
+                    return WMS_SECONDS[lane]
                 if lane == "late":
                     from app.hub_wms_late import reconcile
                     from app.wms_fulfillment_api import event_window, commit_window
@@ -45,7 +56,7 @@ def run_wms(lane):
             if result.get("waiting"):
                 return 60
             if lane == "review":
-                return 60 if result.get("unseen") else max(5, WMS_SECONDS[lane] - (time()-start))
+                return 60 if result.get("remaining") else max(5, WMS_SECONDS[lane] - (time()-start))
             return 2 if progress_for(job).get("due") else 60
     except GatewayError as error:
         if error.code == "SYNC_BUSY":
