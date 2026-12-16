@@ -1,5 +1,5 @@
 """Read-only 17TRACK polling policy for the managed hub."""
-from . import core, tracking_freshness as tf, trajectory_rules
+from . import core, postnet, tracking_freshness as tf, trajectory_rules
 
 
 def select_batch(db, limit, stats):
@@ -7,6 +7,9 @@ def select_batch(db, limit, stats):
     # at once can exceed the hub's read connection memory budget.
     db.execute("CREATE OR REPLACE TEMP TABLE hub_poll_scope AS " + tf.scope(db) +
                "SELECT * FROM scope")
+    if core.columns(db,postnet.TABLE):
+        db.execute(f"""UPDATE hub_poll_scope q SET last_status='Delivered' FROM {postnet.TABLE} p
+            WHERE q.order_no=p.履约单号 AND q.number=p.number""")
     follow = trajectory_rules.followup_numbers(db, active_only=True)
     # Allow a five-minute scheduler tick before each target deadline.
     db.execute("""CREATE OR REPLACE TEMP TABLE hub_poll_queue AS

@@ -9,8 +9,9 @@ from pathlib import Path
 import sqlite3
 import duckdb
 
-from app import analytics_snapshot as a, api, channel_timing, core, rules, track_lookup as tl
-from app.carrier_delivery import DELIVERY_CLOCK, with_delivery_clock
+from app import analytics_snapshot as a, api, channel_timing, core, postnet, rules, track_lookup as tl
+from app.carrier_delivery import (DELIVERED_BJ, DELIVERED_UTC, DELIVERY_CLOCK, DELIVERY_SOURCE,
+                                  reporting_facts, with_delivery_clock)
 from app.delivery_attainment import dispatch_days
 import alerts
 
@@ -237,6 +238,15 @@ def _apply_tables(con, files_meta: dict):
     con.execute(f"UPDATE {a.INFO} SET archive_version = ?", [channel_timing.transport_archive_version()])
 
     con.execute("CREATE TEMP TABLE track_scope AS SELECT o.* FROM fct_order o SEMI JOIN in_orders USING (履约单号)")
+    # Both WMS and offline deltas must use hub evidence after merging local facts.
+    postnet.refresh(con, "track_scope")
+    if core.columns(con, postnet.TABLE) and con.execute(
+            f"SELECT 1 FROM track_scope o WHERE {postnet.channel('o')} LIMIT 1").fetchone():
+        con.execute(f"CREATE TEMP TABLE station_scope AS SELECT o.* FROM track_scope o WHERE {postnet.channel('o')}")
+        measured = reporting_facts(con, "station_scope", page_only=True)
+        columns = ("物流分钟", DELIVERED_BJ, DELIVERED_UTC, DELIVERY_CLOCK, DELIVERY_SOURCE)
+        assignments = ",".join(f"{field}=n.{field}" for field in columns)
+        con.execute(f"UPDATE {a.TABLE} a SET {assignments} FROM {measured} n WHERE n.履约单号=a.履约单号")
     con.execute("CREATE TEMP TABLE next_track AS " + tl.projection(con, orders="track_scope"))
     assert _one(con, "SELECT count(*) FROM next_track") == files_meta["orders"][0]
     con.execute(f"DELETE FROM {tl.TABLE} WHERE 履约单号 IN (SELECT 履约单号 FROM in_orders)")

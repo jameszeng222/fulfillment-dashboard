@@ -87,6 +87,18 @@ WMS 负责注册和 Webhook。中枢后台只允许 gettracklist 和 gettrackinf
 1. **业务快照增量（客诉、库存、库龄、SKU 品线、三方费用汇总）**：在站点执行 `python -m deploy.apply_hub_business inspect` 获取各模块摘要，在来源侧执行 `python -m deploy.build_hub_business <来源目录> <输出.sqlite3> --delta-from <摘要.json>`。仅当摘要变化时才生成并上传增量包，并在站点用 `python -m deploy.apply_hub_business apply <文件> --sha256 <校验值>` 原子更新 `data/hub-business.sqlite3`（权限 `600`），不改动 `ops.db`。
 2. **核心履约增量（履约单、签收状态、关键妥投事件与预警重算）**：在站点执行 `python -m deploy.apply_hub_fulfillment watermark` 获取水位，在来源侧执行 `python -m deploy.sync_hub_fulfillment --source <来源目录> --watermark <水位.json> --out <暂存目录>`，校验所有表均低于单表上限后上传，并在维护窗口执行 `python -m deploy.apply_hub_fulfillment apply <暂存目录>`，事务更新履约库并按本站规则重算预警，保留本站权限、渠道分组、预警规则、SLA 及处理历史。
 
+### PostNet 到站妥投
+
+中枢在本地判断到站，无需即时请求 WMS。派到自提站即可满足该渠道的派送承诺。这个节点不证明客户已取件。WMS 的完成、取消和履约对账继续使用 WMS 原值，17TRACK 原始状态和逐条事件也保留。
+
+- 适用范围为非取消履约单，物流商为 PostNet 或 PosNet，或当前渠道为这两个名称之一（含思创前缀）。同时要求承运商代码为 `100644`，官方主状态为 `AvailableForPickup`。单凭待自提、承运商代码或 C 端名称均不足以认定。仅有 `Ready for collection (received at PostNet …)` 也不命中。
+- 在本地逐条事件、归档事件和最新摘要中匹配 `Shipment delivered to PostNet`，忽略大小写和词间多余空白。排除未来时间和早于已知创建或支付时间的记录。取首次有效到站时间，同一时刻优先逐条事件。按履约单号和归一化运单号关联，换单、取消或后续同步带回状态变化时重算。
+- 列表和导出使用业务状态，归入已签收，子状态为 `PostNet_StationDelivered`。详情并列显示官方待自提。到站早于出库时保留原时间，出库耗时为空，排除在均值和分位数之外。N 天妥投率沿用日期差，同日为 0 天，早于起始日期的只计分母。
+- 到站单退出待自提引起的派送异常和运输超时。渠道轨迹异常率按有效履约单去重，排除这些单的待自提派送误报及首次出现在到站后（含同时）的待自提运输超时。保留到站前超时、其他真实异常和原处理历史。
+- 已有逐条到站事件的退出滚动查询。仅摘要命中的在常规查询范围内按每天一次补明细，超过 5 个月按历史队列规则执行。无到站证据的仍按原规则监控。
+
+轨迹增量、WMS 更新及离线增量在同一事务内刷新相关履约单的判定、轨迹筛选和时效。全量重建先执行 `track_lookup.build` 再执行 `analytics_snapshot.build`。存量核对用 `deploy.carrier_incremental.reconcile_postnet()`，默认回滚。核对后用 `commit=True` 写入并排队重算预警。验收时核对证据单量、业务状态、统计妥投北京时间和未消除的误报，确认原始状态不变、无负时长。回退到不支持本规则的版本时需按旧版同步重建这些派生表及预警。
+
 ### 履约单创建与收件人
 
 中枢按 WMS 的 `createTime` 拉取新单，允许支付时间、出库时间和运单号为空。签出和签收任务独立更新后续变化。运单轨迹列表默认按创建时间倒序，可在轨迹覆盖中选择已创建且未出库的履约单。履约列表默认含取消单，可筛有效或已取消。时效、日单量及预警仍按有效单计算。南非 PostNet 参与常规与历史轨迹查询、时效和预警。
