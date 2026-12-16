@@ -34,10 +34,13 @@ def report_gate(key):
 
 
 def tracked(dispatch):
-    """Hub runs local report maintenance only; source-side pullers stay off unless configured."""
-    import os
-    if core.managed_hub_site() and dispatch in (fee_snapshot.maintain, fee_initial.maintain):
-        # The hub builds both in one local worker and never uploads to the edge.
+    """Keep full source-side snapshot builders off the continuously updated hub."""
+    if core.managed_hub_site() and dispatch in (
+        fee_snapshot.maintain, fee_initial.maintain, report_snapshots.maintain
+    ):
+        # WMS writes invalidate the full database copy while it is still being built.
+        # SKU and trajectory requests already compute and cache by exact revision.
+        # The separate hub billing worker still refreshes the fee overview.
         return False
     if dispatch is tracking_full.dispatch:
         return True

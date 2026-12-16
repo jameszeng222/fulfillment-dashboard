@@ -20,6 +20,15 @@ class HubBatchTest(TestCase):
         self.addCleanup(tmp.cleanup)
         self.enterContext(patch.object(core, "OPS_DB", Path(tmp.name) / "ops.db"))
 
+    def test_hub_does_not_copy_the_entire_live_database_for_reports(self):
+        from app import main
+        with patch.object(core, "managed_hub_site", return_value=True):
+            self.assertFalse(main.tracked(main.report_snapshots.maintain))
+            self.assertFalse(main.tracked(main.fee_snapshot.maintain))
+            self.assertTrue(main.tracked(main.tracking_full.dispatch))
+        with patch.object(core, "managed_hub_site", return_value=False):
+            self.assertTrue(main.tracked(main.report_snapshots.maintain))
+
     def test_fill_oldest_verified_in_transit_after_due(self):
         with duckdb.connect() as db, patch("app.trajectory_rules.followup_numbers", return_value=[]):
             db.execute("""CREATE TABLE fct_order AS SELECT i 履约单号,'NUMBER000'||i 单号归一,
