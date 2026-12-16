@@ -1,6 +1,6 @@
 """Enforce the site capability matrix and bounded downloads with synthetic data."""
-import csv
-from io import StringIO
+from io import BytesIO
+from openpyxl import load_workbook
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +13,12 @@ import duckdb
 from app import core, exports, ops_auth, pages_api, tracking_full
 from init_ops import SCHEMA
 from test.ops_fastapi import Browser, ENV, SITE
+
+
+def exported(body):
+    sheet = load_workbook(BytesIO(body)).active
+    labels, *rows = sheet.values
+    return [dict(zip(labels, row)) for row in rows]
 
 
 class RoleCapabilityTests(unittest.TestCase):
@@ -142,9 +148,9 @@ class RoleCapabilityTests(unittest.TestCase):
             status, headers, body = self.request("cs", path, "POST")
             self.assertEqual(status, 200)
             self.assertEqual(headers[b"cache-control"], b"private, no-store")
-            rows = list(csv.DictReader(StringIO(body.decode("utf-8-sig"))))
-            self.assertEqual([(row["履约单号"], row["运单号"]) for row in rows], [("A", "'=TEST()")])
-            self.assertNotIn(b"not-for-export", body)
+            rows = list(exported(body))
+            self.assertEqual([(row["履约单号"], row["运单号"]) for row in rows], [("A", "=TEST()")])
+            self.assertNotIn("not-for-export", str(exported(body)))
             self.assertEqual(self.request("admin", path + "&page=2", "POST")[0], 429)
         with core.ops() as db:
             audit = db.execute("SELECT actor,target,detail FROM audit_log WHERE action='dashboard_export'").fetchall()
@@ -177,11 +183,11 @@ class RoleCapabilityTests(unittest.TestCase):
                 self.assertEqual(self.request("logistics", path, "POST")[0], 422)
             status, _, body = self.request("logistics", path, "POST")
             self.assertEqual(status, 200, body)
-            self.assertNotIn(b"not-for-export", body)
-            self.assertEqual([row["履约单号"] for row in csv.DictReader(StringIO(body.decode("utf-8-sig")))], ["B"])
+            self.assertNotIn("not-for-export", str(exported(body)))
+            self.assertEqual([row["履约单号"] for row in exported(body)], ["B"])
             status, _, body = self.request("logistics", path + "&page=2&rule=sample", "POST")
             self.assertEqual(status, 200, body)
-            self.assertEqual([row["履约单号"] for row in csv.DictReader(StringIO(body.decode("utf-8-sig")))], ["A"])
+            self.assertEqual([row["履约单号"] for row in exported(body)], ["A"])
             status, _, body = self.request("viewer", path.replace("/exports", "") + "&part=rows")
             self.assertEqual(status, 200, body)
             self.assertEqual(json.loads(body)["rows"][0]["履约单号"], "B")
@@ -193,7 +199,7 @@ class RoleCapabilityTests(unittest.TestCase):
         with patch.object(core, "snapshot_key", return_value="fixture"), patch.object(pages_api, "_channel_report", return_value=report):
             status, _, body = self.request("cs", "/api/exports/channels?dimension=group&day_mode=workday&min_n=100", "POST")
             self.assertEqual(status, 200)
-            rows = list(csv.DictReader(StringIO(body.decode("utf-8-sig"))))
+            rows = list(exported(body))
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["2天内妥投率（工作日，%，按总单量）"], "80")
+            self.assertEqual(rows[0]["2天内妥投率（工作日，%，按总单量）"], 80)
             self.assertEqual(rows[0]["自定义渠道"], "示例渠道")

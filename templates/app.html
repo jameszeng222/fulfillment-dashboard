@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-batch-1216">
+<link rel="stylesheet" href="/static/app.css?v=hub-fields-1216">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -229,7 +229,7 @@
             <table class="tbl">
               <thead><tr>
                 <th>履约单号 / 运单号</th><th>当前渠道 / 物流商</th><th>仓库 / 国家 / 平台</th>
-                <th>17TRACK 官方状态</th><th id="trackAlertHeading">业务预警</th><th>出库（北京时间）</th><th>运输时间</th><th>最新轨迹（当地时间）</th>
+                <th>17TRACK 官方状态</th><th id="trackAlertHeading">业务预警</th><th>下单 / 创建 / 出库（北京时间）</th><th>运输时间</th><th>最新轨迹（当地时间）</th>
               </tr></thead>
               <tbody id="trackBody"></tbody>
             </table>
@@ -327,7 +327,8 @@
             <h2 id="channelComparisonTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg></span><span id="channelComparisonName">C 端渠道时效对比</span></h2>
             <p class="sr-only" id="channelChartScope"></p>
           </div><div class="toolbar">
-            <button type="button" class="btn ghost sm export-button" id="exportChannels" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出结果</button>
+            <button type="button" class="btn ghost sm export-button" id="exportChannels" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出时效对比</button>
+            <button type="button" class="btn ghost sm export-button" id="exportChannelRates" title="按当前筛选和计时口径导出第 1 至 30 天的累计妥投率" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出 N 天妥投率</button>
             <div class="tabs period-tabs segmented-switch" id="channelDayMode" role="radiogroup" aria-label="妥投率计时方式">
               <button type="button" data-day-mode="calendar" role="radio" aria-checked="true" tabindex="0">自然日</button>
               <button type="button" data-day-mode="workday" role="radio" aria-checked="false" tabindex="-1">工作日</button>
@@ -339,9 +340,11 @@
             <div id="channelCompareLabel">C 端渠道</div><div>有效样本 / 单量</div><div>平均用时</div><div>P90 用时</div>
             <div>2 天内妥投</div><div>3 天内妥投</div><div>4 天内妥投</div><div>5 天内妥投</div><div>6 天内妥投</div><div>7 天内妥投</div>
             <div title="已出库满 24 小时的订单中，出库后 24 小时内出现上网轨迹的比例">24 小时上网率</div>
+            <div title="筛选范围内曾触发预警的履约单占比，按单去重，含已解决、已归档和自动恢复">轨迹异常率</div>
           </div>
           <ul class="compare-list" id="channelComparisonRows" aria-label="渠道时效图与数据"></ul>
           </div>
+          <p class="tip">轨迹异常率 = 曾触发预警的履约单数 ÷ 渠道总单量。同一单只计一次，包含已解决、已归档和自动恢复。</p>
           <p class="tip compare-empty" id="channelChartEmpty" hidden>暂无符合条件的渠道。</p>
         </section>
         <section class="card table-card" id="channelTrackAttainment" aria-labelledby="channelTrackAttainmentTitle" hidden>
@@ -824,31 +827,8 @@
             </div>
             <div id="scRows"></div>
             <details id="scAudit" hidden><summary>历史数据核对</summary><p class="tip"></p></details>
-            <p class="tip">频率为正常检查间隔，积压时加快处理。履约时间为已核对的截止点，万邑通日期为最近快照或业务日。</p>
+            <p class="tip">未完成单复核会轮查近 30 天未签收的履约单，检查发货、运单、签收和取消变化。每轮最多 240 单，首次轮查有积压时每轮结束后等待 1 分钟继续，常规每 5 分钟检查。待复核包含正常在途单，未返回单独重试。履约时间为已核对的截止点，万邑通日期为最近快照或业务日。</p>
           </section>
-          <details class="card" id="wmsFulfillmentCard" hidden>
-            <summary>履约手动同步与历史回补</summary>
-            <div class="ct sync-card-head"><h2>履约增量</h2>
-              <button class="btn" type="button" id="wmsAuto">开启本页自动同步</button>
-            </div>
-            <p class="tip">创建和签出每 5 分钟检查，签收每 15 分钟检查，未完成单每 5 分钟分层复核。后台按小时段轮查近 72 小时的迟到记录。积压时按断点追赶。使用本页自动同步或手动历史回补时，请保持登录并打开页面。</p>
-            <p class="tip" id="wmsEstimate"></p>
-            <p class="tip" role="status" id="wmsAutoNote">自动同步未开启</p>
-            <h3>历史回补记录</h3>
-            <div class="tblwrap"><table class="tbl"><thead><tr><th>任务</th><th>最近状态</th><th>最近成功</th><th>检查截至</th><th>本次处理</th><th>耗时</th><th>积压</th></tr></thead>
-              <tbody id="hubTaskRows"></tbody></table></div>
-            <button class="btn ghost" type="button" id="wmsRepair">回补 12 月 9 日起的履约缺口</button>
-            <p class="tip" id="repairNote" role="status">按创建、签出、签收分别核对，与增量轮流写入。暂停后可继续。</p>
-            <h3>手动核对与同步</h3>
-            <form id="wmsFulfillmentForm">
-              <label>时间字段<select name="lane"><option value="created">创建</option><option value="shipped">签出</option><option value="signed">签收</option></select></label>
-              <label>起点（北京时间）<input type="datetime-local" name="start" required></label>
-              <label>终点（北京时间）<input type="datetime-local" name="end" required></label>
-              <button class="btn ghost" type="submit" value="check">检查增量</button>
-              <button class="btn" type="submit" value="apply">同步增量</button>
-            </form>
-            <p class="tip" id="wmsFulfillmentResult" role="status">选择已结束的时段，最多一小时、400 单。</p>
-          </details>
         </div>
         <div class="workspace-stack" id="rules-sync" hidden>
           <div class="sc-back" hidden><button type="button" class="btn ghost sm">← 返回数据同步</button></div>
@@ -1097,6 +1077,7 @@
       <div class="channel-group-picker">
         <label>搜索当前渠道<span class="search-field"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="channelGroupSearch" placeholder="输入渠道名称"></span></label>
         <p class="tip" id="channelGroupSelected"></p>
+        <div class="toolbar"><button type="button" class="btn ghost sm" id="groupAll">全选匹配项</button><button type="button" class="btn ghost sm" id="groupInvert">反选匹配项</button></div>
         <div id="channelGroupOptions" role="group" aria-label="当前渠道"></div>
       </div>
     </div>
@@ -1165,6 +1146,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-batch-1216" defer></script>
+<script src="/static/app.js?v=hub-fields-1216" defer></script>
 </body>
 </html>

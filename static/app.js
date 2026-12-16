@@ -638,13 +638,19 @@ function multiFilter(def, onChange) {
   search.setAttribute('aria-label', `搜索${def.label}`);
   const all = el('input');
   all.type = 'checkbox';
-  const allLabel = el('label', 'multi-row multi-all', '<span>全部</span>');
+  const allLabel = el('label', 'multi-row multi-all', '<span>全选</span>');
   allLabel.prepend(all);
   const total = el('small', '', fmt(def.total ?? META?.range.orders));
   allLabel.append(total);
   const list = el('div', 'multi-options');
   const choices = el('div', 'multi-choices');
-  choices.append(allLabel, list);
+  const actions = el('div','multi-actions');
+  const invert = el('button','btn ghost sm','反选');
+  const clear = el('button','btn ghost sm','清空');
+  invert.type = clear.type = 'button';
+  actions.append(allLabel,invert,clear);
+  choices.append(actions,list);
+  let visible = [];
   panel.append(searchField(search), choices);
   root.append(trigger, panel);
   const selected = new Set();
@@ -653,7 +659,11 @@ function multiFilter(def, onChange) {
   function update() {
     badge.textContent = selected.size ? `已选 ${selected.size}` : '全部';
     root.classList.toggle('has-selection', selected.size > 0);
-    all.checked = !selected.size;
+    const n = visible.filter(v => selected.has(v)).length;
+    all.indeterminate = n > 0 && n < visible.length;
+    all.checked = n > 0 && n === visible.length;
+    all.disabled = invert.disabled = !visible.length;
+    clear.disabled = !selected.size;
   }
 
   function renderOptions() {
@@ -662,6 +672,10 @@ function multiFilter(def, onChange) {
     const queryCode = byCountry && /^[a-z]{2}$/.test(query) ? countryCode(query) : '';
     const matches = def.options.map(option => ({option, code: byCountry ? countryCode(option.v, option.t) : ''}))
       .filter(({option, code}) => queryCode ? code === queryCode : normalizeLookup(`${option.t} ${option.v}`).includes(query));
+    visible = matches.map(({option}) => option.v);
+    allLabel.querySelector('span').textContent = query ? '全选匹配项' : '全选';
+    total.textContent = fmt(visible.length);
+    update();
     list.replaceChildren(...matches.map(({option, code}) => {
       const row = el('label', 'multi-row');
       const box = el('input');
@@ -682,12 +696,18 @@ function multiFilter(def, onChange) {
     if (!list.children.length) list.append(el('p', 'empty', '没有匹配的选项'));
   }
 
-  all.onchange = () => {
-    selected.clear();
-    update();
+  function bulk(mode) {
+    if (mode === 'clear') selected.clear();
+    else for (const value of visible) {
+      if (mode === 'remove' || (mode === 'invert' && selected.has(value))) selected.delete(value);
+      else selected.add(value);
+    }
     renderOptions();
     onChange(1);
-  };
+  }
+  all.onchange = () => bulk(all.checked ? 'add' : 'remove');
+  invert.onclick = () => bulk('invert');
+  clear.onclick = () => bulk('clear');
   search.oninput = renderOptions;
   root.addEventListener('toggle', () => {
     if (!root.open) return;
@@ -2249,6 +2269,16 @@ function renderChannelGroupOptions() {
   const options = [...channels].filter(([key]) => key.toLocaleLowerCase().includes(query));
   options.sort(([a, n], [b, m]) => Number(chosenChannels.has(b)) - Number(chosenChannels.has(a)) || m - n);
   const host = $('#channelGroupOptions');
+  function bulk(invert) {
+    for (const [key] of options) {
+      if (otherGroups.has(key)) continue;
+      if (invert && chosenChannels.has(key)) chosenChannels.delete(key);
+      else chosenChannels.add(key);
+    }
+    renderChannelGroupOptions();
+  }
+  $('#groupAll').onclick = () => bulk(false);
+  $('#groupInvert').onclick = () => bulk(true);
   const rows = options.map(([key, count]) => {
     const label = el('label', 'multi-row');
     const box = el('input');
@@ -3136,7 +3166,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
         r.已签收 ? 'WMS 已签收 · 待核实' :
         r.签出时间 ? '已出库 · 待同步轨迹' : undefined))}</td>
       ${ME.preview ? '' : `<td>${trackingAlerts(r)}</td>`}
-      <td class="mono">${dt(r.签出时间)}</td>
+      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}出库 ${dt(r.签出时间)}</td>
       <td>${durationText(r.运输分钟)}</td>
       <td><span class="cell-truncate" title="${esc(r.最新描述 || '')}">${esc(r.最新描述 || '—')}</span>
         <small class="cell-sub mono">${r.最新事件当地时间 || r.最新事件时间 ? esc(trackTime(r.最新事件当地时间, r.最新事件时间)) : '—'}${r.逐条事件数 ? ` · ${fmt(r.逐条事件数)} 条事件` : ''}</small></td></tr>`).join('') :
@@ -3715,6 +3745,8 @@ function renderChannelComparison(data, rows) {
     ${DELIVERY_WINDOWS.map(days => channelMeasure(days + ' 天内妥投', channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
     ${channelMeasure('24 小时上网率', online24hRate(row), '%', 'online', false,
       `${fmt(row.online24hCount)} 单达成 / ${fmt(row.online24hSamples)} 单出库已满 24 小时`)}
+    ${channelMeasure('轨迹异常率', row.alertRate, '%', 'alerts', false,
+      `${fmt(row.alertOrders)} 单曾预警 / ${fmt(row.orders)} 单`)}
   </li>`).join('');
 }
 
@@ -6444,6 +6476,7 @@ function drawerKeyValues(o, d) {
     ['17TRACK 妥投', o.签收当地时间 || o.承运商签收时间 ?
       trackTime(o.签收当地时间, o.承运商签收时间) : '—'],
     ['C 端承运商', o.C端承运商],
+    ...(!ME.preview ? [['转单号', o.转单号]] : []),
     ['17TRACK 主状态', orderTrackStatus(o)],
     ['17TRACK 子状态', o.轨迹子状态],
     ...(verification ? [
@@ -6481,7 +6514,7 @@ function setupWmsDetail(no, path, data) {
   };
   button.onclick = () => update(true);
   info.textContent = timestamp();
-  if (!data.wmsFetched || Date.now()/1000 - data.wmsFetched >= 900) update(false);
+  if (!data.wmsFetched && !data.order.目的邮编 && !data.order.目的城市) update(false);
 }
 
 async function loadOrderDetail(no, path, refresh = false) {
@@ -6818,7 +6851,7 @@ function renderHubCenter(data) {
     if (job.job === 'yunexpress_history') return '30 天前 · 到期复核';
     if (job.job === 'daily_check') return '历史数据核对';
     if (job.day) return job.day;
-    if (job.job === 'wms_review') return job.review ? '待查 ' + fmt(job.review.eligible) + ' · 未返回 ' + fmt(job.review.missing || 0) : '近 30 天 · 分层复核';
+    if (job.job === 'wms_review') return job.review ? '本批前待查 ' + fmt(job.review.eligible) + ' · 未轮查 ' + fmt(row.due ?? job.review.unseen) + ' · 未返回 ' + fmt(job.review.missing || 0) : '近 30 天 · 分层复核';
     return when(row.cursor_ms / 1000);
   }
   function draw() {
@@ -6856,160 +6889,16 @@ function renderHubCenter(data) {
 
 let refreshHubCenter;
 function setupHubSync() {
-  const button = $('#wmsAuto'), note = $('#wmsAutoNote');
-  const labels = {repair_created:'创建回补', repair_shipped:'签出回补', repair_signed:'签收回补', wms_created:'WMS 创建', wms_shipped:'WMS 签出', wms_signed:'WMS 签收',
-    wms_review:'未完成单复核', track17:'17TRACK', yunexpress:'云途费用', winit_fees:'万邑通费用',
-    winit_stock:'万邑通库存', winit_age:'万邑通库龄', winit_outbounds:'万邑通出库', alerts:'预警重算'};
-  const lanes = ['created','shipped','signed'];
-  const repairButton = $('#wmsRepair'), repairNote = $('#repairNote');
-  const stamp = ms => ms ? syncTime(new Date(ms).toISOString()) : '—';
-  const duration = sec => sec < 60 ? '不足 1 分钟' :
-    sec < 3600 ? Math.ceil(sec/60) + ' 分钟' : (sec/3600).toFixed(1) + ' 小时';
-  let active = false, repairing = false, busy = false, timer, index = 0;
-  const failures = new Map();
-  function estimate(rows, historical) {
-    let seconds = 0;
-    for (const lane of lanes) {
-      const row = rows[(historical ? 'repair_' : 'wms_') + lane];
-      if (!row?.cursor_ms) return '等待采样';
-      if (!row.lag) continue;
-      if (row.state === 'failed') return '等待重试';
-      if (!(row.samples >= 2 && row.covered > 0)) return '采样中';
-      seconds += row.lag * row.elapsed / row.covered;
-    }
-    return seconds ? '约 ' + duration(seconds) : historical ? '已完成' : '已追平';
-  }
-  async function refresh() {
-    let data;
+  refreshHubCenter = async () => {
     try {
-      data = await api('/api/wms/sync-status', {cache:'no-store'});
-      renderHubCenter(data);
+      renderHubCenter(await api('/api/wms/sync-status', {cache:'no-store'}));
     } catch (error) {
       $('#scHealth').textContent = '状态读取失败，请稍后刷新';
       $('#scTime').textContent = '';
       $('#scRows').replaceChildren();
       throw error;
     }
-    button.disabled = !!data.worker;
-    if (data.worker) {
-      active = false;
-      controls();
-      note.textContent = '后台调度在线，关闭本页后仍会检查。';
-    } else if (!active) {
-      note.textContent = '未检测到后台 WMS 调度，可临时开启本页自动同步。';
-    }
-    const rows = Object.fromEntries(data.tasks.map(row => [row.job,row]));
-    for (const lane of lanes) {
-      const live = rows['wms_' + lane], old = rows['repair_' + lane];
-      if (live?.cursor_ms) {
-        const lag = Math.max(0, Math.floor(data.now/60)*60-60-live.cursor_ms/1000);
-        live.lag = lag >= (lane === 'signed' ? 900 : 300) || live.due ? lag : 0;
-      }
-      if (old) old.lag = old.due;
-    }
-    $('#wmsEstimate').textContent = '按近期速度单独处理当前积压 · 增量 ' + estimate(rows,false) +
-      ' · 历史 ' + estimate(rows,true) + '（不含后续新增、暂停与重试）';
-    $('#hubTaskRows').innerHTML = Object.entries(labels).filter(([key]) => key.startsWith('repair_')).map(([key, title]) => {
-      const row = rows[key] || {};
-      const status = {ok:'成功', failed:'失败', partial:'部分失败', running:'进行中'}[row.state] || '暂无记录';
-      const backlog = row.percent != null ? row.percent + '% 已核对' :
-        row.lag != null ? (row.lag ? duration(row.lag) : '无积压') :
-        row.due == null ? '—' : key === 'track17' ? row.due + ' 单逾期' : row.due + ' 秒';
-      return `<tr><td>${title}</td><td>${status}</td><td>${stamp(row.success * 1000)}</td>
-        <td>${stamp(row.cursor_ms)}</td><td>${row.processed ?? '—'}</td>
-        <td>${row.duration == null ? '—' : row.duration + ' 秒'}</td><td>${esc(backlog)}</td></tr>`;
-    }).join('');
-    return rows;
-  }
-  function schedule(delay) {
-    clearTimeout(timer);
-    timer = setTimeout(tick,delay);
-  }
-  function controls() {
-    button.textContent = active ? '暂停本页自动同步' : '开启本页自动同步';
-    repairButton.textContent = repairing ? '暂停历史回补' : '继续回补 12 月 9 日起的履约缺口';
-  }
-  function ready(key) {
-    return (failures.get(key)?.until || 0) <= Date.now();
-  }
-  async function processLane(lane, historical) {
-    const key = (historical ? 'repair_' : 'wms_') + lane;
-    const message = historical ? repairNote : note;
-    message.textContent = labels[key] + ' · 正在核对…';
-    try {
-      const result = await api('/api/wms/' + (historical ? 'repair/' : 'increment/') + lane, {method:'POST'});
-      failures.delete(key);
-      message.textContent = labels[key] + (result.waiting ? ' · 等待下个周期' :
-        ' · 本批核对 ' + (result.read || 0) + ' 条，新增 ' + (result.new || 0) + ' 条');
-      return result;
-    } catch (error) {
-      if ([401,403].includes(error.status)) {
-        active = repairing = false;
-        controls();
-        message.textContent = error.message;
-        return;
-      }
-      const attempts = (failures.get(key)?.attempts || 0)+1;
-      const wait = Math.min(300, 15 * 2 ** Math.min(attempts-1,5));
-      failures.set(key,{attempts,until:Date.now()+wait*1000});
-      message.textContent = labels[key] + ' · ' + error.message + ' · ' + wait + ' 秒后重试';
-    }
-  }
-  async function tick() {
-    if (busy) return;
-    if (!active && !repairing) return;
-    if (todayRunning) return schedule(5000);
-    busy = true;
-    let delay = 60000;
-    try {
-      let rows = await refresh();
-      for (const lane of [...lanes,'review']) {
-        if (!active || todayRunning) break;
-        const key = 'wms_' + lane, row = rows[key];
-        if (!ready(key) || (row?.state === 'ok' && (lane === 'review' ?
-            Date.now()-row.cursor_ms < 360000 : row.lag === 0))) continue;
-        await processLane(lane,false);
-        rows = await refresh();
-      }
-      if (repairing && !todayRunning) {
-        for (let n=0; n<3; n++) {
-          const lane = lanes[index++ % 3], key = 'repair_' + lane;
-          if (rows[key]?.due === 0 || !ready(key)) continue;
-          await processLane(lane,true);
-          rows = await refresh();
-          break;
-        }
-        if (lanes.every(lane => rows['repair_'+lane]?.due === 0)) {
-          repairing = false;
-          repairNote.textContent = '本次历史缺口核对完成';
-          controls();
-        }
-      }
-      if ((repairing && lanes.some(lane => ready('repair_'+lane) && rows['repair_'+lane]?.due !== 0)) ||
-          (active && lanes.some(lane => ready('wms_'+lane) && rows['wms_'+lane]?.lag))) delay = 2000;
-      if (failures.size && (active || repairing)) delay = Math.min(delay,15000);
-    } catch (error) {
-      note.textContent = error.message;
-      if ([401,403].includes(error.status)) { active = repairing = false; controls(); }
-      delay = 30000;
-    } finally {
-      busy = false;
-      schedule(delay);
-    }
-  }
-  button.onclick = () => {
-    active = !active;
-    controls();
-    note.textContent = active ? '正在检查进度…' : '增量已暂停，已发请求会正常完成。';
-    if (active && !busy) schedule(0);
   };
-  repairButton.onclick = () => {
-    repairing = !repairing;
-    controls();
-    repairNote.textContent = repairing ? '已加入回补队列，按断点继续。' : '回补已暂停，已发请求会正常完成。';
-    if (repairing && !busy) schedule(0);
-  };
-  refreshHubCenter = () => busy ? undefined : refresh();
   $('[data-rule-pane="center"]').hidden = false;
   for (const key of ['sync','winit-sync']) {
     $('[data-rule-pane="' + key + '"]').hidden = true;
@@ -7057,7 +6946,6 @@ run(async function boot() {
     response.catch(() => {});
     initialFeeRead = {path, controller, response, summary:requestInitialFeeSummary(controller.signal)};
   }
-  $('#wmsFulfillmentCard').hidden = !ME.wmsFulfillmentSync;
   if (ME.wmsFulfillmentSync && allowedView('rules')) {
     setupHubSync();
     if (allowedView('track')) setupTodaySync();
@@ -7087,7 +6975,7 @@ run(async function boot() {
   setupAccountMenu(accountMenu);
   $('#openChannelGroups').hidden = !can('configure');
   $('#channelGroupAction').hidden = !can('configure');
-  for (const id of ['exportTrack', 'exportAlerts', 'exportTrackZip', 'exportAlertsZip', 'exportChannels', 'exportChannelGroups']) {
+  for (const id of ['exportTrack', 'exportAlerts', 'exportTrackZip', 'exportAlertsZip', 'exportChannels', 'exportChannelRates', 'exportChannelGroups']) {
     document.getElementById(id).hidden = !can('export');
   }
   if (!ME.preview) $('#currentChannelTip').textContent += ' · 点击渠道查看履约单';
@@ -7305,29 +7193,6 @@ run(async function boot() {
     await reloadRules();
     toast('已刷新数据与规则');
   });
-  $('#wmsFulfillmentForm').onsubmit = async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const result = $('#wmsFulfillmentResult');
-    const buttons = [...form.querySelectorAll('button')];
-    const data = new FormData(form);
-    const write = event.submitter?.value === 'apply';
-    buttons.forEach(button => { button.disabled = true; });
-    result.textContent = '正在核对 WMS 履约单…';
-    try {
-      const reply = await api('/api/wms/fulfillment-sync', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({lane: data.get('lane'), start: data.get('start') + ':00+08:00',
-          end: data.get('end') + ':00+08:00', apply: write}),
-      });
-      result.textContent = `查询 ${reply.read} 单，新增 ${reply.new} 单，更新 ${reply.updated} 单，已入库并回查 ${reply.verified} 单。`;
-      if (reply.committed) await reloadRules();
-    } catch (error) {
-      result.textContent = error.message;
-    } finally {
-      buttons.forEach(button => { button.disabled = false; });
-    }
-  };
   $('#exportTrack').onclick = function () {
     run(() => trackExportQuery ? downloadReport(this, 'track', trackExportQuery) : toast('当前没有可导出的数据'));
   };
@@ -7340,11 +7205,12 @@ run(async function boot() {
   $('#exportAlertsZip').onclick = function () {
     run(() => alertsExportQuery ? downloadReport(this, 'alerts', alertsExportQuery + '&tracks=true') : toast('当前没有可导出的数据'));
   };
-  $('#exportChannels').onclick = function () {
+  for (const id of ['exportChannels','exportChannelRates']) document.getElementById(id).onclick = function () {
     run(() => {
       if (!channelsExportQuery) return toast('当前没有可导出的数据');
       const query = new URLSearchParams(channelsExportQuery);
       query.set('day_mode', channelDayMode);
+      if (id === 'exportChannelRates') query.set('report_type','rates');
       return downloadReport(this, 'channels', query);
     });
   };

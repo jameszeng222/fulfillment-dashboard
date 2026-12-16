@@ -915,7 +915,8 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
              start: str = "", end: str = "", channel: str = "", week: str = "",
              basis: TimingBasis = "shipped", date_basis: DateBasis = DEFAULT_DATE_BASIS, channel_group: str = "",
              dimension: Literal["lastmile", "group"] = "lastmile",
-             day_mode: Literal["calendar", "workday"] = "calendar"):
+             day_mode: Literal["calendar", "workday"] = "calendar",
+             report_type: Literal["comparison", "rates"] = "comparison"):
     actor = exports.authorize(request) if request.method == "POST" else None
     if not actor:
         core.require_reader(request)
@@ -930,8 +931,9 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
     cond, args = _cond(month, wh, pf, cr, cn, start=start, end=end, lastmile=lastmile, channel=channel, week=week,
                        date_basis=date_basis, require_time=True, group_selection=selection)
     grouping = json.dumps(groups, ensure_ascii=False, sort_keys=True) if dimension == "group" else ""
+    windows = tuple(range(1,31)) if actor and report_type=="rates" else DELIVERY_WINDOWS
     report = _channel_report(core.snapshot_key(), archive, json.dumps(saved, sort_keys=True), basis, cond, tuple(args),
-                             date_basis, dimension, grouping, _online_bucket=online_bucket())
+                             date_basis, dimension, grouping, _online_bucket=online_bucket(), windows=windows)
     result = {**report, "dateBasis": date_basis, "rows": [row for row in report["rows"] if row["orders"] >= min_n]}
     if dimension == "group" and not actor:
         selected = core.filter_values(channel_group)
@@ -941,7 +943,7 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
              for group in groups if not selected or group["name"] in selected),
             key=lambda group: (-group["orders"], group["key"]),
         )
-    return exports.channels_download(actor, result, day_mode, DELIVERY_WINDOWS) if actor else result
+    return exports.channels_download(actor, result, day_mode, windows, rates_only=report_type=="rates") if actor else result
 
 
 @router.get("/channel-track-attainment")
@@ -1056,7 +1058,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
 
 @lru_cache(maxsize=32)
 def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, dimension="lastmile", grouping="",
-                    _online_bucket=None):
+                    _online_bucket=None, windows=DELIVERY_WINDOWS):
     con = core.duck()
     try:
         raw_facts = core.active_facts(core.order_facts(con))
@@ -1078,7 +1080,14 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
             con.register("comparison_groups", pd.DataFrame(group_rows, columns=["channel","label"]).astype("string"))
             group_join = "LEFT JOIN comparison_groups g ON g.channel=trim(o.当前渠道)"
             key = f"coalesce(g.label,'{channel_groups.UNGROUPED}')"
-        scoped = f"""SELECT {key} AS key,
+        # One row per fulfillment, even if several rules fired or the case was closed.
+        with core.ops() as ops:
+            tables = {r[0] for r in ops.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            sources = [f"SELECT order_no FROM {table} WHERE order_no IS NOT NULL"
+                       for table in ("alerts","alert_history") if table in tables]
+            marked = [r[0] for r in ops.execute(" UNION ".join(sources))] if sources else []
+        con.execute("CREATE TEMP TABLE marked AS SELECT DISTINCT unnest(?::VARCHAR[]) AS no", [marked])
+        scoped = f"""SELECT {key} AS key, m.no IS NOT NULL AS was_alerted,
                             coalesce(o.目的国中文,o.目的国) AS ctry,
                             o.{DELIVERY_CLOCK} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,
                             {minutes} AS duration_min, {sla_start} AS sla_start,
@@ -1088,6 +1097,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                             {active} AS in_transit,
                             {online_24h_fields(online_start)}
                      FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
+                     LEFT JOIN marked m ON m.no=o.履约单号
                      {group_join} {scan_join} WHERE 1=1{cond}"""
         usable = "o.duration_min>0"
         sla_minutes = elapsed_minutes("o.sla_start", "o.delivered")
@@ -1095,13 +1105,14 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         grouped = con.execute(f"""
             WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS ({scoped})
             SELECT grouping(o.ctry) AS channel_total, o.key, o.ctry, count(*) AS orders,
+                   count(*) FILTER (WHERE o.was_alerted) AS alertOrders,
                    count(o.delivered) AS signed,
                    count(*) FILTER (WHERE {usable}) AS samples,
                    count(*) FILTER (WHERE {usable} AND o.delivery_source='WMS') AS fallbackSamples,
                    round(avg(o.duration_min) FILTER (WHERE {usable}) / 1440.0, 2) AS avgDays,
                    round(quantile_cont(o.duration_min, 0.9) FILTER (WHERE {usable}) / 1440.0, 2) AS p90Days,
-                   {delivery_window_counts("o.calendar_days")},
-                   {delivery_window_counts("o.weekday_days", prefix="w")},
+                   {delivery_window_counts("o.calendar_days", windows=windows)},
+                   {delivery_window_counts("o.weekday_days", prefix="w", windows=windows)},
                    {ONLINE_24H_COUNTS},
                    count(*) FILTER (WHERE {sla_usable}) AS sla_samples,
                    count(*) FILTER (WHERE {sla_usable} AND {sla_minutes}<=o.sla_days*1440) AS within_sla,
@@ -1122,10 +1133,10 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
 
     records, by_country = [], []
     for row in grouped:
-        window_counts = {day: row.pop(f"d{day}") for day in DELIVERY_WINDOWS}
-        workday_counts = {day: row.pop(f"w{day}") for day in DELIVERY_WINDOWS}
-        row["deliveryRates"] = delivery_rates(window_counts, row["orders"])
-        row["workdayDeliveryRates"] = delivery_rates(workday_counts, row["orders"])
+        window_counts = {day: row.pop(f"d{day}") for day in windows}
+        workday_counts = {day: row.pop(f"w{day}") for day in windows}
+        row["deliveryRates"] = delivery_rates(window_counts, row["orders"], windows=windows)
+        row["workdayDeliveryRates"] = delivery_rates(workday_counts, row["orders"], windows=windows)
         name = row["key"]
         if dimension == "group" and name == channel_groups.UNGROUPED:
             name = channel_groups.UNGROUPED_LABEL
@@ -1144,6 +1155,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         for day in DELIVERY_WINDOWS:
             row[f"rate{day}"] = row["deliveryRates"][str(day)]
         row["slaRate"] = pct(row.pop("within_sla"), row["sla_samples"])
+        row["alertRate"] = pct(row["alertOrders"], row["orders"])
         row["overRate"] = pct(row["overdue"], row["slaInTransit"])
         records.append(row)
     return core.clean({"asof": str(asof), "dateAsof": date_asof, "basis": basis, "rateBasis": basis, "dimension": dimension,
