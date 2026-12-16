@@ -2468,8 +2468,6 @@ function renderDash(d, f) {
   const k = d.kpi;
   const defs = [
     ['履约总数', k.totalOrders == null ? '—' : fmt(k.totalOrders), '', 'box', 'blue'],
-    ['有效单数', fmt(k.orders), '', 'check', 'green'],
-    ['取消单数', k.canceledOrders == null ? '—' : fmt(k.canceledOrders), '', 'clock', 'amber'],
     ['总件数', fmt(k.items), '', 'layers', 'blue'],
     ['妥投覆盖率', measure(k.signRate, '%'), '', 'check', 'green'],
     ['仓内处理', k.inboundHours == null ? '—' : `${fmt1(k.inboundHours)} <small>小时</small>`, '', 'warehouse', 'violet'],
@@ -5974,7 +5972,16 @@ function renderSyncStatus(state) {
   $('#pollStatus').textContent = pollLabel;
   $('#pollSummary').innerHTML = sourceRows([
     ['查询范围', '近 3 个月出库的合规运单，以及出库 3–5 个月且未签收的合规运单'],
-    ['运行计划', poll.schedule?.hub ? '每小时目标 4,000 单 · 新单和到期单优先 · 积压连续查' : poll.schedule ? '每 2 小时检查 · 单批最多 4,000 运单' : '计划任务状态暂不可读'],
+    ['运行计划', poll.schedule?.hub ? '每小时启动 · 每批最多 4,000 单 · 到期连续查' : poll.schedule ? '每 2 小时检查 · 单批最多 4,000 运单' : '计划任务状态暂不可读'],
+    ...(poll.schedule?.hub ? [
+      ['复查间隔', '派送中、待取件、投递失败及异常约 2 小时 · 近 14 天普通在途约 4 小时 · 较早在途约 12 小时'],
+      ...(poll.coverage?.recentCheckP95Hours != null ? [
+        ['近 14 天出库', `已查单中 95% 在最近 ${poll.coverage.recentCheckP95Hours} 小时内查过 · 未首查 ${fmt(poll.coverage.recentUnchecked)} 单`],
+      ] : []),
+      ...(run?.detail?.advanced ? [
+        ['本批新轨迹从发生到查到', `${fmt(run.detail.advanced)} 单 · 中位 ${fmt(run.detail.eventMinutesP50)} 分钟 · 95% 在 ${fmt(run.detail.eventMinutesP95)} 分钟内（含承运商上报时间，不含首次查询）`],
+      ] : []),
+    ] : []),
     ...(poll.coverage ? [
       ['待持续核对范围', `${fmt(poll.coverage.orders)} 单 · 出库 3–5 个月 ${fmt(poll.coverage.olderOrders)} 单`],
       ['逐单核对进度', `近 24 小时成功 ${fmt(poll.coverage.verified24h)} 单 · 待首次核对 ${fmt(poll.coverage.uncheckedOrders)} 单 · 最近一次异常 ${fmt(poll.coverage.exceptionOrders)} 单`],
@@ -6899,6 +6906,7 @@ function renderHubCenter(data) {
     if (job.job === 'yunexpress_history') return '30 天前 · 到期复核';
     if (job.job === 'daily_check') return '历史数据核对';
     if (job.day) return job.day;
+    if (job.job === 'wms_completion') return '仅确认已完成 · 每批最多 120 单';
     if (job.job === 'wms_cancel_times') return '从新到旧 · 每批最多 50 单';
     if (job.job === 'wms_integrity') return row.due ? fmt(row.due) + ' 天有差异' : '近 30 天 · 逐日轮查';
     if (job.job === 'wms_review') return job.review ? '本批前待查 ' + fmt(job.review.eligible) + ' · 批后待查 ' + fmt(row.due ?? job.review.eligible) + ' · 未返回 ' + fmt(job.review.missing || 0) : '近 30 天 · 未出库';
