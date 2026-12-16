@@ -26,7 +26,7 @@ ORDER_FIELDS = (
     "warehouseCode", "performOrderState", "performOrderStateRemark",
     "logisticsSupplierName", "logisticsChannelName", "expressOrderNo",
     "zhuanDanHao", "boxExpressOrderNo", "country", "countryCode",
-    "createTime", "payTime", "signOffTime", "signTime", "packFinishTime",
+    "createTime", "payTime", "signOffTime", "signTime", "packFinishTime", "cancelTime",
 )
 ITEM_FIELDS = ("skuCode", "skuProductName", "categoryNameCn", "batchCode", "amount", "isCanceled")
 
@@ -164,7 +164,7 @@ async def discover_orders(session):
     raise GatewayError(code, message, 403)
 
 
-async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False, partial_review=False, count_only=False):
+async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False, partial_review=False, count_only=False, canceled=False, delivery_numbers=None):
     url = required_url("OPS_SITE_MCP_URL")
     key = setting("OPS_SITE_MCP_KEY")
     if not key:
@@ -185,7 +185,7 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense
 
     failure = None
     try:
-        with anyio.fail_after(20 if drawer else (1800 if dense else 240)):
+        with anyio.fail_after(20 if drawer else (45 if canceled or count_only or delivery_numbers else 1800 if dense else 240)):
             async with httpx.AsyncClient(headers={"Authorization": "Bearer " + key},
                                          event_hooks={"response": [check_response]},
                                          timeout=75, follow_redirects=False) as client:
@@ -194,10 +194,12 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense
                         initialized = await session.initialize()
                         if initialized.capabilities.tools is None:
                             raise GatewayError("WMS_TOOLS_DISABLED", "站点 MCP 未提供工具查询能力。", 403)
+                        if delivery_numbers is not None:
+                            return await read_delivery_times(session, delivery_numbers)
                         matched = await discover_orders(session)
                         if drawer:
                             return await read_drawer(session, matched, start, end, numbers)
-                        return await read_window(session, start, end, lane, numbers, matched, dense=dense, partial_review=partial_review, count_only=count_only)
+                        return await read_window(session, start, end, lane, numbers, matched, dense=dense, partial_review=partial_review, count_only=count_only, canceled=canceled)
     except* GatewayError as errors:
         failure = errors.exceptions[0]
         while isinstance(failure, BaseExceptionGroup):
@@ -215,7 +217,25 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense
     raise failure from None
 
 
-async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL, *, dense=False, partial_review=False, count_only=False):
+async def read_delivery_times(session, numbers):
+    if not 1 <= len(numbers) <= 50 or not all(isinstance(n, str) and n.strip() for n in numbers):
+        raise ValueError("Invalid delivery scope")
+    reply = await session.call_tool("wms__list_delivery_orders",
+                                    {"deliveryOrderNoList": numbers, "pageSize": 50, "pageNo": 1})
+    if reply.isError:
+        raise GatewayError("WMS_DELIVERY_FAILED", "出库单时间核对失败")
+    payload = reply.structuredContent or json.loads("".join(b.text for b in reply.content if b.type == "text"))
+    data = payload.get("data") or {}
+    rows = data.get("records")
+    if (payload.get("code") != "SUCCESS" or not isinstance(rows, list)
+            or int(data["totalCount"]) != len(rows) or len(rows)>50
+            or any(r.get("deliveryOrderNo") not in numbers for r in rows)):
+        raise ValueError("Unexpected delivery response")
+    return [tuple(r.get(k) for k in ("relatedOrderNo", "deliveryOrderNo", "platCode",
+                                      "warehouseCode", "deliveryState", "updateTime")) for r in rows]
+
+
+async def read_window(session, start, end, lane="created", numbers=None, tool=TOOL, *, dense=False, partial_review=False, count_only=False, canceled=False):
     if not is_order_tool(tool):
         raise GatewayError("WMS_FORBIDDEN", "未授权的履约工具。", 403)
     if dense and (numbers is not None or not 0 <= end-start < 120000):
@@ -223,11 +243,15 @@ async def read_window(session, start, end, lane="created", numbers=None, tool=TO
     limit = 100000 if count_only else 12000 if dense else MAX_ORDERS
     clock = CLOCKS[lane]
     params = {clock + "Start": start, clock + "End": end, "pageSize": PAGE_SIZE}
+    if canceled:
+        params["performOrderStates"] = ["CANCELED"]
     if numbers is not None:
         if not 1 <= len(numbers) <= PAGE_SIZE:
             raise ValueError("Invalid review size")
         params["performOrderNoList"] = numbers
     total, orders = result_page(await session.call_tool(tool, {**params, "pageNo": 1}), 1, limit=limit)
+    if canceled and any(r["performOrderState"] != "CANCELED" for r in orders):
+        raise ValueError("Unexpected cancellation filter")
     if count_only:
         return total
     # Only page the current bounded window. Validate every page before committing.
@@ -264,6 +288,8 @@ async def read_window(session, start, end, lane="created", numbers=None, tool=TO
     if not dense and item_count > MAX_ITEMS:
         raise GatewayError("WMS_WINDOW_TOO_LARGE", "该时段 SKU 明细过多，请缩短时间范围。", 422)
     for order in orders:
+        if canceled and order["performOrderState"] != "CANCELED":
+            raise ValueError("Unexpected WMS state")
         if not str(order["platCode"] or "").strip() or (numbers and order["performOrderNo"] not in numbers):
             raise ValueError("Unexpected WMS scope")
         if not start <= int(order[clock]) <= end:

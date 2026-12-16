@@ -1,11 +1,11 @@
 """Display the scheduler's actual cadence and checkpoints without opening DuckDB."""
 from . import core, winit
 
-WMS_SECONDS = {"created": 300, "shipped": 300, "signed": 900, "review": 300, "late": 180}
+WMS_SECONDS = {"created": 300, "shipped": 300, "signed": 900, "review": 300, "late": 180, "integrity": 180, "cancel_times": 180}
 PERIODS = {"daily_check": 86400, "track17": 3600, "yunexpress": 180, "alerts": 60, "track17_history": 3600, "yunexpress_history": 600,
            **{"winit_" + k: v for k, v in winit.SYNC_INTERVALS.items()}}
 CHANNELS = {
-    "履约数据": {"wms_created": "创建", "wms_shipped": "签出", "wms_signed": "签收", "wms_review": "未完成单复核", "wms_late": "迟到数据回补"},
+    "履约数据": {"wms_created": "创建", "wms_shipped": "签出", "wms_signed": "签收", "wms_review": "未出库复核", "wms_late": "迟到数据回补", "wms_integrity": "按日对账", "wms_cancel_times": "取消时间补录"},
     "17TRACK": {"track17": "滚动轨迹", "track17_history": "超 5 个月未签收"},
     "云途": {"yunexpress": "近期运费", "yunexpress_history": "历史复核"},
     "万邑通": {"winit_fees": "费用", "winit_stock": "库存", "winit_age": "库龄", "winit_outbounds": "出库"},
@@ -29,7 +29,7 @@ def overview(tasks, now):
             stats = db.execute("SELECT eligible,oldest,unseen FROM hub_review_stats WHERE id=1").fetchone()
             review = dict(stats) if stats else None
             if review and "hub_review_missing" in tables:
-                review["missing"] = db.execute("SELECT count(*) FROM hub_review_missing").fetchone()[0]
+                review["missing"] = db.execute("SELECT count(*) FROM hub_review_missing WHERE retry_at>unixepoch()").fetchone()[0]
         if "hub_wms_late" in tables:
             late = dict(db.execute("""SELECT count(*) AS windows,
                 coalesce(sum(max(gap,0)),0) AS missing,coalesce(sum(max(-gap,0)),0) AS extra
@@ -50,6 +50,8 @@ def overview(tasks, now):
         if key == "wms_review" and review and review.get("missing") and status == "ok":
             status = "check"
         if key == "wms_late" and late and (late["missing"] or late["extra"]) and status == "ok":
+            status = "check"
+        if key == "wms_integrity" and row.get("due") and status == "ok":
             status = "check"
         if key == "wms_review" and row.get("due"):
             interval = 60
