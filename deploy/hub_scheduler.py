@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import traceback
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from time import time, sleep
@@ -14,7 +15,9 @@ from deploy.carrier_incremental import sync_tracking, sync_winit, sync_yunexpres
 
 
 def contention(exc):
-    return isinstance(exc, GatewayError) and exc.code in ("SYNC_BUSY", "FACTS_BUSY", "WMS_DB_BUSY")
+    return (isinstance(exc, GatewayError) and exc.code in ("SYNC_BUSY", "FACTS_BUSY", "WMS_DB_BUSY")
+            or isinstance(exc, sqlite3.OperationalError)
+            and getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 
 
 def run_wms(lane):
@@ -25,6 +28,12 @@ def run_wms(lane):
         with exclusive("hub-wms"):
             start = time()
             try:
+                if lane == "late":
+                    from app.hub_wms_late import reconcile
+                    from app.wms_fulfillment_api import event_window, commit_window
+                    result = asyncio.run(reconcile((int(start)-60)*1000, "hub-late", event_window, commit_window))
+                    hub_progress.record(job, start, result["read"])
+                    return 15 if result["more"] else WMS_SECONDS[lane]
                 result = asyncio.run(step(lane, "hub-scheduler", start))
             except Exception as error:
                 if contention(error):
@@ -46,7 +55,7 @@ class Scheduler:
     def __init__(self, limit, *, wms=False):
         self.jobs = {
             "daily_check": (hub_reconcile.run, PERIODS["daily_check"]),
-            "track17": (partial(sync_tracking, limit), PERIODS["track17"]),
+            "track17": (lambda: sync_tracking(limit, fill=not self.draining), PERIODS["track17"]),
             "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
             "track17_history": (partial(sync_tracking, 100, historical=True), PERIODS["track17_history"]),
             "yunexpress_history": (partial(sync_yunexpress, historical=True), PERIODS["yunexpress_history"]),
@@ -54,9 +63,8 @@ class Scheduler:
             **{"winit_" + k: (partial(sync_winit, k), v) for k, v in winit.SYNC_INTERVALS.items()},
         }
         self.wms = wms
-        self.previous = None
-        self.stalled = 0
-        self.rounds = 0
+        self.draining = False
+        self.next_hour = 0
 
     def delay(self, job, result):
         interval = self.jobs[job][1]
@@ -65,22 +73,21 @@ class Scheduler:
         if job == "alerts":
             return 2 if result["processed"] >= 4000 else interval
         if job == "track17":
-            overdue = result["overdue"]
-            self.stalled = self.stalled + 1 if self.previous is not None and overdue >= self.previous else 0
-            self.previous = overdue
-            self.rounds += 1
-            if overdue and self.stalled >= 2:
-                self.stalled = self.rounds = 0
-                self.previous = None
-                raise RuntimeError("Tracking backlog stalled")
-            if overdue and result["queried"] and self.rounds < 10:
+            # An hourly run can consist of several requests. Never fill the
+            # catch-up batches with shipments that have just been refreshed.
+            with core.ops() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS hub_hourly_tracking(id INTEGER PRIMARY KEY, next_at INTEGER)")
+                db.execute("INSERT OR REPLACE INTO hub_hourly_tracking VALUES(1,?)", (int(self.next_hour),))
+            self.draining = bool(result.get("remaining") and result["queried"])
+            if self.draining:
                 return 2
-            self.rounds = 0
-            self.previous = None
+            return max(2, self.next_hour - time()) if self.next_hour else interval
         return interval
 
     def run(self, job):
         start = time()
+        if job == "track17" and not self.draining:
+            self.next_hour = start + PERIODS[job]
         hub_progress.record(job, start, None, state="running")
         result = {}
         count = 0
@@ -92,13 +99,13 @@ class Scheduler:
         except Exception as exc:
             if contention(exc):
                 hub_progress.record(job, start, None, state="waiting")
-                print(job, "waiting", exc.code, "next_seconds", 15, flush=True)
+                print(job, "waiting", getattr(exc,"code","SQLITE_BUSY"), "next_seconds", 15, flush=True)
                 return 15
             frames = traceback.extract_tb(exc.__traceback__)
             print(job, type(exc).__name__, [(frame.name,frame.lineno) for frame in frames[-4:]], flush=True)
-            delay = 120 if job.startswith("winit_") or job == "daily_check" else self.jobs[job][1]
+            delay = 120 if job.startswith("winit_") or job in ("daily_check","track17") else self.jobs[job][1]
             state = "failed"
-        hub_progress.record(job, start, count, state=state, due=result.get("overdue", result.get("differences")))
+        hub_progress.record(job, start, count, state=state, due=result.get("remaining") if job == "track17" else result.get("overdue", result.get("differences")))
         print(job, state, "next_seconds", delay, flush=True)
         return delay
 
@@ -106,6 +113,21 @@ class Scheduler:
         last = {r["job"]: r for r in hub_progress.status()}
         due = {k: (last.get(k, {}).get("success") or 0) + interval
                for k, (_, interval) in self.jobs.items()}
+        track = last.get("track17", {})
+        # Run once after moving from short polls to hourly batches.
+        if track.get("state") in ("ok", "partial"):
+            due["track17"] = (track.get("attempted") or 0) + PERIODS["track17"]
+            with core.ops() as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='hub_hourly_tracking'").fetchone():
+                    due["track17"] = 0
+                else:
+                    row = db.execute("SELECT next_at FROM hub_hourly_tracking WHERE id=1").fetchone()
+                    if row:
+                        due["track17"] = row[0]
+                        self.next_hour = row[0]
+                        self.draining = bool(track.get("due"))
+                if track.get("due"):
+                    due["track17"] = 0
         for key in ("track17", "yunexpress"):
             if last.get(key, {}).get("state") in ("failed", "running"):
                 due[key] = 0
@@ -116,8 +138,13 @@ class Scheduler:
         with ThreadPoolExecutor(max_workers=5) as pool:
             while True:
                 if self.wms and time() >= heartbeat:
-                    hub_progress.record("wms_worker", time(), 0)
-                    heartbeat = time() + 60
+                    try:
+                        hub_progress.record("wms_worker", time(), 0)
+                        heartbeat = time() + 60
+                    except sqlite3.OperationalError as exc:
+                        if not contention(exc):
+                            raise
+                        heartbeat = time() + 5
                 for job in list(running):
                     if running[job].done():
                         try:

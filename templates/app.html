@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-r29">
+<link rel="stylesheet" href="/static/app.css?v=hub-batch-1216">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -831,7 +831,7 @@
             <div class="ct sync-card-head"><h2>履约增量</h2>
               <button class="btn" type="button" id="wmsAuto">开启本页自动同步</button>
             </div>
-            <p class="tip">创建和签出每 5 分钟检查，签收每 15 分钟检查，未完成单每 5 分钟分层复核。积压时按断点追赶。使用本页自动同步或手动历史回补时，请保持登录并打开页面。</p>
+            <p class="tip">创建和签出每 5 分钟检查，签收每 15 分钟检查，未完成单每 5 分钟分层复核。后台按小时段轮查近 72 小时的迟到记录。积压时按断点追赶。使用本页自动同步或手动历史回补时，请保持登录并打开页面。</p>
             <p class="tip" id="wmsEstimate"></p>
             <p class="tip" role="status" id="wmsAutoNote">自动同步未开启</p>
             <h3>历史回补记录</h3>
@@ -1165,6 +1165,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-r29" defer></script>
+<script src="/static/app.js?v=hub-batch-1216" defer></script>
 </body>
 </html>
