@@ -53,6 +53,8 @@ RATE_SLEEP = 0.35
 
 # 官方目录：https://res.17track.net/asset/carrier/info/apicarrier.all.json
 C_END_CARRIER_CODES = {
+    "postnet": 100644,
+    "posnet": 100644,
     "3pe": 191376,
     "3pe express": 191376,
     "correios brazil": 2151,
@@ -307,11 +309,11 @@ def local_event_time(event):
 
 def carrier_lookup(channel, c_end, previous_code, has_event):
     channel = (channel or "").strip().casefold()
-    if channel == "postnet":
-        return None, None
 
     name = (c_end or "").strip().casefold()
     mapped_code = C_END_CARRIER_CODES.get(name)
+    if not name and channel in ("postnet", "posnet"):
+        mapped_code = 100644
     fallback = REGISTRATION_ALIASES.get((channel, name))
     if channel == "wyt-usps":
         mapped_code = mapped_code or WYT_CARRIER_CODES.get(name)
@@ -343,8 +345,6 @@ def candidates(con, limit=0, days=0, carriers=None, completed=False):
     """
     where = [
         "coalesce(trim(c.快递单号),'') <> ''",
-        "lower(coalesce(trim(c.承运商),'')) <> 'postnet'",
-        "lower(coalesce(trim(c.C端承运商),'')) <> 'postnet'",
         ("c.签收时间 IS NOT NULL AND coalesce(c.状态,'') <> '已取消'" if completed else
          """c.签收时间 IS NULL AND coalesce(c.状态,'') NOT IN ('已取消','已完成')
             AND (c.签出时间 IS NOT NULL OR c.状态 IN ('已签出','物流异常'))"""),

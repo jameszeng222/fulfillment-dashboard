@@ -204,6 +204,13 @@ class RoleCapabilityTests(unittest.TestCase):
             self.assertEqual(status, 200, body)
             self.assertEqual(json.loads(body)["rows"], [])
 
+            with duckdb.connect(str(self.facts)) as con:
+                con.execute("UPDATE facts SET 状态='已取消' WHERE 履约单号='C'")
+            for query, count in (("",1),("&fulfillment=canceled",1),("&fulfillment=active",0),("&coverage=unshipped",0)):
+                status, _, body = self.request("viewer", created.split("&coverage")[0] + query)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(json.loads(body)["total"], count)
+
     def test_channel_summary_export_follows_selected_day_mode(self):
         report = {"basis": "shipped", "dimension": "group", "rows": [{
             "channel": "示例渠道", "orders": 120, "deliveryRates": {"2": 75}, "workdayDeliveryRates": {"2": 80},

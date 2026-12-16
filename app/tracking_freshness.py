@@ -34,8 +34,6 @@ def scope(con, with_followups=False, *, historical=False):
             LEFT JOIN {checks} c ON c.number=o.单号归一
             {followup_join}
             WHERE {core.active_order()} AND length(o.单号归一) BETWEEN 8 AND 50
-              AND lower(coalesce(trim(o.物流商),''))<>'postnet'
-              AND lower(coalesce(trim(o.C端承运商),''))<>'postnet'
               AND {dispatch}
               AND (o.签出时间>=date_trunc('day', now)-INTERVAL '3 months' OR o.已签收=0 OR {followup})
               AND ({followup} OR coalesce(t.状态,'')<>'Delivered' OR (

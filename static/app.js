@@ -2467,7 +2467,9 @@ function renderDash(d, f) {
 
   const k = d.kpi;
   const defs = [
-    ['履约单数', fmt(k.orders), '', 'box', 'blue'],
+    ['履约总数', k.totalOrders == null ? '—' : fmt(k.totalOrders), '', 'box', 'blue'],
+    ['有效单数', fmt(k.orders), '', 'check', 'green'],
+    ['取消单数', k.canceledOrders == null ? '—' : fmt(k.canceledOrders), '', 'clock', 'amber'],
     ['总件数', fmt(k.items), '', 'layers', 'blue'],
     ['妥投覆盖率', measure(k.signRate, '%'), '', 'check', 'green'],
     ['仓内处理', k.inboundHours == null ? '—' : `${fmt1(k.inboundHours)} <small>小时</small>`, '', 'warehouse', 'violet'],
@@ -2836,7 +2838,7 @@ function setTrackMode(mode) {
   $('#archiveFilters').hidden = !archived;
   $('#alertListTitle').textContent = archived ? '归档列表' : '预警处理清单';
   $('#alertListNote').textContent = archived ? '按归档时间从近到远' :
-    '按出库时间从近到远 · Postnet 预警暂缓显示';
+    '按出库时间从近到远 · 含南非 PostNet';
   $('#alertBatch').hidden = $('#alertSelectColumn').hidden = archived || !ME?.can_edit;
   $('#alertHandlerColumn').hidden = !archived;
   document.querySelectorAll('#trackTabs button').forEach(btn =>
@@ -2884,6 +2886,8 @@ function prepareTrack() {
     ...monitoringFilterDefs(),
     { type: 'select', label: '主预警', key: 'rule', options: ruleOptions() },
     { type: 'select', label: '处理结果', key: 'resolved_only', options: [{v: 'true', t: '已标记解决'}] },
+    { type: 'select', label: '履约状态', key: 'fulfillment', defaultLabel: '履约状态：全部',
+      options: [{v:'active', t:'有效单'}, {v:'canceled', t:'已取消'}] },
     { type: 'select', label: '轨迹覆盖', key: 'coverage',
       options: coverageOptions.map(([v, t]) => ({ v, t })) },
     { type: 'select', label: '排序', key: 'sort', defaultLabel: '排序：按筛选时间倒序', options: ['创建时间', '签出时间', '停滞天数', '逐条事件数'] },
@@ -3162,7 +3166,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
   renderedTrack = d;
 
   $('#trackBody').innerHTML = d.rows.length ? d.rows.map(r => `
-    <tr><td>${orderButton(r.履约单号, r.快递单号)}</td>
+    <tr><td>${orderButton(r.履约单号, r.快递单号)}${r.状态 === '已取消' ? '<span class="badge gray">已取消</span>' : ''}</td>
       <td>${esc(r.当前渠道 || '—')}<small class="cell-sub">${esc(r.物流商 || '—')} / ${esc(r.C端承运商 || '—')}</small></td>
       <td>${esc(r.仓库 || '—')}<small class="cell-sub">${esc(r.目的国中文 || '—')} · <span data-platform="${esc(r.平台 || '')}">${esc(r.平台名称 || platformName(r.平台))}</span></small></td>
       <td>${trackBadge(r.轨迹状态, r.轨迹状态中文, r.轨迹子状态, r.未注册 && !r.状态标签,
@@ -3171,7 +3175,7 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
         r.已签收 ? 'WMS 已签收 · 待核实' :
         r.签出时间 ? '已出库 · 待同步轨迹' : undefined))}</td>
       ${ME.preview ? '' : `<td>${trackingAlerts(r)}</td>`}
-      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}${r.签出时间 ? '出库 ' + dt(r.签出时间) : '未出库'}</td>
+      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}${r.签出时间 ? '出库 ' + dt(r.签出时间) : r.状态 === '已取消' ? '已取消' : '未出库'}</td>
       <td>${durationText(r.运输分钟)}</td>
       <td><span class="cell-truncate" title="${esc(r.最新描述 || '')}">${esc(r.最新描述 || '—')}</span>
         <small class="cell-sub mono">${r.最新事件当地时间 || r.最新事件时间 ? esc(trackTime(r.最新事件当地时间, r.最新事件时间)) : '—'}${r.逐条事件数 ? ` · ${fmt(r.逐条事件数)} 条事件` : ''}</small></td></tr>`).join('') :
@@ -5867,7 +5871,7 @@ const syncRunStates = {
 const pushStates = { queued: ['blue', '待入库'], applied: ['ok', '已入库'], ignored: ['m', '已核对'] };
 const syncReasons = {
   credentials: '请检查本机 17TRACK 凭据', prepare: '查询或准备数据失败', publish: '数据库切换失败',
-  interrupted: '上次任务中断', unmatched: '待匹配履约单', postnet: '按规则跳过 Postnet',
+  interrupted: '上次任务中断', unmatched: '待匹配履约单', postnet: '历史跳过记录（PostNet）',
   not_in_scope: '不在当前处理范围',
   outside_tracking_window: '出库超过五个月，已停止更新',
   different_carrier: '与已匹配的承运商代码不同', older: '本地已有更新的轨迹',
@@ -6482,7 +6486,7 @@ function drawerKeyValues(o, d) {
     ...(!ME.preview && !ME.openTest && ME.siteAccess ? [['收件人姓名', o.收件人姓名]] : []),
     ['收货国家', o.目的国中文 || o.目的国],
     ...(!ME.preview ? [['州 / 省', o.目的州省], ['城市', o.目的城市], ['邮编', o.目的邮编]] : []),
-    ['当前库内节点', o.签出时间 ? '已出库' : o.状态],
+    ['当前库内节点', o.状态 === '已取消' ? '已取消' : o.签出时间 ? '已出库' : o.状态],
     ['ERP 出库单状态', o.状态],
     ...(!ME.preview ? [[`ERP / WMS 妥投（${o.WMS时间口径 || '原始值'}）`, dt(o.WMS妥投时间 || o.签收时间)]] : []),
     ...(!ME.preview && o.WMS签收异常 ? [['WMS 签收校验', '时间异常 · 不计入时效']] : []),
@@ -6573,12 +6577,18 @@ async function loadOrderDetail(no, path, refresh = false) {
     </div>`).join('') : ms;
   const timelineLabel = events.length ? `${d.eventSource === 'archive' ? '17TRACK 历史回补' : '承运商逐条事件'} · ${fmt(events.length)} 条 · 当地时间` :
     ms ? '已入库关键节点 · 当地时间' : '暂无已入库的 17TRACK 事件';
+  const cancelStamp = o.取消时间 || o.已取消出库单更新时间 || o.取消首次确认时间;
+  const cancelLabel = o.取消时间 ? '已取消' : o.已取消出库单更新时间
+    ? '已取消（WMS 出库单更新时间）' : '已取消（中枢首次确认）';
   const fulfillmentTimeline = [
     ['客户下单（支付）', o.支付时间], ['创建履约单', o.创建时间],
     ['库内分配', o.分配时间], ['打包', o.打包时间], ['出库（签出）', o.签出时间],
+    ...(o.状态 === '已取消' ? [[cancelLabel, cancelStamp]] : []),
   ].filter(([, time]) => time).sort((a, b) => String(a[1]).localeCompare(String(b[1])))
-    .map(([label, time]) => `<li><b>${label}</b><time datetime="${esc(time)}">${dt(time)}</time></li>`).join('');
+    .map(([label, time]) => `<li><b>${label}</b><time datetime="${esc(time)}">${label === cancelLabel ? esc(String(time).replace('T', ' ').slice(0,19)) : dt(time)}</time></li>`).join('');
 
+  const missingCancelTime = o.状态 === '已取消' && !cancelStamp
+    ? '<li><b>已取消</b><span>历史取消时间未提供</span></li>' : '';
   const skus = (d.skus || []).map(s =>
     `<tr><td class="mono">${esc(s.sku)}</td><td>${esc(s.商品名称) || '—'}</td><td>${fmt(s.数量)}</td><td>${esc(s.类目) || '—'}</td></tr>`).join('');
 
@@ -6596,8 +6606,8 @@ async function loadOrderDetail(no, path, refresh = false) {
       <span>物流时间线</span>
       ${o.单号归一 ? `<a href="https://t.17track.net/zh-cn#nums=${encodeURIComponent(o.单号归一)}" target="_blank" rel="noopener noreferrer">在 17TRACK 查看 ↗</a>` : ''}
     </div>
-    ${fulfillmentTimeline ? `<section class="timeline-panel fulfillment-timeline" aria-labelledby="fulfillmentTimelineTitle">
-      <h4 id="fulfillmentTimelineTitle">${icon('warehouse')}履约节点（北京时间）</h4><ol>${fulfillmentTimeline}</ol>
+    ${fulfillmentTimeline || missingCancelTime ? `<section class="timeline-panel fulfillment-timeline" aria-labelledby="fulfillmentTimelineTitle">
+      <h4 id="fulfillmentTimelineTitle">${icon('warehouse')}履约节点（北京时间）</h4><ol>${fulfillmentTimeline}${missingCancelTime}</ol>
     </section>` : ''}
     <section class="timeline-panel carrier-timeline" aria-label="承运商轨迹">
       <h4>${icon('truck')}${timelineLabel}</h4>
@@ -6800,11 +6810,59 @@ function setupTodaySync() {
   };
 }
 
+function renderIntegrity(data, when) {
+  const days = $('#integrityDays'), diff = $('#integrityDiff');
+  const history = data.integrity || [];
+  const changed = r => r.upstream != null && (r.upstream !== r.total || r.upstreamCanceled !== r.canceled);
+  const count = (r, n, filter = '') => {
+    if (!allowedView('track') || !n) return fmt(n);
+    return `<button type="button" class="wi-count" data-day="${esc(r.day)}" data-filter="${filter}">${fmt(n)}</button>`;
+  };
+  const result = r => {
+    if (r.failed) return '<span class="sc-tag sc-err">重试中</span>';
+    if (r.upstream == null) return '<span class="tip">待核对</span>';
+    if (!changed(r)) return '<span class="sc-tag sc-ok">数量一致</span>';
+    const delta = (label, n) => n ? label + (n > 0 ? '少 ' : '多 ') + fmt(Math.abs(n)) : '';
+    return '<span class="sc-tag sc-warn">' +
+      [delta('中枢总数', r.upstream - r.total), delta('取消', r.upstreamCanceled - r.canceled)].filter(Boolean).join(' · ') + '</span>';
+  };
+  const root = $('#integrityRows');
+  function draw() {
+    const selected = history.slice(0, Number(days.value));
+    const rows = selected.filter(r => !diff.checked || changed(r) || r.failed);
+    $('#integrityNote').textContent = history.length ?
+      '已核对 ' + selected.filter(r => r.checked && !r.failed).length + ' / ' + selected.length + ' 天 · ' +
+      selected.filter(changed).length + ' 天有差异 · 中枢统计更新于 ' + when(history[0].updated) :
+      '等待后台首次核对';
+    root.innerHTML = rows.length ? rows.map(r => {
+      const time = when(r.cutoff / 1000).slice(-5);
+      return `<tr><td>${esc(r.day)}${time === '00:00' ? '' : '<small class="cell-sub">截止 ' + time + '（不含）</small>'}</td>
+        <td>${count(r,r.total)}</td><td>${count(r,r.total-r.canceled,'active')}</td>
+        <td>${count(r,r.canceled,'canceled')}</td><td>${count(r,r.pending,'unshipped')}</td>
+        <td>${fmt(r.upstream)}</td><td>${fmt(r.upstreamCanceled)}</td>
+        <td>${result(r)}</td><td>${when(r.checked)}</td></tr>`;
+    }).join('') : blankRow(9, history.length ? '当前范围暂无已发现的差异' : '等待后台首次核对');
+  }
+  root.onclick = event => {
+    const button = event.target.closest('[data-day]');
+    if (!button) return;
+    const {day, filter} = button.dataset;
+    const row = history.find(r => r.day === day);
+    const last = new Date(row.cutoff - 60000 + 8 * 3600000).toISOString().slice(0,16);
+    if (!last.startsWith(day)) return;
+    openTracking({date_basis:'created', start:day, end:last, ...(filter === 'unshipped' ?
+      {coverage:'unshipped'} : {fulfillment:filter})});
+  };
+  days.onchange = diff.onchange = draw;
+  draw();
+}
+
 function renderHubCenter(data) {
   const rows = Object.fromEntries(data.tasks.map(row => [row.job, row]));
   const when = seconds => seconds ? syncTime(new Date(seconds * 1000).toISOString()).slice(5) : '—';
   const span = seconds => seconds < 3600 ? Math.ceil(seconds/60) + ' 分钟' :
     Number((seconds/3600).toFixed(1)) + ' 小时';
+  renderIntegrity(data, when);
   const states = {ok:'正常', check:'待核对', behind:'积压', partial:'部分失败', failed:'失败', stale:'超时',
     waiting:'等待写入', running:'执行中', unknown:'未运行'};
   const needs = job => !['ok','running'].includes(job.status);
@@ -6825,7 +6883,7 @@ function renderHubCenter(data) {
     audit.querySelector('p').textContent = [
       late && ('近 72 小时按创建、签出、签收分时段核对 · 上游多 ' + fmt(late.missing) + ' 条 · 站内多 ' + fmt(late.extra) + ' 条，按各时段最近一次检查统计'),
       review && ('WMS 未返回 ' + fmt(review.missing || 0) + ' 单，独立重试'),
-      review && ('近 30 天未完成单 · 本批开始前待查 ' + fmt(review.eligible) + ' 单，其中未轮查 ' + fmt(review.unseen) + ' 单，最早复核 ' + when(review.oldest)),
+      review && ('近 30 天未出库单 · 本批开始前待查 ' + fmt(review.eligible) + ' 单，其中未轮查 ' + fmt(review.unseen) + ' 单，最早复核 ' + when(review.oldest)),
       '履约件数或明细行数不符 ' + a.items + ' 单', '预警单号或规则不符 ' + a.alerts + ' 条',
       'WMS 签收时间异常 ' + a.anomalies + ' 单，其中 17TRACK 已确认妥投 ' + a.supported + ' 单',
       '超过 5 个月的轨迹待复核 ' + fmt(a.historical) + ' 单', '库存快照缺日 ' + days(a.stock), '万邑通账单无记录日期 ' + days(a.fees),
@@ -6841,7 +6899,9 @@ function renderHubCenter(data) {
     if (job.job === 'yunexpress_history') return '30 天前 · 到期复核';
     if (job.job === 'daily_check') return '历史数据核对';
     if (job.day) return job.day;
-    if (job.job === 'wms_review') return job.review ? '本批前待查 ' + fmt(job.review.eligible) + ' · 未轮查 ' + fmt(row.due ?? job.review.unseen) + ' · 未返回 ' + fmt(job.review.missing || 0) : '近 30 天 · 分层复核';
+    if (job.job === 'wms_cancel_times') return '从新到旧 · 每批最多 50 单';
+    if (job.job === 'wms_integrity') return row.due ? fmt(row.due) + ' 天有差异' : '近 30 天 · 逐日轮查';
+    if (job.job === 'wms_review') return job.review ? '本批前待查 ' + fmt(job.review.eligible) + ' · 批后待查 ' + fmt(row.due ?? job.review.eligible) + ' · 未返回 ' + fmt(job.review.missing || 0) : '近 30 天 · 未出库';
     return when(row.cursor_ms / 1000);
   }
   function draw() {
@@ -6886,6 +6946,8 @@ function setupHubSync() {
       $('#scHealth').textContent = '状态读取失败，请稍后刷新';
       $('#scTime').textContent = '';
       $('#scRows').replaceChildren();
+      $('#integrityNote').textContent = '核对结果暂时无法读取';
+      $('#integrityRows').replaceChildren();
       throw error;
     }
   };
