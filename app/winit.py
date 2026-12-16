@@ -16,7 +16,7 @@ CONFIG_KEYS = ("APP_KEY", "TOKEN", "PLATFORM", "CLIENT_ID", "CLIENT_SECRET", "WA
 AGE_BUCKETS = ((0, 30), (31, 60), (61, 90), (91, 180), (181, None))
 AGE_BAND_SQL = "CASE WHEN age<=30 THEN 0 WHEN age<=60 THEN 1 WHEN age<=90 THEN 2 WHEN age<=180 THEN 3 ELSE 4 END"
 LAST_MILE_CHARGES = {"1000010", "1063247"}  # 最后一公里派送费及其旺季费用
-SYNC_INTERVALS = {"fees": 900, "outbounds": 21600, "stock": 1800, "age": 21600}
+SYNC_INTERVALS = {"fees": 900, "outbounds": 14400, "stock": 1800, "age": 21600}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS winit_sync_state (

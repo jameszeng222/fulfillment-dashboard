@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from time import time, sleep
 
-from app import core, hub_progress, hub_reconcile, winit
+from app import core, hub_priority, hub_progress, hub_reconcile, winit
 from app.hub_writer import exclusive, refresh_alerts
 from app.ops_gateway import GatewayError
 from app.sync_center import PERIODS, WMS_SECONDS
@@ -28,6 +28,13 @@ def run_wms(lane):
         with exclusive("hub-wms-review" if lane == "review" else "hub-wms"):
             start = time()
             try:
+                if lane == "completion":
+                    from app import wms_completion
+                    from app.wms_fulfillment_api import commit_window
+                    checked, updated = asyncio.run(wms_completion.supplement(int(start), commit_window))
+                    hub_progress.record(job, start, checked)
+                    print(job, "checked", checked, "completed", updated, flush=True)
+                    return max(30, WMS_SECONDS[lane] - (time()-start))
                 if lane == "cancel_times":
                     from app import wms_cancel_clocks
                     count = asyncio.run(wms_cancel_clocks.supplement())
@@ -70,17 +77,20 @@ class Scheduler:
             "daily_check": (hub_reconcile.run, PERIODS["daily_check"]),
             "track17": (lambda: sync_tracking(limit, fill=not self.draining), PERIODS["track17"]),
             "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
-            "track17_history": (partial(sync_tracking, 100, historical=True), PERIODS["track17_history"]),
+            "track17_history": (lambda: sync_tracking(self.history_limit, historical=True), PERIODS["track17_history"]),
             "yunexpress_history": (partial(sync_yunexpress, historical=True), PERIODS["yunexpress_history"]),
             "alerts": (refresh_alerts, PERIODS["alerts"]),
             **{"winit_" + k: (partial(sync_winit, k), v) for k, v in winit.SYNC_INTERVALS.items()},
         }
+        self.history_limit = 200
         self.wms = wms
         self.draining = False
         self.next_hour = 0
 
     def delay(self, job, result):
         interval = self.jobs[job][1]
+        if job == "daily_check":
+            return hub_priority.night_check(time(), time())-time()
         if job == "yunexpress":
             return 2 if result["checked"] else interval
         if job == "alerts":
@@ -148,7 +158,10 @@ class Scheduler:
         heartbeat = 0
         if self.wms:
             due.update({f"wms_{k}": 0 for k in WMS_SECONDS})
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        started = time()
+        due = {key: max(started, when) for key, when in due.items()}
+        due["daily_check"] = hub_priority.night_check(started,last.get("daily_check",{}).get("success"))
+        with ThreadPoolExecutor(max_workers=hub_priority.WORKERS) as pool:
             while True:
                 if self.wms and time() >= heartbeat:
                     try:
@@ -166,22 +179,11 @@ class Scheduler:
                             print(job, "worker_error", type(error).__name__, flush=True)
                             delay = 120
                         due[job] = time() + delay
-                for job in sorted(due, key=due.get):
-                    if job in running or time() < due[job]:
-                        continue
-                    if job.startswith("wms_"):
-                        if job == "wms_review" or not any(k.startswith("wms_") and k != "wms_review" for k in running):
-                            running[job] = pool.submit(run_wms, job[4:])
-                        continue
-                    if any(job in pair and any(k in running for k in pair) for pair in
-                           (("track17","track17_history"),("yunexpress","yunexpress_history"))):
-                        continue
-                    # Slow outbound pages must not starve stock, age and fee refreshes.
-                    # WinitClient.get still shares the same request pacing lock across workers.
-                    if job in ("winit_stock", "winit_age", "winit_fees") and any(
-                            k in running for k in ("winit_stock", "winit_age", "winit_fees")):
-                        continue
-                    running[job] = pool.submit(self.run, job)
+                for job in hub_priority.ready(due, running, time()):
+                    if job == "track17_history":
+                        self.history_limit = 300 if len(running)<2 and not self.draining else 200
+                    action, arg = (run_wms,job[4:]) if job.startswith("wms_") else (self.run,job)
+                    running[job] = pool.submit(hub_priority.dispatch, job, action, arg)
                 sleep(1)
 
 
