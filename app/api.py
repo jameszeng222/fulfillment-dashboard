@@ -421,7 +421,7 @@ def order_detail(order_no: str, request: Request, q: str = ""):
         detail_fields = [
             f"""any_value(nullif(trim("{column}"),'')) AS "{label}" """
             if column in fields else f'NULL AS "{label}"'
-            for column, label in (("省、州", "目的州省"), ("城市", "目的城市"), ("邮编", "目的邮编"),
+            for column, label in (("转单号","转单号"),("省、州", "目的州省"), ("城市", "目的城市"), ("邮编", "目的邮编"),
                                   ("履约单创建人", "履约单创建人"), ("履约单创建原因", "履约单创建原因"))
         ] if not preview else []
         if not preview:
@@ -503,7 +503,7 @@ def order_detail(order_no: str, request: Request, q: str = ""):
     with core.ops() as o:
         drawer = cached_drawer(o, order_no, detail.get("仓库"), detail.get("快递单号")) if core.managed_hub_site() else None
         if drawer:
-            detail.update(drawer["fields"])
+            detail.update({k:v for k,v in drawer["fields"].items() if not detail.get(k)})
         notes = [dict(r) for r in o.execute(
             "SELECT ts, actor, body FROM order_notes WHERE order_no=? ORDER BY ts DESC",
             (order_no,)).fetchall()]
@@ -642,7 +642,7 @@ def list_alerts(request: Request, tracks: bool = False,
         total = o.execute(f"SELECT count(*) {base}{where}", a).fetchone()[0]
         if actor and total > exports.MAX_DETAIL_SCOPE:
             raise exports.outside_detail_scope()
-        fields = ("a.order_no,a.tracking_no,a.rule_cn,a.shipped_date,a.level,a.carrier,a.days,a.handle_at"
+        fields = ("a.order_no,a.tracking_no,a.rule_cn,a.shipped_date,a.level,a.carrier,a.days,a.handle_at,a.last_mile,a.country,a.track_status,a.track_sub"
                   + (",a.shipped_at" if has_timestamp else "") + (",a.current_channel" if has_channel else "")) if actor else "a.*"
         rows = [dict(r) for r in o.execute(
             f"SELECT {fields}{shipped_column}{channel_column} "

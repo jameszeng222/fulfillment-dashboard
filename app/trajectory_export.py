@@ -1,14 +1,13 @@
 """Build the complete trajectory download for the selected alert waybills."""
-import csv
 from datetime import timedelta
-from io import BytesIO, TextIOWrapper
+from io import BytesIO
 from itertools import groupby
 from contextlib import closing
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZipFile
 
 from fastapi import HTTPException
 
-from .exports import csv_cell, DETAIL_DAILY_LIMIT
+from .exports import workbook, DETAIL_DAILY_LIMIT
 
 from . import core, tracking_archive
 from .tracking_clock import carrier_wall_time
@@ -65,15 +64,16 @@ def _event_rows(con, alerts):
         yield from batch
 
 
-def _write_track_csv(stream, events):
-    writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
-    writer.writerow(["履约单号", "运单号", "节点当地时间", "节点时间（北京时间）", "节点时间（UTC）",
-                     "主状态", "子状态", "轨迹描述", "轨迹地点", "事件承运商", "事件承运商代码", "数据来源"])
-    count = 0
-    for (order_no, waybill), rows in groupby(events, key=lambda row: row[:2]):
+HEADERS = ["履约单号", "运单号", "节点当地时间", "节点时间（北京时间）", "节点时间（UTC）",
+           "主状态", "子状态", "轨迹描述", "轨迹地点", "事件承运商", "事件承运商代码", "数据来源"]
+
+
+def track_rows(events):
+    rows = []
+    for (order_no, waybill), group in groupby(events, key=lambda row: row[:2]):
         timeline = []
         native_keys = set()
-        for _, _, utc_at, wall, local_raw, iso, stage, sub, description, place, provider, code, source in rows:
+        for _, _, utc_at, wall, local_raw, iso, stage, sub, description, place, provider, code, source in group:
             local = wall or carrier_wall_time(local_raw, iso)
             key = (utc_at or local, *(str(value or "").strip() for value in (sub, description, place, provider)))
             if source:
@@ -82,20 +82,19 @@ def _write_track_csv(stream, events):
         for key, utc_at, local, stage, sub, description, place, provider, code, source in timeline:
             if not source and key in native_keys:
                 continue
-            count += 1
-            if count > DETAIL_DAILY_LIMIT:
+            if len(rows) >= DETAIL_DAILY_LIMIT:
                 raise HTTPException(422, "轨迹节点过多，请缩小每页单量")
             beijing = utc_at + timedelta(hours=8) if utc_at else None
-            writer.writerow(map(csv_cell, (order_no, waybill, local, beijing, utc_at, stage, sub,
-                                          description, place, provider, code, "近期轨迹" if source else "历史轨迹")))
-    return count
+            rows.append((order_no, waybill, local, beijing, utc_at, stage, sub,
+                         description, place, provider, code, "近期轨迹" if source else "历史轨迹"))
+    return rows
 
 
-def bundle(detail_csv, alerts, details="预警明细.csv"):
+def bundle(detail, alerts, details="预警明细.xlsx"):
+    with closing(core.duck()) as con:
+        rows = track_rows(_event_rows(con, alerts))
     output = BytesIO()
-    with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=4) as archive:
-        archive.writestr(details, detail_csv)
-        with closing(core.duck()) as con, archive.open("轨迹明细.csv", "w") as file:
-            with TextIOWrapper(file, encoding="utf-8-sig", newline="") as stream:
-                count = _write_track_csv(stream, _event_rows(con, alerts))
-    return output.getvalue(), count
+    with ZipFile(output, "w") as archive:
+        archive.writestr(details, detail)
+        archive.writestr("轨迹明细.xlsx", workbook(HEADERS, rows))
+    return output.getvalue(), len(rows)

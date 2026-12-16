@@ -1,4 +1,5 @@
 """Site-authenticated access to the fixed WMS fulfillment import."""
+import asyncio
 from datetime import datetime
 from contextlib import closing
 import traceback
@@ -89,6 +90,9 @@ async def sync_wms(request: Request, window: Window):
                 raise GatewayError("WMS_INVALID_DATA", "WMS 履约单或 SKU 明细校验未通过。") from None
 
 
+REVIEW_LIMIT = 240
+
+
 def review_orders(end):
     """Rotate the urgent, recent and older queues independently of event cursors."""
     with core.ops() as ops:
@@ -119,37 +123,52 @@ def review_orders(end):
               AND (r.checked IS NULL OR r.checked<?-CASE bucket
                    WHEN 0 THEN 3600 WHEN 1 THEN 21600 ELSE 86400 END))
             SELECT bucket,履约单号,创建时间,count(*) OVER() AS eligible,
-                   min(checked) OVER() AS oldest, count(*) FILTER(WHERE checked IS NULL) OVER() AS unseen
+                   min(checked) OVER() AS oldest, count(*) FILTER(WHERE checked IS NULL) OVER() AS unseen, checked IS NULL AS first_pass
             FROM candidates
-            QUALIFY row_number() OVER(PARTITION BY bucket ORDER BY checked NULLS FIRST,创建时间,履约单号)<=20
-            ORDER BY bucket,创建时间,履约单号""", [stop]*4 + [blocked,end//1000]).fetchall()
+            ORDER BY row_number() OVER(PARTITION BY bucket ORDER BY checked NULLS FIRST,创建时间,履约单号),
+                     bucket LIMIT ?""", [stop]*4 + [blocked,end//1000,REVIEW_LIMIT]).fetchall()
     with core.ops() as ops:
         ops.execute("""CREATE TABLE IF NOT EXISTS hub_review_stats(id INTEGER PRIMARY KEY,
                        eligible INTEGER, oldest INTEGER, unseen INTEGER)""")
         ops.execute("INSERT OR REPLACE INTO hub_review_stats VALUES(1,?,?,?)",
-                    rows[0][3:] if rows else (0,None,0))
-    return [[r for r in rows if r[0]==k] for k in (0, 1, 2)]
+                    rows[0][3:6] if rows else (0,None,0))
+    rows.sort(key=lambda r: (r[2],r[1]))
+    return [rows[i:i+20] for i in range(0,len(rows),20)]
 
 
 async def review_batch(end, actor, request):
     result = {"read": 0, "new": 0, "updated": 0}
-    for group in await anyio.to_thread.run_sync(review_orders, end):
-        if not group:
-            continue
+    groups = await anyio.to_thread.run_sync(review_orders, end)
+    if not groups:
+        return result
+
+    def ms(dt):
+        return int(dt.replace(tzinfo=wms_fulfillment.BEIJING).timestamp()*1000)
+
+    async def read(group):
         numbers = [r[1] for r in group]
-        def ms(dt):
-            return int(dt.replace(tzinfo=wms_fulfillment.BEIJING).timestamp()*1000)
         start = max(0, ms(group[0][2])-60000)
         stop = min(end-1, ms(group[-1][2])+60000)
         records = await wms_fulfillment.fetch(start, stop, "created", numbers, partial_review=True)
         if records is None:
             raise GatewayError("WMS_FORBIDDEN", "未获 WMS 查询授权。", 403)
+        return numbers, records
+
+    # Never hold the live increment lock during upstream calls. Commit at most
+    # 120 records per transaction, and only advance successfully read groups.
+    for offset in range(0, len(groups), 6):
+        requested, records = set(), []
+        for pair in range(offset, min(offset+6,len(groups)), 2):
+            answers = await asyncio.gather(*(read(g) for g in groups[pair:pair+2]))
+            for numbers, page in answers:
+                requested.update(numbers)
+                records.extend(page)
         if request is not None:
             authorize(request)
-        batch = await anyio.to_thread.run_sync(lambda: apply(records, actor=actor, commit=True))
+        batch = await anyio.to_thread.run_sync(lambda: commit_window(records, actor))
         with core.ops() as db:
             returned = {r["performOrderNo"] for r in records}
-            missing = set(numbers) - returned
+            missing = requested - returned
             db.executemany("INSERT OR REPLACE INTO hub_review_seen VALUES (?,unixepoch())", [(n,) for n in returned])
             db.executemany("DELETE FROM hub_review_missing WHERE number=?", [(n,) for n in returned])
             db.executemany("INSERT OR REPLACE INTO hub_review_missing VALUES (?,unixepoch()+21600)",
@@ -157,6 +176,7 @@ async def review_batch(end, actor, request):
             db.execute("DELETE FROM hub_review_seen WHERE checked<unixepoch()-2592000")
         for key in result:
             result[key] += batch[key]
+    result["unseen"] = max(0, groups[0][0][5] - sum(r[6] for group in groups for r in group))
     return result
 
 
@@ -216,11 +236,13 @@ async def step(lane, actor, now, request=None):
     cursor = previous.get("cursor_ms") or end - interval * 1000
     if not previous.get("cursor_ms"):
         hub_progress.record(job, now, 0, cursor=cursor, state="running")
+    if lane == "review" and previous.get("due"):
+        interval = 60
     if end <= cursor or (end - cursor < interval * 1000 and not previous.get("due")):
         return {"waiting": True}
     if lane == "review":
         result = await review_batch(end, actor, request)
-        hub_progress.record(job, now, result["read"], cursor=end, due=0)
+        hub_progress.record(job, now, result["read"], cursor=end, due=result.get("unseen",0))
         return result
     else:
         # Resume at the persisted cursor even across a multi-day outage. Each
@@ -256,7 +278,7 @@ async def increment(request: Request, lane: Literal["created", "shipped", "signe
     if _lock.locked():
         raise HTTPException(409, "已有 WMS 履约同步正在执行。")
     async with _lock:
-        with exclusive("hub-wms"):
+        with exclusive("hub-wms-review" if lane == "review" else "hub-wms"):
             now = time()
             try:
                 return await step(lane, user["username"], now, request)

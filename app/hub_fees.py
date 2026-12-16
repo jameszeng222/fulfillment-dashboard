@@ -41,10 +41,10 @@ def prepare():
     revision = fc.fee_revision()
     if not revision:
         return
-    at = int(time())
     report = fc.warm_default_report(revision)
     if not report or report.get("status") != "ready":
         return
+    at = int(time())
     payload = {**report, "feeSnapshotAt":core.now_iso(), "billingRanges":ranges()}
     body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False)
     with core.ops() as db:
@@ -66,7 +66,7 @@ def memory_available(root=Path("/sys/fs/cgroup/memory"), groups=Path("/proc/self
                 if (folder/"memory.limit_in_bytes").is_file():
                     limit = int((folder/"memory.limit_in_bytes").read_text())
                     values = dict(line.split() for line in (folder/"memory.stat").read_text().splitlines())
-                    if limit - int(values["total_rss"]) < 1800 * 1024**2:
+                    if limit - int(values["total_rss"]) < 2100 * 1024**2:
                         return False
                 folder = folder.parent
     except (OSError, KeyError, ValueError):
@@ -78,7 +78,7 @@ async def maintain():
     await asyncio.sleep(2)
     while True:
         try:
-            if not await asyncio.to_thread(read, 300) and await asyncio.to_thread(memory_available):
+            if not await asyncio.to_thread(read, 720) and await asyncio.to_thread(memory_available):
                 await asyncio.to_thread(billing_worker.run, "中枢费用首页", prepare)
         except Exception as exc:
             logging.getLogger("uvicorn.error").warning("Fee preview unavailable (%s)", type(exc).__name__)

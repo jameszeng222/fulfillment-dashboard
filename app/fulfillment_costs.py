@@ -128,8 +128,7 @@ def fee_scope(con, facts, condition, args, basis, dimension, groups):
         channel = f"coalesce(nullif(trim(o.{CHANNEL_FIELDS[dimension]}),''),'__empty__')"
     con.execute(f"""CREATE TEMP TABLE scoped_orders AS
         SELECT o.履约单号 AS order_no, o.单号归一 AS tracking, o.快递单号 AS waybill,
-               o.仓库 AS warehouse, o.平台 AS platform, o.当前渠道 AS current_channel,
-               o.C端承运商 AS lastmile, o.物流商 AS provider, {channel} AS channel,
+               o.仓库 AS warehouse, o.平台 AS platform, {channel} AS channel,
                cast(o.{DATE_BASIS_FIELDS[basis]} AS DATE) AS order_day,
                contains(upper(coalesce(o.仓库,'')), 'WINIT') AS winit
         FROM {facts} o {group_join} WHERE 1=1{condition}""", args)
@@ -438,6 +437,7 @@ def fee_report(condition, args, basis, dimension, groups, currency, charge, chan
         facts = core.active_facts(core.order_facts(con))
         fee_scope(con, facts, condition, args, basis, dimension, groups)
         matched_ledger(con, facts)
+        con.execute("DROP TABLE IF EXISTS fee_orders_by_tracking")
         currencies = [row[0] for row in con.execute("""SELECT currency FROM matched_fees
             WHERE currency<>'' GROUP BY currency ORDER BY count(*) DESC,currency""").fetchall()]
         currency = currency or (currencies[0] if currencies else "")

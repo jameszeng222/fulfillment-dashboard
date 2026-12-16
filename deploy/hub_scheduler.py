@@ -25,7 +25,7 @@ def run_wms(lane):
 
     job = "wms_" + lane
     try:
-        with exclusive("hub-wms"):
+        with exclusive("hub-wms-review" if lane == "review" else "hub-wms"):
             start = time()
             try:
                 if lane == "late":
@@ -44,6 +44,8 @@ def run_wms(lane):
                 return 120
             if result.get("waiting"):
                 return 60
+            if lane == "review":
+                return 60 if result.get("unseen") else max(5, WMS_SECONDS[lane] - (time()-start))
             return 2 if progress_for(job).get("due") else 60
     except GatewayError as error:
         if error.code == "SYNC_BUSY":
@@ -157,7 +159,7 @@ class Scheduler:
                     if job in running or time() < due[job]:
                         continue
                     if job.startswith("wms_"):
-                        if not any(k.startswith("wms_") for k in running):
+                        if job == "wms_review" or not any(k.startswith("wms_") and k != "wms_review" for k in running):
                             running[job] = pool.submit(run_wms, job[4:])
                         continue
                     if any(job in pair and any(k in running for k in pair) for pair in

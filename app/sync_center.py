@@ -51,7 +51,9 @@ def overview(tasks, now):
             status = "check"
         if key == "wms_late" and late and (late["missing"] or late["extra"]) and status == "ok":
             status = "check"
-        if key.startswith("wms_") and cursor and interval:
+        if key == "wms_review" and row.get("due"):
+            interval = 60
+        if key.startswith("wms_") and key != "wms_review" and cursor and interval:
             behind = max(0, now // 60 * 60 - 60 - cursor // 1000)
             lag = behind if behind >= interval or row.get("due") else 0
         if interval and status in ("ok", "running", "waiting"):

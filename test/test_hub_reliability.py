@@ -120,10 +120,13 @@ class HubReliabilityTest(TestCase):
 
     def test_archived_duplicate_and_formula_protection(self):
         event = ("A", "B", datetime(2025, 4, 1), None, None, None, "InTransit", "", "=formula", "", "", "")
-        stream = StringIO()
-        self.assertEqual(trajectory_export._write_track_csv(stream, [(*event,1), (*event,0)]), 1)
-        self.assertIn("'=formula", stream.getvalue())
-        self.assertIn("近期轨迹", stream.getvalue())
+        rows = trajectory_export.track_rows([(*event,1), (*event,0)])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][-1],"近期轨迹")
+        from openpyxl import load_workbook
+        from io import BytesIO
+        sheet = load_workbook(BytesIO(trajectory_export.workbook(trajectory_export.HEADERS, rows))).active
+        self.assertEqual((sheet["H2"].value, sheet["H2"].data_type), ("=formula", "s"))
         self.assertEqual(hub_reconcile.gaps(["2025-01-31","2025-02-02"]), ["2025-02-01"])
 
     def test_rotation_prioritises_a_missing_day_then_waits(self):

@@ -413,7 +413,7 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
 }
 .channel-period.is-snapshot span { background: #fff2df; color: #874815; }
 .compare-grid {
-  display: grid; grid-template-columns: minmax(112px,1.25fr) minmax(96px,.95fr) repeat(2,minmax(76px,.9fr)) repeat(6,minmax(64px,.8fr)) minmax(96px,1fr);
+  display: grid; grid-template-columns: minmax(112px,1.25fr) minmax(96px,.95fr) repeat(2,minmax(76px,.9fr)) repeat(6,minmax(64px,.8fr)) minmax(96px,1fr) minmax(88px,1fr);
   align-items: center; gap: 8px 14px; padding: 9px 14px;
 }
 .channel-compare-scroll { max-height: 450px; overflow: auto; }
@@ -445,7 +445,7 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
   .compare-grid { grid-template-columns: repeat(12,minmax(0,1fr)); padding: 10px 13px; gap: 9px 8px; }
   .compare-name, .compare-samples, .compare-average, .compare-p90 { grid-column: span 6; }
   .compare-rate, .compare-rate-primary { grid-column: span 2; }
-  .compare-online { grid-column: span 6; }
+  .compare-online, .compare-alerts { grid-column: span 6; }
   .compare-samples { text-align: right; }
   .compare-metric-label {
     display: block; position: static; width: auto; height: auto; clip-path: none;
@@ -1985,3 +1985,10 @@ button, input, select { accent-color: var(--brand); }
 #scAudit { margin: 12px 0; }
 #scAudit summary { cursor: pointer; font-weight: 600; }
 #scAudit p { white-space: pre-line; line-height: 1.8; margin: 8px 0; }
+
+.multi-actions { display:flex; align-items:center; gap:4px; padding-right:6px; border-bottom:1px solid var(--line); }
+.multi-actions .multi-all { flex:1; border:0; }
+.multi-actions .btn { padding-inline:7px; }
+.order-clocks { white-space:nowrap; line-height:1.55; }
+.order-clocks .cell-sub { margin-top:0; }
+.compare-alerts b { color:#ab5316; }
