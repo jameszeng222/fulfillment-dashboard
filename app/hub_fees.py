@@ -18,7 +18,8 @@ def read(max_age=1200):
         with core.ops() as db:
             row = db.execute("SELECT at,body FROM hub_fee_home WHERE id=1").fetchone()
         if row and 0 <= time()-row[0] <= max_age:
-            return json.loads(row[1])
+            body = json.loads(row[1])
+            return body if body.get("associationVersion") == 2 else None
     except (sqlite3.Error, ValueError):
         pass
     return None
@@ -45,11 +46,15 @@ def prepare():
     if not report or report.get("status") != "ready":
         return
     at = int(time())
-    payload = {**report, "feeSnapshotAt":core.now_iso(), "billingRanges":ranges()}
+    payload = {**report, "associationVersion":2, "feeSnapshotAt":core.now_iso(), "billingRanges":ranges()}
+    audit = payload.pop("_fee_integrity", None)
     body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False)
     with core.ops() as db:
         db.execute("CREATE TABLE IF NOT EXISTS hub_fee_home(id INTEGER PRIMARY KEY,at INTEGER,body TEXT)")
         db.execute("INSERT OR REPLACE INTO hub_fee_home VALUES(1,?,?)", (at,body))
+        if audit is not None:
+            db.execute("CREATE TABLE IF NOT EXISTS hub_fee_integrity(id INTEGER PRIMARY KEY,at INTEGER,body TEXT)")
+            db.execute("INSERT OR REPLACE INTO hub_fee_integrity VALUES(1,?,?)", (at,json.dumps(audit)))
 
 
 def memory_available(root=Path("/sys/fs/cgroup/memory"), groups=Path("/proc/self/cgroup")):
@@ -106,3 +111,62 @@ def reader():
                 sleep(.4)
         db.execute("USE live_facts")
         yield db
+
+
+def latest_integrity():
+    try:
+        with core.ops() as db:
+            row = db.execute("SELECT at,body FROM hub_fee_integrity WHERE id=1").fetchone()
+        return {"at": row[0], "days": json.loads(row[1])} if row else None
+    except (sqlite3.Error, ValueError):
+        return None
+
+
+def integrity(con):
+    """Reuse the unfiltered shipment cohort and ledger in the single billing worker."""
+    path = core.OPS_DB.as_posix().replace("'", "''")
+    con.execute(f"ATTACH '{path}' AS evidence (TYPE sqlite, READ_ONLY)")
+    try:
+        # Count orders, not settlement lines. A billed order may have a zero net adjustment.
+        con.execute("""CREATE TEMP TABLE coverage AS
+            WITH cohort AS (
+                SELECT order_no,order_day,tracking,'winit' AS source FROM scoped_orders WHERE winit
+                UNION ALL SELECT order_no,order_day,tracking,'yunexpress' FROM scoped_orders WHERE yun
+            ), paid AS (SELECT DISTINCT source,order_no FROM matched_fees WHERE source IN ('winit','yunexpress'))
+            SELECT o.*,p.order_no IS NOT NULL AS paid,coalesce(r.occurrences,0) AS n,
+                   a.safe IS TRUE AS redirected
+            FROM cohort o LEFT JOIN paid p USING(source,order_no)
+            LEFT JOIN fee_registry r USING(tracking)
+            LEFT JOIN redirects a ON o.tracking=a.target AND o.source='winit'""")
+        fields = ("day","source","shipped","matched","pending","missing","conflict","redirected")
+        result = con.execute("""
+            WITH wanted AS (SELECT tracking FROM coverage WHERE NOT paid AND source='winit' AND n=1),
+            packages AS (SELECT tracking,min(outbound) AS doc,count(DISTINCT outbound) AS docs
+                FROM evidence.winit_package SEMI JOIN wanted USING(tracking) GROUP BY tracking),
+            billed_docs AS (SELECT DISTINCT outbound FROM evidence.winit_fee
+                SEMI JOIN packages ON outbound=doc),
+            billed_numbers AS (SELECT DISTINCT tracking FROM evidence.winit_fee SEMI JOIN wanted USING(tracking)),
+            checked AS (SELECT cast(day AS DATE) AS checked_day FROM evidence.winit_sync_day
+                        WHERE dataset='fees' AND rows IS NOT NULL),
+            classified AS (
+                SELECT o.*, CASE
+                  WHEN paid THEN 'matched'
+                  WHEN n<>1 THEN 'conflict'
+                  WHEN source='yunexpress' THEN CASE WHEN y.status='pending' THEN 'pending'
+                       WHEN y.status IS NULL THEN 'missing' ELSE 'conflict' END
+                  WHEN docs>1 OR b.outbound IS NOT NULL OR f.tracking IS NOT NULL THEN 'conflict'
+                  WHEN doc IS NULL OR checked_day IS NULL THEN 'missing'
+                  ELSE 'pending' END AS state
+                FROM coverage o LEFT JOIN packages p USING(tracking)
+                LEFT JOIN billed_docs b ON b.outbound=p.doc
+                LEFT JOIN billed_numbers f ON f.tracking=o.tracking
+                LEFT JOIN checked ON checked_day=order_day
+                LEFT JOIN evidence.yunexpress_fee_check y ON y.tracking=o.tracking
+            )
+            SELECT cast(order_day AS VARCHAR),source,count(*),countif(paid),countif(state='pending'),
+                countif(state='missing'),countif(state='conflict'),countif(paid AND redirected)
+            FROM classified GROUP BY 1,2 ORDER BY 1 DESC,2""").fetchall()
+        return [dict(zip(fields, row)) for row in result]
+    finally:
+        con.execute("DETACH evidence")
+        con.execute("DROP TABLE IF EXISTS coverage")

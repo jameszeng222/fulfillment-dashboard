@@ -10,7 +10,7 @@ import anyio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import AwareDatetime, BaseModel, StrictBool
 
-from . import permissions, core, hub_progress, hub_reconcile, wms_integrity, ops_auth, wms_fulfillment
+from . import hub_business, hub_fees, permissions, core, hub_progress, hub_reconcile, wms_integrity, ops_auth, wms_fulfillment
 from .hub_writer import exclusive
 from .sync_center import WMS_SECONDS as INTERVAL, overview
 from .ops_assistant import PrivateJSON
@@ -47,7 +47,7 @@ def authorize(request, *, write=True):
 
 @router.get("/api/wms/sync-status")
 def sync_status(request: Request):
-    authorize(request, write=False)
+    user = authorize(request, write=False)
     tasks = hub_progress.status()
     for row in tasks:
         if row["job"].startswith("repair_") and row["cursor_ms"]:
@@ -60,7 +60,8 @@ def sync_status(request: Request):
     heartbeat = next((r["success"] for r in tasks if r["job"] == "wms_worker"), None)
     return {"tasks": tasks, "now": now, "worker": bool(heartbeat and 0 <= now - heartbeat < 150),
             "channels": overview(tasks, now), "audit": hub_reconcile.latest(),
-            "integrity": wms_integrity.latest(now)}
+            "integrity": wms_integrity.latest(now),
+            "feeIntegrity": hub_fees.latest_integrity() if hub_business.permitted(user, "fees") else None}
 
 
 @router.post("/api/wms/fulfillment-sync")

@@ -9,14 +9,14 @@ from time import monotonic
 LEVELS = {
     0: ("wms_created","wms_shipped","wms_review"),
     1: ("wms_signed","wms_completion","track17","alerts","wms_late","wms_integrity"),
-    2: ("wms_cancel_times","winit_stock","winit_fees","winit_outbounds","yunexpress"),
+    2: ("wms_cancel_times","winit_stock","winit_fees","winit_outbounds","winit_recent","yunexpress"),
     3: ("track17_history","yunexpress_history","winit_age"),
     4: ("daily_check",),
 }
 LEVEL = {key: level for level, keys in LEVELS.items() for key in keys}
 GROUPS = [
     ("track17","track17_history"), ("yunexpress","yunexpress_history"),
-    ("winit_stock","winit_age","winit_fees"),
+    ("winit_stock","winit_age","winit_fees","winit_recent"),
     tuple(k for k in LEVEL if k.startswith("wms_") and k != "wms_review"),
 ]
 WORKERS = 5

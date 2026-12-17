@@ -3,13 +3,13 @@ import json
 from . import core, winit
 
 WMS_SECONDS = {"created": 300, "shipped": 300, "signed": 900, "completion": 300, "review": 300, "late": 180, "integrity": 180, "cancel_times": 180}
-PERIODS = {"daily_check": 86400, "track17": 300, "yunexpress": 300, "alerts": 60, "track17_history": 3600, "yunexpress_history": 900,
+PERIODS = {"winit_recent": 900, "daily_check": 86400, "track17": 300, "yunexpress": 300, "alerts": 60, "track17_history": 3600, "yunexpress_history": 900,
            **{"winit_" + k: v for k, v in winit.SYNC_INTERVALS.items()}}
 CHANNELS = {
     "履约数据": {"wms_created": "创建", "wms_shipped": "签出", "wms_signed": "签收", "wms_completion": "出库后完成确认", "wms_review": "未出库复核", "wms_late": "迟到数据回补", "wms_integrity": "按日对账", "wms_cancel_times": "取消时间补录"},
     "17TRACK": {"track17": "滚动轨迹", "track17_history": "超 5 个月未签收（排除归档）"},
     "云途": {"yunexpress": "近期运费", "yunexpress_history": "历史复核"},
-    "万邑通": {"winit_fees": "费用", "winit_stock": "库存", "winit_age": "库龄", "winit_outbounds": "出库"},
+    "万邑通": {"winit_fees": "费用", "winit_stock": "库存", "winit_age": "库龄", "winit_recent": "近期出库增量", "winit_outbounds": "近 7 天出库复核"},
     "站内处理": {"alerts": "预警重算", "daily_check": "站内对账"},
 }
 

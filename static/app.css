@@ -2046,3 +2046,9 @@ button, input, select { accent-color: var(--brand); }
 .wms-check .tbl :is(th,td):nth-child(8) {padding-left:24px}
 .wi-count {font:inherit;font-weight:600;color:var(--brand);border:0;background:none;padding:4px 0;cursor:pointer}
 .wi-count:hover {text-decoration:underline}
+
+.fee-check .toolbar { flex-wrap:wrap; gap:8px; }
+.fee-check input[type="date"] { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:6px 8px; font:inherit; }
+.fee-check .tbl tbody th { text-align:left; position:static; background:var(--card); color:var(--ink); }
+.fee-check summary { cursor:pointer; color:var(--brand); }
+.fee-check details { line-height:1.65; }
