@@ -352,7 +352,7 @@ def j(obj) -> str:
         if isinstance(o, float):
             return None if math.isnan(o) or math.isinf(o) else o
         if hasattr(o, "isoformat"):
-            return o.isoformat()
+            return clean(o)
         return o
 
     return json.dumps(conv(obj), ensure_ascii=False, default=str)
@@ -377,11 +377,6 @@ def clean(o):
     if o is None:
         return None
     if hasattr(o, 'isoformat'):
-        return o.isoformat()
-    try:
-        import pandas as pd
-        if o is pd.NaT:
-            return None
-    except Exception:
-        pass
+        # pandas.NaT also implements isoformat(), returning the literal "NaT".
+        return None if o != o else o.isoformat()
     return o

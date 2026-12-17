@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import duckdb
 import track17
-from app import postnet, carrier_delivery, track_lookup, tracking_freshness, hub_tracking
+from app import alert_history, postnet, carrier_delivery, track_lookup, tracking_freshness, hub_tracking
 
 
 class StationDelivery(TestCase):
@@ -76,7 +76,7 @@ class StationDelivery(TestCase):
         self.assertEqual(rates["NUM000004"],1440)
         self.assertNotIn("NUM000001",rates)
 
-    def test_do_not_erase_real_history(self):
+    def test_channel_rate_counts_station_alerts_once_even_after_delivery(self):
         ops=sqlite3.connect(":memory:")
         self.addCleanup(ops.close)
         ops.execute("""CREATE TABLE alert_history(order_no,rule,track_status,first_seen_at,synced_at)""")
@@ -84,10 +84,12 @@ class StationDelivery(TestCase):
             ("P0","delivery_failure","AvailableForPickup"),("P0","transport_timeout","AvailableForPickup"),
             ("P2","delivery_failure","AvailableForPickup"),("P4","delivery_failure","DeliveryFailure"),
             ("P8","signout_timeout",None)])
-        self.assertEqual(set(postnet.marked(self.db,ops,["alert_history"])),{"P2","P4","P8"})
+        self.assertCountEqual(alert_history.marked_orders(ops), ["P0","P2","P4","P8"])
         self.assertEqual(ops.execute("SELECT count(*) FROM alert_history").fetchone()[0],5)
         ops.execute("INSERT INTO alert_history VALUES('P0','transport_timeout','AvailableForPickup',datetime('now','-4 days'),null)")
-        self.assertIn("P0",postnet.marked(self.db,ops,["alert_history"]))
+        ops.execute("CREATE TABLE alerts(order_no)")
+        ops.executemany("INSERT INTO alerts VALUES(?)", [("P0",), ("P1",), (None,)])
+        self.assertCountEqual(alert_history.marked_orders(ops), ["P0","P1","P2","P4","P8"])
 
     def test_latest_signed_event_and_official_pickup(self):
         db=self.db

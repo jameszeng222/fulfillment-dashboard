@@ -125,7 +125,7 @@ class DeliveryRatesTest(unittest.TestCase):
                 SELECT 'NF01' AS 仓库, 'Test' AS 当前渠道, 'Carrier' AS C端承运商,
                        TIMESTAMP '2026-07-03 10:00' AS 签出时间, paid AS 支付时间,
                        online, delivered AS "妥投时效终点", delivered AS 统计妥投北京时间,
-                       NULL::TIMESTAMP AS "17TRACK妥投UTC", 8640 AS 物流分钟
+                       NULL::TIMESTAMP AS "17TRACK妥投UTC", CASE WHEN delivered IS NOT NULL THEN 8640 END AS 物流分钟
                 FROM (VALUES
                     (TIMESTAMP '2026-07-01 10:00', TIMESTAMP '2026-07-06 10:00', TIMESTAMP '2026-07-09 10:00'),
                     (NULL, NULL, TIMESTAMP '2026-07-09 10:00'),
@@ -140,7 +140,16 @@ class DeliveryRatesTest(unittest.TestCase):
                 for basis, natural, workday in [("paid", 0.0, 33.3), ("shipped", 66.7, 66.7), ("online", 33.3, 33.3)]:
                     with self.subTest(basis=basis):
                         trend = _channel_trends.__wrapped__(None, None, "shipped", basis, "", (), (None, None), (), ())["month"][0]
-                        member = _channel_members.__wrapped__(None, None, basis, ("Test",), "", ())["rows"][0]
+                        report = _channel_members.__wrapped__(None, None, basis, ("Test", "Empty"), "", ())
+                        member = report["rows"][0]
+                        self.assertEqual(report["rows"][1]["unconfirmed"], 0)
+                        for row in (member, report["lastmileRows"][0], member["lastmileRows"][0]):
+                            self.assertEqual(row["orders"], 3)
+                            self.assertEqual(row["unconfirmed"], 1)
+                            self.assertEqual(row["samples"], 2 if basis == "shipped" else 1)
+                            if basis == "online":
+                                self.assertEqual(row["deliveryRates"]["2"], 0.0)
+                                self.assertEqual(row["deliveryRates"]["3"], 33.3)
                         self.assertEqual((trend["orders"], trend["rate6"], trend["workdayRate6"]), (3, natural, workday))
                         self.assertEqual((member["orders"], member["deliveryRates"]["6"], member["workdayDeliveryRates"]["6"]),
                                          (3, natural, workday))

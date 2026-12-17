@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 import pandas as pd
 
-from . import postnet, alert_history, analytics_snapshot, channel_groups, core, exports, hub_business, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
+from . import alert_history, analytics_snapshot, channel_groups, core, exports, hub_business, ops_assistant, public_preview, rules, us_analysis, track_analysis, track_lookup
 from . import product_lines, sku_analysis, trajectory_rules
 from .carrier_delivery import (
     DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK,
@@ -1025,7 +1025,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
         cursor = con.execute(f"""
             WITH scoped AS (
                 SELECT trim(o.当前渠道) AS channel,coalesce(nullif(o.C端承运商,''),'__empty__') AS lastmile,
-                       {minutes} AS duration_min,
+                       {minutes} AS duration_min, o.{DELIVERED_BJ} IS NULL AS unconfirmed,
                        {delivery_days(timing_start_at)} AS calendar_days,
                        {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
                        {online_24h_fields(online_start)}
@@ -1033,6 +1033,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
                 WHERE trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
             )
             SELECT channel,lastmile,count(*) AS orders,count(*) FILTER(WHERE duration_min>0) AS samples,
+                   count(*) FILTER(WHERE unconfirmed) AS unconfirmed,
                    round(avg(duration_min) FILTER(WHERE duration_min>0)/1440.0,2) AS "avgDays",
                    round(quantile_cont(duration_min,0.90) FILTER(WHERE duration_min>0)/1440.0,2) AS "p90Days",
                    {delivery_window_counts("calendar_days")},
@@ -1044,7 +1045,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
         rows = [dict(zip(names, row)) for row in cursor.fetchall()]
     empty_rates = delivery_rates({}, 0)
     by_name = {
-        name: {"channel": name, "orders": 0, "samples": 0, "avgDays": None, "p90Days": None,
+        name: {"channel": name, "orders": 0, "unconfirmed": 0, "samples": 0, "avgDays": None, "p90Days": None,
                "deliveryRates": empty_rates, "workdayDeliveryRates": empty_rates}
         for name in members
     }
@@ -1094,9 +1095,8 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
             key = f"coalesce(g.label,'{channel_groups.UNGROUPED}')"
         # One row per fulfillment, even if several rules fired or the case was closed.
         with core.ops() as ops:
-            tables = {r[0] for r in ops.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            marked = postnet.marked(con,ops,tables)
-        con.execute("CREATE TEMP TABLE marked AS SELECT DISTINCT unnest(?::VARCHAR[]) AS no", [marked])
+            marked = alert_history.marked_orders(ops)
+        con.execute("CREATE TEMP TABLE marked AS SELECT unnest(?::VARCHAR[]) AS no", [marked])
         scoped = f"""SELECT {key} AS key, m.no IS NOT NULL AS was_alerted,
                             coalesce(o.目的国中文,o.目的国) AS ctry,
                             o.{DELIVERY_CLOCK} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,

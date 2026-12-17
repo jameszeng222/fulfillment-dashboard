@@ -9,6 +9,17 @@ AUTO = "系统自动归档"
 AUTO_USER = "hub-auto-archive"
 
 
+def marked_orders(db):
+    """Count each fulfillment ever flagged once, across all carriers and resolutions."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    queries = [f"SELECT order_no FROM {table} WHERE order_no IS NOT NULL"
+               for table in ("alerts", "alert_history") if table in tables]
+    if not queries:
+        return []
+    sql = "SELECT DISTINCT order_no FROM (" + " UNION ALL ".join(queries) + ")"
+    return [r[0] for r in db.execute(sql)]
+
+
 def cutoff(today):
     index = today.year * 12 + today.month - 1 - 5
     year, month = divmod(index, 12)
