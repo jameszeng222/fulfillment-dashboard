@@ -47,6 +47,17 @@ def queue_alerts(db, source):
 
 
 def refresh_alerts():
+    result = _refresh_queue()
+    from . import alert_history
+    if core.managed_hub_site():
+        with core.ops() as ops:
+            archived = alert_history.archive_old(ops)
+            if archived:
+                print("Archived aging alerts", archived)
+    return result
+
+
+def _refresh_queue():
     import alerts
     from . import rules
     with facts_writer() as db, core.ops() as ops:

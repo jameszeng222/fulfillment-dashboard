@@ -18,14 +18,16 @@ def candidates(now):
                    [[r[0] for r in seen], [r[1] for r in seen]])
         # Reserve capacity for each age group. A tracking delivery is a hint,
         # never evidence that the WMS order itself is completed.
-        return db.execute("""WITH pool AS (
+        from .alert_history import archive_exclusion
+        excluded = archive_exclusion(db)
+        return db.execute(f"""WITH pool AS (
             SELECT o.履约单号, o.签出时间, r.checked,
               CASE WHEN o.签收北京时间 IS NOT NULL OR o.已签收=1 THEN 0
                    WHEN a.妥投统计来源='17TRACK' AND o.签出时间>=? - INTERVAL '30 days' THEN 1
                    WHEN o.签出时间>=? - INTERVAL '30 days' THEN 2 ELSE 3 END bucket
             FROM fct_order o LEFT JOIN fct_analytics a USING(履约单号)
             LEFT JOIN completed_checks r ON r.n=o.履约单号
-            WHERE o.签出时间<=? AND coalesce(o.状态,'') NOT IN ('已完成','已取消')
+            WHERE o.签出时间<=? AND coalesce(o.状态,'') NOT IN ('已完成','已取消') {excluded}
               AND (r.checked IS NULL OR r.checked<=?-CASE bucket
                 WHEN 0 THEN 21600 WHEN 1 THEN 43200 WHEN 2 THEN 86400 ELSE 604800 END))
             SELECT 履约单号,签出时间 FROM pool
