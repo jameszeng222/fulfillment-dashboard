@@ -1186,8 +1186,21 @@ function readF(refs) {
   return o;
 }
 
+// Resolve relative periods when querying, keeping saved presets relative across days.
+function readDateFilters(refs) {
+  const filters = readF(refs);
+  if (filters.range_days === 'yesterday' || filters.days === 'yesterday') {
+    const beijing = new Date(Date.now() + 8 * 3600000);
+    beijing.setUTCDate(beijing.getUTCDate() - 1);
+    filters.start = filters.end = beijing.toISOString().slice(0,10);
+    delete filters.range_days;
+    if (filters.days === 'yesterday') filters.days = '0';
+  }
+  return filters;
+}
+
 function readTimedFilters(refs) {
-  const {range_days, ...filters} = readF(refs);
+  const {range_days, ...filters} = readDateFilters(refs);
   if (!range_days) return filters;
   const latest = META.dateOptions?.[filters.date_basis]?.latest || META.range.end;
   if (!isCalendarDate(latest)) return filters;
@@ -1748,7 +1761,7 @@ function loadFeeFilterOptions() {
 }
 
 function readWinitFilters(refs) {
-  const result = readF(refs);
+  const result = readDateFilters(refs);
   if (result.days === 'custom') result.days = '0';
   return result;
 }
@@ -2443,7 +2456,7 @@ function quickDateFilter(key = 'range_days') {
   const allDates = key === 'days' ? '0' : '';
   return {type:'date-preset', key, label:'统计周期', defaultValue:allDates,
     options:[...['7','14','30','60','90'].map(value => ({v:value,t:'近 ' + value + ' 天'})),
-      {v:allDates,t:'全部日期'},{v:'custom',t:'自定义日期'}]};
+      {v:allDates,t:'全部日期'},{v:'yesterday',t:'昨天'},{v:'custom',t:'自定义日期'}]};
 }
 
 function commonDateFilters(datePreset = quickDateFilter()) {
@@ -4773,7 +4786,7 @@ async function loadSku() {
     syncSkuDateFilters();
     if (!skuFilters.validate()) return;
     const {mode} = skuView;
-    const filters = readF(skuFilters);
+    const filters = readDateFilters(skuFilters);
     if (filters.days === 'custom') delete filters.days;
     const oldVisible = !$('#skuResults').hidden;
     if (!oldVisible) {
@@ -5214,7 +5227,7 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
       exceptionFilters = {days:$('#trackExceptionDays'), rule:$('#trackExceptionRule'),
         state:$('#trackExceptionState'), q:$('#trackExceptionSearch'), ...exceptionDateRange.fields};
     }
-    const filters = {...readF(exceptionFilters), q:exceptionFilters.q.value.trim()};
+    const filters = {...readDateFilters(exceptionFilters), q:exceptionFilters.q.value.trim()};
     if (filters.days === 'custom') delete filters.days;
     const endpoint = '/api/channel-track-exceptions?';
     const path = endpoint + qs(filters, page, size);
