@@ -124,29 +124,38 @@ class DeliveryRatesTest(unittest.TestCase):
                 CREATE TABLE channel_facts AS
                 SELECT 'NF01' AS 仓库, 'Test' AS 当前渠道, 'Carrier' AS C端承运商,
                        TIMESTAMP '2026-07-03 10:00' AS 签出时间, paid AS 支付时间,
+                       TIMESTAMP '2026-07-02 10:00' AS 创建时间, '已签出' AS 状态,
                        online, delivered AS "妥投时效终点", delivered AS 统计妥投北京时间,
                        NULL::TIMESTAMP AS "17TRACK妥投UTC", CASE WHEN delivered IS NOT NULL THEN 8640 END AS 物流分钟
                 FROM (VALUES
                     (TIMESTAMP '2026-07-01 10:00', TIMESTAMP '2026-07-06 10:00', TIMESTAMP '2026-07-09 10:00'),
                     (NULL, NULL, TIMESTAMP '2026-07-09 10:00'),
                     (TIMESTAMP '2026-07-01 10:00', TIMESTAMP '2026-07-06 10:00', NULL)
-                ) AS t(paid, online, delivered)
+                ) AS t(paid, online, delivered);
+                INSERT INTO channel_facts
+                    SELECT * REPLACE (NULL::TIMESTAMP AS 签出时间, '待分拣' AS 状态) FROM channel_facts LIMIT 1;
+                INSERT INTO channel_facts
+                    SELECT * REPLACE ('仓库异常' AS 状态) FROM channel_facts LIMIT 1;
+                INSERT INTO channel_facts
+                    SELECT * REPLACE ('已取消' AS 状态) FROM channel_facts LIMIT 1
             """)
             with patch("app.core.duck", side_effect=db.cursor), \
                  patch("app.core.order_facts", return_value="channel_facts"), \
                  patch("app.core.active_facts", return_value="channel_facts"), \
                  patch("app.analytics_snapshot.facts", return_value="channel_facts"), \
                  patch("app.analytics_snapshot.scan_source", return_value=("", "o.online")):
-                for basis, natural, workday in [("paid", 0.0, 33.3), ("shipped", 66.7, 66.7), ("online", 33.3, 33.3)]:
+                for basis, natural, workday in [("paid", 0.0, 33.3), ("created", 0.0, 66.7), ("shipped", 66.7, 66.7), ("online", 33.3, 33.3)]:
                     with self.subTest(basis=basis):
-                        trend = _channel_trends.__wrapped__(None, None, "shipped", basis, "", (), (None, None), (), ())["month"][0]
+                        trend = _channel_trends.__wrapped__(None, None, "created", basis, "", (), (None, None), (), ())["month"][0]
                         report = _channel_members.__wrapped__(None, None, basis, ("Test", "Empty"), "", ())
                         member = report["rows"][0]
                         self.assertEqual(report["rows"][1]["unconfirmed"], 0)
                         for row in (member, report["lastmileRows"][0], member["lastmileRows"][0]):
                             self.assertEqual(row["orders"], 3)
                             self.assertEqual(row["unconfirmed"], 1)
-                            self.assertEqual(row["samples"], 2 if basis == "shipped" else 1)
+                            self.assertEqual(row["samples"], 2 if basis in ("shipped", "created") else 1)
+                            if basis == "created":
+                                self.assertEqual((row["avgDays"], row["p90Days"], trend["avg"]), (7, 7, 7))
                             if basis == "online":
                                 self.assertEqual(row["deliveryRates"]["2"], 0.0)
                                 self.assertEqual(row["deliveryRates"]["3"], 33.3)

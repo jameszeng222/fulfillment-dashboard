@@ -231,7 +231,7 @@ def alerts_download(user, rows, *, pending, tracks=False):
 
 
 def channels_download(user, report, day_mode, windows, *, rates_only=False):
-    basis = {"paid": "支付到签收", "shipped": "出库到签收", "online": "上网到签收"}[report["basis"]]
+    basis = {"paid": "支付到签收", "created": "创建到签收", "shipped": "出库到签收", "online": "上网到签收"}[report["basis"]]
     dimension = "自定义渠道" if report["dimension"] == "group" else "C 端渠道"
     day_label = "工作日" if day_mode == "workday" else "自然日"
     rates = "workdayDeliveryRates" if day_mode == "workday" else "deliveryRates"
