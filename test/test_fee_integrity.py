@@ -107,3 +107,39 @@ class Integrity(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM winit_sync_day WHERE dataset='outbounds'").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT tracking FROM winit_package WHERE outbound='A'").fetchone()[0],"T1")
             self.assertEqual(db.execute("SELECT tracking FROM winit_package WHERE outbound='D'").fetchone()[0],"T4")
+
+    def test_published_filter_and_ledger(self):
+        from app import hub_fees
+        with duckdb.connect(str(core.DUCK_DB)) as db:
+            for k in ("订单号","平台订单号","出库单号","目的国","创建月份"):
+                db.execute(f"ALTER TABLE fct_order ADD COLUMN {k} VARCHAR")
+            db.execute("ALTER TABLE fct_order ADD COLUMN 创建日期 DATE")
+            db.execute("ALTER TABLE fct_order ADD COLUMN 创建时间 TIMESTAMP")
+            db.execute("ALTER TABLE fct_order ADD COLUMN 支付时间 TIMESTAMP")
+            db.execute("UPDATE fct_order SET 订单号='ERP001',平台订单号='MARKET001',出库单号='CK123',创建日期='2026-12-01'")
+            db.execute("CREATE TABLE 履约单明细 AS SELECT 履约单号,快递单号 FROM fct_order")
+        hub_fees.prepare()
+        home = hub_fees.read()
+        self.assertTrue(home["feeVersion"])
+        def get(**options):
+            with patch.object(winit,"private_read",return_value=True), patch.object(fc,"matched_ledger",side_effect=AssertionError):
+                return fc.analysis(None,Response(),currency="all",charge="",q=options.pop("q",""),channel_key="",
+                                   size=options.pop("size",40),page=options.pop("page",1),
+                                   start="2026-12-10",end="2026-12-12",**options)
+        self.assertEqual(get()["usd"],home["usd"])
+        self.assertEqual(get(pf="Shop")["total"],2)
+        self.assertEqual(get(q="MARKET001", dimension="group")["total"],2)
+        first = get(ledger_only=True,detail_q="one",size=1)
+        second = get(ledger_only=True,detail_q="one",size=1,page=2,fee_version=home["feeVersion"])
+        self.assertEqual(second["page"],2)
+        self.assertNotEqual(first["rows"],second["rows"])
+        live = fc.fee_report(" AND o.签出时间 IS NOT NULL", [], "shipped", "lastmile", [], "all", "", "",
+                             ("", "", "", ""), True, 1, 40, detail=("ERP001","","","","",""))
+        self.assertEqual(live["total"],2)
+        for term in ("one","erp001","market001","CK123","T1","alt","A","P"):
+            self.assertEqual(get(ledger_only=True,detail_q=term)["total"],2,term)
+        self.assertEqual(get(ledger_only=True,detail_start="2026-12-11T01:00",detail_end="2026-12-12",
+                             detail_pf="Shop",detail_charge="fee",detail_source="winit")["total"],1)
+        self.assertEqual(get(ledger_only=True,detail_source="yunexpress")["total"],0)
+        self.assertEqual(get(ledger_only=True,detail_q="unknown")["total"],0)
+        self.assertEqual(get(ledger_only=True,detail_pf="Missing")["total"],0)
