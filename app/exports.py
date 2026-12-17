@@ -74,7 +74,7 @@ def attachment(filename, content, media_type):
     })
 
 
-def workbook(headers, values):
+def workbook(headers, values, *, freeze_panes="B2"):
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -82,7 +82,7 @@ def workbook(headers, values):
 
     book = Workbook(write_only=True)
     sheet = book.create_sheet("数据")
-    sheet.freeze_panes = "B2"
+    sheet.freeze_panes = freeze_panes
     for index, label in enumerate(headers, 1):
         sheet.column_dimensions[get_column_letter(index)].width = (
             48 if label in ("最新轨迹","轨迹描述") else 26 if "时间" in label or "单号" in label else 19)
@@ -112,7 +112,8 @@ def spreadsheet(user, report, title, rows, fields, *, detail=False, tracks=False
     if len(rows) > (200 if detail else MAX_SUMMARY_ROWS):
         raise HTTPException(422, "导出结果过多，请缩小筛选范围")
     content = workbook([name for name, _ in fields],
-                       ([get(row) if callable(get) else row.get(get) for _, get in fields] for row in rows))
+                       ([get(row) if callable(get) else row.get(get) for _, get in fields] for row in rows),
+                       freeze_panes="E2" if report == "channel_rates" else "B2")
     if tracks and detail:
         from .trajectory_export import bundle
         selected = [{"order_no": r["履约单号"], "tracking_no": r["快递单号"]} for r in rows] if report == "track" else rows
@@ -240,13 +241,17 @@ def channels_download(user, report, day_mode, windows, *, rates_only=False):
               ("平均时效（天）", "avgDays"), ("P90（天）", "p90Days")]
     if rates_only:
         fields = fields[:4]
-    else:
-        fields.extend([("曾预警单量","alertOrders"),("轨迹异常率（%）","alertRate"),
-                       ("24小时上网率（%）",lambda r:round(r["online24hCount"]*100/r["online24hSamples"],2)
-                        if r.get("online24hSamples") else None)])
+        counts = "workdayDeliveryCounts" if day_mode == "workday" else "deliveryCounts"
+        for day in windows:
+            fields.extend([
+                (f"{day}天内妥投单量", lambda row, d=str(day): row[counts][d]),
+                (f"{day}天内妥投率（%）", lambda row, d=str(day): row[rates][d]),
+            ])
+        return spreadsheet(user, "channel_rates", f"渠道N天妥投率-{dimension}-{basis}-{day_label}", report["rows"], fields)
+    fields.extend([("曾预警单量","alertOrders"),("轨迹异常率（%）","alertRate"),
+                   ("24小时上网率（%）",lambda r:round(r["online24hCount"]*100/r["online24hSamples"],2)
+                    if r.get("online24hSamples") else None)])
     fields += [(f"{day}天内妥投率（{day_label}，%，按总单量）", lambda row, day=day: (row.get(rates) or {}).get(str(day)))
                for day in windows]
-    if rates_only:
-        return spreadsheet(user, "channel_rates", f"渠道N天妥投率-{dimension}-{basis}-{day_label}", report["rows"], fields)
     fields += [("SLA 在途超时", "overdue"), ("SLA 有效签收样本", "sla_samples"), ("SLA达成率（%）", "slaRate")]
     return spreadsheet(user, "channels", f"渠道时效-{dimension}-{basis}-{day_label}", report["rows"], fields)

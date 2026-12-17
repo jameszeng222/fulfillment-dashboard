@@ -18,7 +18,9 @@ from .carrier_delivery import (
     DELIVERY_CLOCK, DELIVERY_SOURCE, DELIVERED_BJ, DELIVERED_UTC, WMS_CLOCK,
     elapsed_minutes, reporting_facts, transport_minutes, warehouse_region,
 )
-from .channel_timing import ONLINE_START, TimingBasis, timing_start, transport_archive_version
+from .channel_timing import (
+    ONLINE_START, TimingBasis, dispatch_clocks, dispatch_counts, dispatch_fields, dispatch_summary, timing_start, transport_archive_version,
+)
 from .delivery_attainment import ATTAINMENT_VERSION, DELIVERY_WINDOWS, delivery_days, delivery_rates, delivery_window_counts, dispatch_days
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
 from .order_time import delivery_facts
@@ -965,14 +967,15 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
     grouping = json.dumps(groups, ensure_ascii=False, sort_keys=True) if dimension == "group" else ""
     windows = tuple(range(1,31)) if actor and report_type=="rates" else DELIVERY_WINDOWS
     report = _channel_report(core.snapshot_key(), archive, json.dumps(saved, sort_keys=True), basis, cond, tuple(args),
-                             date_basis, dimension, grouping, _online_bucket=online_bucket(), windows=windows)
+                             date_basis, dimension, grouping, _online_bucket=online_bucket(), windows=windows, min_n=min_n)
     result = {**report, "dateBasis": date_basis, "rows": [row for row in report["rows"] if row["orders"] >= min_n]}
     if dimension == "group" and not actor:
         selected = core.filter_values(channel_group)
         counts = {row["key"]: row["orders"] for row in report["rows"]}
         result["memberGroups"] = sorted(
             ({"key": group["name"], "orders": counts.get(group["name"], 0)}
-             for group in groups if not selected or group["name"] in selected),
+             for group in groups if (not selected or group["name"] in selected)
+             and (min_n == 1 or group["name"] in counts)),
             key=lambda group: (-group["orders"], group["key"]),
         )
     return exports.channels_download(actor, result, day_mode, windows, rates_only=report_type=="rates") if actor else result
@@ -1091,7 +1094,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
 
 @lru_cache(maxsize=32)
 def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, dimension="lastmile", grouping="",
-                    _online_bucket=None, windows=DELIVERY_WINDOWS):
+                    _online_bucket=None, windows=DELIVERY_WINDOWS, min_n=1):
     con = core.duck()
     try:
         raw_facts = core.active_facts(core.order_facts(con))
@@ -1113,6 +1116,16 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
             con.register("comparison_groups", pd.DataFrame(group_rows, columns=["channel","label"]).astype("string"))
             group_join = "LEFT JOIN comparison_groups g ON g.channel=trim(o.当前渠道)"
             key = f"coalesce(g.label,'{channel_groups.UNGROUPED}')"
+        # Apply the volume cutoff before computing the pooled percentiles, not after.
+        if min_n > 1:
+            eligible = con.execute(f"""
+                SELECT {key} FROM {facts} o {group_join}
+                WHERE {CHANNEL_COVERAGE}{cond} GROUP BY 1 HAVING count(*)>=?
+            """, [*args, min_n]).fetchall()
+            cond += f" AND {key} IN (SELECT unnest(?::VARCHAR[]))"
+            args = (*args, [r[0] for r in eligible])
+        # The 30-day download only needs delivery counts, not the dispatch table.
+        include_dispatch = windows == DELIVERY_WINDOWS
         # One row per fulfillment, even if several rules fired or the case was closed.
         with core.ops() as ops:
             marked = alert_history.marked_orders(ops)
@@ -1125,6 +1138,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                             {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
                             coalesce(tgt.days,{rules.DEFAULT_SLA_DAYS}) AS sla_days,
                             {active} AS in_transit,
+                            {dispatch_fields() + "," if include_dispatch else ""}
                             {online_24h_fields(online_start)}
                      FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
                      LEFT JOIN marked m ON m.no=o.履约单号
@@ -1134,7 +1148,10 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         sla_usable = f"{sla_minutes}>0"
         grouped = con.execute(f"""
             WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS ({scoped})
-            SELECT grouping(o.ctry) AS channel_total, o.key, o.ctry, count(*) AS orders,
+            {"," + dispatch_clocks() if include_dispatch else ""}
+            SELECT grouping(o.key) AS grand_total, grouping(o.ctry) AS channel_total,
+                   o.key, o.ctry, count(*) AS orders,
+                   {dispatch_counts() + "," if include_dispatch else ""}
                    count(*) FILTER (WHERE o.was_alerted) AS alertOrders,
                    count(o.delivered) AS signed,
                    count(*) FILTER (WHERE {usable}) AS samples,
@@ -1150,18 +1167,20 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                    count(*) FILTER (WHERE o.in_transit AND o.sla_start IS NOT NULL) AS slaInTransit,
                    count(*) FILTER (WHERE o.in_transit AND
                       date_diff('second',o.sla_start,?::TIMESTAMP)>o.sla_days*86400) AS overdue
-            FROM scoped o
-            GROUP BY GROUPING SETS ((o.key), (o.key, o.ctry))
-            HAVING grouping(o.ctry)=1 OR count(*)>=200
+            FROM {"timed" if include_dispatch else "scoped"} o
+            GROUP BY GROUPING SETS ((), (o.key), (o.key, o.ctry))
+            HAVING count(*)>0 AND (grouping(o.ctry)=1 OR count(*)>=200)
             ORDER BY orders DESC,o.key,o.ctry
-        """, [*sla_values, *args, asof]).df().to_dict("records")
+        """, [*sla_values, *args, asof])
+        columns = [field[0] for field in grouped.description]
+        grouped = [dict(zip(columns, values)) for values in grouped.fetchall()]
     finally:
         con.close()
 
     def pct(count, total):
         return round(100 * count / total, 1) if total else None
 
-    records, by_country = [], []
+    records, by_country, total = [], [], None
     for row in grouped:
         window_counts = {day: row.pop(f"d{day}") for day in windows}
         workday_counts = {day: row.pop(f"w{day}") for day in windows}
@@ -1181,14 +1200,22 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                                    "rate6": row["deliveryRates"]["6"]})
             continue
         row.pop("ctry")
+        row["deliveryCounts"] = {str(day): count for day, count in window_counts.items()}
+        row["workdayDeliveryCounts"] = {str(day): count for day, count in workday_counts.items()}
+        if include_dispatch:
+            row["dispatch"] = dispatch_summary(row)
         row["channel"] = name
         for day in DELIVERY_WINDOWS:
             row[f"rate{day}"] = row["deliveryRates"][str(day)]
         row["slaRate"] = pct(row.pop("within_sla"), row["sla_samples"])
         row["alertRate"] = pct(row["alertOrders"], row["orders"])
         row["overRate"] = pct(row["overdue"], row["slaInTransit"])
-        records.append(row)
-    return core.clean({"asof": str(asof), "dateAsof": date_asof, "basis": basis, "rateBasis": basis, "dimension": dimension,
+        if row.pop("grand_total"):
+            row["channel"] = "总计"
+            total = row
+        else:
+            records.append(row)
+    return core.clean({"asof": str(asof), "dateAsof": date_asof, "total": total, "basis": basis, "rateBasis": basis, "dimension": dimension,
                        "rows": records, "byCountry": by_country, "timingClockVersion": ATTAINMENT_VERSION})
 
 
