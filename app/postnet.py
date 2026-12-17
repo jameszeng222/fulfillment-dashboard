@@ -90,25 +90,3 @@ def refresh(db, source):
           AND (p.earliest IS NULL OR e.instant+INTERVAL '8 hours'>=p.earliest)
         QUALIFY row_number() OVER(PARTITION BY p.履约单号
             ORDER BY e.instant,e.evidence='summary',e.wall IS NULL,e.evidence)=1""",[PHRASE])
-
-
-def marked(db,ops,tables):
-    """Exclude spurious post-delivery alerts from the KPI. Retain the audit log."""
-    matched = db.execute(f"SELECT 履约单号,instant,starts_with(evidence,'receipt_') FROM {TABLE}").fetchall() if core.columns(db,TABLE) else []
-    if matched:
-        ops.execute("CREATE TEMP TABLE IF NOT EXISTS station_receipts(no TEXT PRIMARY KEY, instant TEXT, receipt INTEGER)")
-        ops.execute("DELETE FROM station_receipts")
-        ops.executemany("INSERT INTO station_receipts VALUES(?,?,?)",[(n,t.isoformat(),int(receipt)) for n,t,receipt in matched])
-    queries = []
-    for table in ("alerts","alert_history"):
-        if table not in tables:
-            continue
-        sql = f"SELECT order_no FROM {table} a WHERE a.order_no IS NOT NULL"
-        if matched:
-            sql += """ AND NOT EXISTS (SELECT 1 FROM station_receipts p WHERE p.no=a.order_no
-                AND ((a.track_status='AvailableForPickup' AND a.rule='delivery_failure')
-                  OR ((p.receipt OR a.track_status='AvailableForPickup')
-                      AND a.rule IN ('delivery_failure','transport_timeout','no_update','stagnation','not_online')
-                      AND julianday(coalesce(a.first_seen_at,a.synced_at))>=julianday(p.instant))))"""
-        queries.append(sql)
-    return [r[0] for r in ops.execute(" UNION ".join(queries))] if queries else []

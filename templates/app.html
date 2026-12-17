@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-postnet-1217">
+<link rel="stylesheet" href="/static/app.css?v=hub-channels-1217">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -337,14 +337,13 @@
           <div class="channel-period" id="channelComparisonPeriod" aria-label="统计时间范围"></div>
           <div class="channel-compare-scroll" role="region" aria-label="渠道时效对比表" tabindex="0">
           <div class="compare-grid compare-head" id="channelCompareHead" aria-hidden="true">
-            <div id="channelCompareLabel">C 端渠道</div><div>有效样本 / 单量</div><div>平均用时</div><div>P90 用时</div>
+            <div id="channelCompareLabel">C 端渠道</div><div title="已妥投且计时起点有效、用时大于零，用于平均时效和 P90">时效样本 / 单量</div><div>平均用时</div><div>P90 用时</div>
             <div>2 天内妥投</div><div>3 天内妥投</div><div>4 天内妥投</div><div>5 天内妥投</div><div>6 天内妥投</div><div>7 天内妥投</div>
             <div title="已出库满 24 小时的订单中，出库后 24 小时内出现上网轨迹的比例">24 小时上网率</div>
             <div title="筛选范围内曾触发预警的履约单占比，按单去重，含已解决、已归档和自动恢复">轨迹异常率</div>
           </div>
           <ul class="compare-list" id="channelComparisonRows" aria-label="渠道时效图与数据"></ul>
           </div>
-          <p class="tip">轨迹异常率 = 曾触发预警的履约单数 ÷ 渠道总单量。同一单只计一次，含已解决、已归档和自动恢复。剔除 PostNet 到站或明确签收后的误报，其他历史预警保留。</p>
           <p class="tip compare-empty" id="channelChartEmpty" hidden>暂无符合条件的渠道。</p>
         </section>
         <section class="card table-card" id="channelTrackAttainment" aria-labelledby="channelTrackAttainmentTitle" hidden>
@@ -372,7 +371,7 @@
               <div><h3>履约单量与 6 天内妥投率</h3><div class="chart" id="channelTrendVolume" role="img" aria-label="履约单量与 6 天内妥投率趋势"></div></div>
             </div>
             <div class="tblwrap channel-trend-detail"><table class="tbl">
-              <thead><tr><th>统计周期</th><th>履约单量</th><th>有效样本</th><th>平均时效</th><th>P90</th><th>6 天内妥投率</th></tr></thead>
+              <thead><tr><th>统计周期</th><th>履约单量</th><th title="已妥投且计时起点有效、用时大于零，用于平均时效和 P90">时效样本</th><th>平均时效</th><th>P90</th><th>6 天内妥投率</th></tr></thead>
               <tbody id="channelTrendBody"></tbody>
             </table></div>
             <p class="tip channel-trend-note" id="channelTrendNote"></p>
@@ -403,8 +402,8 @@
           <p class="tip" id="channelMemberStatus" role="status"></p>
           <div class="channel-member-content" id="channelMemberContent" hidden>
             <div class="tblwrap channel-member-table"><table class="tbl" aria-labelledby="channelMembersTitle">
-              <thead><tr><th id="channelMemberLabel">C 端渠道</th><th>单量</th><th>单量占比</th><th>有效样本</th>
-                <th>平均时效</th><th>P90</th><th>5 天内妥投</th><th>6 天内妥投</th><th>7 天内妥投</th><th>24 小时上网率</th></tr></thead>
+              <thead><tr><th id="channelMemberLabel">C 端渠道</th><th>单量</th><th>单量占比</th><th title="缺少有效妥投时间，仍计入各天妥投率分母">未确认妥投</th><th title="已妥投且计时起点有效、用时大于零，用于平均时效和 P90">时效样本</th>
+                <th>平均时效</th><th>P90</th><th>2 天内妥投</th><th>3 天内妥投</th><th>4 天内妥投</th><th>5 天内妥投</th><th>6 天内妥投</th><th>7 天内妥投</th><th>24 小时上网率</th></tr></thead>
               <tbody id="channelMemberBody"></tbody>
             </table></div>
           </div>
@@ -414,7 +413,7 @@
           <div class="channel-period" id="channelCountryPeriod" aria-label="表格时间范围"></div>
           <div class="tblwrap" style="max-height:460px">
             <table class="tbl">
-              <thead><tr><th id="channelCountryLabel">C 端渠道</th><th>国家</th><th>单量</th><th>有效样本</th><th>平均时效</th><th>2 天内妥投</th><th>6 天内妥投</th></tr></thead>
+              <thead><tr><th id="channelCountryLabel">C 端渠道</th><th>国家</th><th>单量</th><th title="已妥投且计时起点有效、用时大于零，用于平均时效和 P90">时效样本</th><th>平均时效</th><th>2 天内妥投</th><th>6 天内妥投</th></tr></thead>
               <tbody id="chanCountryBody"></tbody>
             </table>
           </div>
@@ -949,7 +948,7 @@
                 <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。工作日从起点次日起累计至妥投日，只计周一至周五。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
                 <tr><th scope="row">订单拆单率</th><td>拆单订单数 ÷ 筛选命中的可识别订单数。按平台和 ERP 订单号识别，一张订单有两个或以上有效履约单即为拆单。筛选命中任一履约单即纳入订单，判定类型时看整张订单。同仓指所有履约单仓库相同，异仓指涉及两个或以上仓库。仓库缺失且无法判定时单独显示。</td></tr>
                 <tr><th scope="row">承诺时效达成率</th><td>在承诺天数内妥投的有效样本数 ÷ 有效签收样本数。按每单的「当前渠道」配置确定 SLA 起点与承诺天数，渠道表现按 C 端显示物流渠道对比。</td></tr>
-                <tr><th scope="row">平均时效和 P90</th><td>使用当前选择的时效起点及有效妥投样本。P90 是时效的第 90 百分位，约 90% 的有效样本在这个耗时内妥投。</td></tr>
+                <tr><th scope="row">平均时效和 P90</th><td>时效样本须有有效起点和妥投时间，且用时大于零。未确认妥投的订单仍计入 N 天妥投率分母。P90 是时效的第 90 百分位，约 90% 的有效样本在这个耗时内妥投。</td></tr>
                 <tr><th scope="row">在途超时占比</th><td>分母是有可用 SLA 起点的在途单。分子是在数据基准日已超过当前渠道承诺天数的订单。相比业务预警的「运输超时」，这里按渠道承诺天数计算。</td></tr>
               </tbody>
             </table></div>
@@ -1165,6 +1164,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-postnet-1217" defer></script>
+<script src="/static/app.js?v=hub-channels-1217" defer></script>
 </body>
 </html>

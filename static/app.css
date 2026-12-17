@@ -1648,7 +1648,13 @@ button, input, select { accent-color: var(--brand); }
 .channel-compare-expand { border: 0; padding-inline: 20px; }
 .channel-member-content { display: block; }
 .channel-member-table { max-height: 480px; }
-.channel-member-table .member-share-cell { min-width: 148px; }
+.channel-member-table .member-share-cell { min-width: 128px; }
+.channel-member-table :is(th, td) { padding-inline: 9px; }
+#trackChips .chipstat[aria-pressed="true"] { color: #305142; background: #e9f2ec; border-color: #90ad9c; }
+#trackChips .chipstat span { margin-left: 4px; font-size: 16px; }
+#trackBody .order-canceled { background: #fff6ef; }
+#trackBody .order-canceled:hover { background: #ffeddf; }
+#trackBody .canceled-label { background: #f9e3d4; color: #84441a; }
 .member-share { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .member-share .rank-track { flex: 1; min-width: 48px; max-width: 144px; }
 .member-share > span:last-child { min-width: 52px; text-align: right; }

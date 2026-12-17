@@ -15,7 +15,7 @@ const metricCard = (label, value, detail, name, tone) =>
   `<div class="kpi metric-card tone-${tone}"><div class="kpi-label"><span class="lbl">${label}</span>${sectionIcon(name,tone)}</div><div class="val">${value}</div>${detail ? `<div class="fl">${detail}</div>` : ''}</div>`;
 const fmt = n => (n == null || isNaN(n)) ? '—' : Math.round(n).toLocaleString('zh-CN');
 const fmt1 = n => (n == null || isNaN(n)) ? '—' : (Math.round(n * 10) / 10).toFixed(1);
-const dt = s => s ? String(s).replace('T', ' ').slice(0, 16) : '—';
+const dt = s => s && s !== 'NaT' ? String(s).replace('T', ' ').slice(0, 16) : '—';
 const trackTime = (local, utc) => local ||
   (utc && utc !== 'NaT' ? `${String(utc).replace('T', ' ').slice(0, 19)} UTC` : '时间未提供');
 const measure = (value, unit = '') => value == null ? '—' : fmt1(value) + unit;
@@ -160,7 +160,7 @@ function reportStorageKey(path) {
   const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
     path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-basis:' :
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-all-v2:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.rights?.join(',') || ''}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
@@ -2834,7 +2834,8 @@ const statusPill = (label, [tone, name]) =>
 const trackBadge = (status, label, sub, missing, fallback = '其他履约单 · 无本地结果') => status
   ? `${statusPill(label || status, Object.hasOwn(trackStyles, status) ? trackStyles[status] : ['blue', 'route'])}
      ${sub ? `<small class="cell-sub mono">${esc(sub === 'PostNet_StationDelivered' ? '官方待自提' : sub === 'PostNet_ReceiptDelivered' ? '以签收记录为准' : sub)}</small>` : ''}`
-  : `<span class="badge gray">${missing ? 'API 账号登记未匹配' : esc(fallback)}</span>`;
+  : `<span class="badge gray" title="${esc(missing ? 'API 账号登记未匹配' : fallback)}">${missing ? '未匹配' :
+    fallback === '其他履约单 · 无本地结果' ? '暂无轨迹' : esc(fallback)}</span>`;
 const coverageOptions = [
   ['unshipped', '已创建 · 未出库'],
   ['detailed', '有逐条承运商事件'],
@@ -2956,11 +2957,31 @@ function openTracking(values = {}) {
   showView('track');
 }
 
+function trackStatusChoice(label) {
+  const state = trackingGroups().find(row => row.t === label);
+  if (state) return {key:'tstat', value:state.v};
+  const coverage = coverageOptions.find(([, name]) => name === label);
+  return coverage && {key:'coverage', value:coverage[0]};
+}
+
 function filterByTrackStatus(label, scope = {}) {
   if (!META) return run(async () => { await loadMeta(); filterByTrackStatus(label, scope); });
-  const state = trackingGroups().find(row => row.t === label);
-  const coverage = coverageOptions.find(([, name]) => name === label)?.[0];
-  if (state || coverage) openTracking({ ...scope, tstat: state?.v, coverage });
+  const choice = trackStatusChoice(label);
+  if (choice) openTracking({ ...scope, [choice.key]:choice.value });
+}
+
+function toggleTrackStatus(label) {
+  const choice = trackStatusChoice(label);
+  if (!choice || !TF?.[choice.key]) return;
+  const control = TF[choice.key];
+  control.value = control.value === choice.value ? '' : choice.value;
+  if (choice.key === 'tstat') {
+    TF.sub.value = '';
+    updateSubstates(TF);
+  }
+  syncFilterPreset(TF);
+  clearTimeout(trackFilterTimer);
+  run(() => loadTrack(1));
 }
 
 let lastTrackingQuery = '';
@@ -3110,8 +3131,13 @@ async function loadTrackSummary(filters, available = null) {
     if (!data || path !== trackSummaryPath || VIEW !== 'track' || trackMode !== 'tracking') return;
     trackSummaryUntil = performance.now() + 25_000;
     trackSummaryGeneration = generation;
-    host.innerHTML = (data.statusSummary || []).slice(0, 7).map(row =>
-      `<button type="button" class="chipstat" data-track-status="${esc(row.状态)}">${esc(row.状态)} <b>${fmt(row.n)}</b></button>`).join('');
+    host.innerHTML = (data.statusSummary || []).slice(0, 7).map(row => {
+      const choice = trackStatusChoice(row.状态);
+      const active = !!choice && filters[choice.key] === choice.value;
+      const title = active ? '取消此筛选，保留其他条件' : '筛选此状态';
+      return `<button type="button" class="chipstat" data-track-status="${esc(row.状态)}"
+        aria-pressed="${active}" title="${title}">${esc(row.状态)} <b>${fmt(row.n)}</b>${active ? ' <span aria-hidden="true">×</span>' : ''}</button>`;
+    }).join('');
   } catch {
     if (path === trackSummaryPath && VIEW === 'track' && trackMode === 'tracking') {
       const retry = el('button', 'btn ghost sm', '重试加载状态统计');
@@ -3196,16 +3222,16 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
   renderedTrack = d;
 
   $('#trackBody').innerHTML = d.rows.length ? d.rows.map(r => `
-    <tr><td>${orderButton(r.履约单号, r.快递单号)}${r.状态 === '已取消' ? '<span class="badge gray">已取消</span>' : ''}</td>
+    <tr${r.状态 === '已取消' ? ' class="order-canceled"' : ''}><td>${orderButton(r.履约单号, r.快递单号)}${r.状态 === '已取消' ? '<span class="badge canceled-label">已取消</span>' : ''}</td>
       <td>${esc(r.当前渠道 || '—')}<small class="cell-sub">${esc(r.物流商 || '—')} / ${esc(r.C端承运商 || '—')}</small></td>
       <td>${esc(r.仓库 || '—')}<small class="cell-sub">${esc(r.目的国中文 || '—')} · <span data-platform="${esc(r.平台 || '')}">${esc(r.平台名称 || platformName(r.平台))}</span></small></td>
       <td>${trackBadge(r.轨迹状态, r.轨迹状态中文, r.轨迹子状态, r.未注册 && !r.状态标签,
         r.状态标签 || (
         r.回补状态 === 'empty' ? '已查询 · 未返回轨迹' :
         r.已签收 ? 'WMS 已签收 · 待核实' :
-        r.签出时间 ? '已出库 · 待同步轨迹' : undefined))}</td>
+        r.签出时间 && r.签出时间 !== 'NaT' ? '已出库 · 待同步轨迹' : undefined))}</td>
       ${ME.preview ? '' : `<td>${trackingAlerts(r)}</td>`}
-      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}${r.签出时间 ? '出库 ' + dt(r.签出时间) : r.状态 === '已取消' ? '已取消' : '未出库'}</td>
+      <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}${r.签出时间 && r.签出时间 !== 'NaT' ? '出库 ' + dt(r.签出时间) : r.状态 === '已取消' ? '出库 —' : '未出库'}</td>
       <td>${durationText(r.运输分钟)}</td>
       <td><span class="cell-truncate" title="${esc(r.最新描述 || '')}">${esc(r.最新描述 || '—')}</span>
         <small class="cell-sub mono">${r.最新事件当地时间 || r.最新事件时间 ? esc(trackTime(r.最新事件当地时间, r.最新事件时间)) : '—'}${r.逐条事件数 ? ` · ${fmt(r.逐条事件数)} 条事件` : ''}</small></td></tr>`).join('') :
@@ -3779,7 +3805,7 @@ function renderChannelComparison(data, rows) {
   $('#channelChartScope').textContent = `${label} · 妥投率按${start}起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
   $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">
     <div class="compare-name">${channelLink(row)}</div>
-    <div class="compare-samples"><span class="compare-metric-label">有效样本 / 单量</span>
+    <div class="compare-samples"><span class="compare-metric-label">时效样本 / 单量</span>
       <b>${fmt(row.samples)}</b><small>/ ${fmt(row.orders)}</small>
     </div>
     ${channelMeasure('平均用时', row.avgDays, ' 天', 'average')}
@@ -4182,11 +4208,12 @@ function renderChannelMembers() {
     <td><b>${fmt(row.orders)}</b></td>
     <td class="member-share-cell"><div class="member-share">
       <span class="rank-track" aria-hidden="true"><span style="width:${orders ? 100 * row.orders / orders : 0}%"></span></span>
-      <span>${share(row.orders)}</span></div></td><td>${fmt(row.samples)}</td>
+      <span>${share(row.orders)}</span></div></td>
+    <td>${fmt(row.unconfirmed)}</td><td>${fmt(row.samples)}</td>
     <td>${days(row.avgDays)}</td><td>${days(row.p90Days)}</td>
-    ${[5, 6, 7].map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}
+    ${DELIVERY_WINDOWS.map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}
     <td>${measure(online24hRate(row), '%')}</td></tr>`).join('')
-    || '<tr><td colspan="10" class="tip">暂无可比较的渠道</td></tr>';
+    || '<tr><td colspan="14" class="tip">暂无可比较的渠道</td></tr>';
   $('#channelMemberBody').onclick = event => {
     const target = event.target.closest('[data-member-channel]');
     if (target) openMember(target.dataset.memberChannel);
@@ -7236,7 +7263,7 @@ run(async function boot() {
   });
   $('#trackChips').onclick = event => {
     const target = event.target.closest('[data-track-status]');
-    if (target && TF) filterByTrackStatus(target.dataset.trackStatus, readF(TF));
+    if (target) toggleTrackStatus(target.dataset.trackStatus);
   };
   $('#alertChips').onclick = event => {
     const target = event.target.closest('[data-alert-rule]');
