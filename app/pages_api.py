@@ -485,10 +485,15 @@ def _track_selection(channel_group, resolved_only):
     return selection, resolved
 
 
-FulfillmentFilter = Literal["", "active", "canceled", "warehouse_exception"]
+# Shared by channel metrics and their drill-down into the full fulfillment list.
+CHANNEL_COVERAGE = ("o.签出时间 IS NOT NULL AND o.状态 IS DISTINCT FROM '仓库异常' "
+                    "AND o.状态 IS DISTINCT FROM '已取消'")
+FulfillmentFilter = Literal["", "active", "canceled", "warehouse_exception", "dispatched"]
 
 
 def _fulfillment_condition(fulfillment: FulfillmentFilter):
+    if fulfillment == "dispatched":
+        return f" AND {CHANNEL_COVERAGE}"
     if fulfillment == "active":
         return " AND o.状态 IS DISTINCT FROM '已取消'"
     if fulfillment == "canceled":
@@ -841,7 +846,7 @@ def track(request: Request, tracks: bool = False,
 # ---------------------------------------------------------------- 渠道时效
 
 def _channel_duration(basis, online_start):
-    start = {"paid": "o.支付时间", "shipped": "o.签出时间", "online": online_start}[basis]
+    start = {"paid": "o.支付时间", "created": "o.创建时间", "shipped": "o.签出时间", "online": online_start}[basis]
     return start, "o.物流分钟" if basis == "shipped" else elapsed_minutes(start, f"o.{DELIVERY_CLOCK}")
 
 
@@ -904,7 +909,7 @@ def _channel_trends(_snapshot, archive, date_basis, basis, cond, args, bounds, m
                        time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02') AS week_start,
                        {minutes} AS duration_min, {delivery_days(timing_start_at)} AS calendar_days,
                        {delivery_days(timing_start_at, workdays=True)} AS weekday_days
-                FROM {facts} o {join} WHERE o.{field} IS NOT NULL{cond}
+                FROM {facts} o {join} WHERE {CHANNEL_COVERAGE} AND o.{field} IS NOT NULL{cond}
             )
             SELECT grouping(week_start) AS by_month,coalesce(month_start,week_start) AS period,
                    count(*) AS orders,count(*) FILTER (WHERE duration_min>0) AS samples,
@@ -943,8 +948,6 @@ def channels(request: Request, month: str = "", wh: str = "", pf: str = "",
     actor = exports.authorize(request) if request.method == "POST" else None
     if not actor:
         core.require_reader(request)
-    if basis == "created":
-        basis = "paid"  # Value used by earlier clients for 下单到签收.
     with core.ops() as ops:
         _, saved = rules.load_settings(ops)
         groups = channel_groups.load(ops)["groups"] if channel_group or dimension == "group" else []
@@ -1041,7 +1044,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
                        {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
                        {online_24h_fields(online_start)}
                 FROM {facts} o {join}
-                WHERE trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
+                WHERE {CHANNEL_COVERAGE} AND trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
             )
             SELECT channel,lastmile,count(*) AS orders,count(*) FILTER(WHERE duration_min>0) AS samples,
                    count(*) FILTER(WHERE unconfirmed) AS unconfirmed,
@@ -1119,7 +1122,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                             {online_24h_fields(online_start)}
                      FROM {facts} o LEFT JOIN tgt ON tgt.ch=o.当前渠道
                      LEFT JOIN marked m ON m.no=o.履约单号
-                     {group_join} {scan_join} WHERE 1=1{cond}"""
+                     {group_join} {scan_join} WHERE {CHANNEL_COVERAGE}{cond}"""
         usable = "o.duration_min>0"
         sla_minutes = elapsed_minutes("o.sla_start", "o.delivered")
         sla_usable = f"{sla_minutes}>0"

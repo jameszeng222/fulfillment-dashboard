@@ -207,6 +207,9 @@ class RoleCapabilityTests(unittest.TestCase):
             with duckdb.connect(str(self.facts)) as con:
                 con.execute("UPDATE facts SET 状态='仓库异常' WHERE 履约单号='C'")
                 con.execute("UPDATE facts SET 状态='物流异常' WHERE 履约单号='B'")
+            status, _, body = self.request("viewer", "/api/track?part=rows&fulfillment=dispatched")
+            self.assertEqual(status, 200, body)
+            self.assertCountEqual([r["履约单号"] for r in json.loads(body)["rows"]], ["A", "B"])
             scope = "/api/track?month=2026-12&fulfillment=warehouse_exception"
             for url in (scope + "&part=rows", created, created + "&fulfillment=active"):
                 status, _, body = self.request("viewer", url)
@@ -233,6 +236,10 @@ class RoleCapabilityTests(unittest.TestCase):
         with patch.object(core, "snapshot_key", return_value="fixture"), patch.object(pages_api, "_channel_report", return_value=report):
             status, _, body = self.request("cs", "/api/exports/channels?dimension=group&day_mode=workday&min_n=100", "POST")
             self.assertEqual(status, 200)
+            with patch.object(pages_api, "_channel_report", return_value=report) as query:
+                self.assertEqual(self.request("viewer", "/api/channels?basis=created&date_basis=paid")[0], 200)
+                self.assertEqual(query.call_args.args[3], "created")
+                self.assertEqual(query.call_args.args[6], "paid")
             rows = list(exported(body))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["2天内妥投率（工作日，%，按总单量）"], 80)

@@ -160,7 +160,7 @@ function reportStorageKey(path) {
   const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
     path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-rate-all-v2:' :
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-dispatched-v3:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.rights?.join(',') || ''}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
@@ -2917,7 +2917,7 @@ function prepareTrack() {
     { type: 'select', label: '主预警', key: 'rule', options: ruleOptions() },
     { type: 'select', label: '处理结果', key: 'resolved_only', options: [{v: 'true', t: '已标记解决'}] },
     { type: 'select', label: '履约状态', key: 'fulfillment', defaultLabel: '履约状态：全部',
-      options: [{v:'active', t:'有效单'}, {v:'warehouse_exception', t:'仓库异常'}, {v:'canceled', t:'已取消'}] },
+      options: [{v:'active', t:'有效单'}, {v:'dispatched', t:'已出库有效单'}, {v:'warehouse_exception', t:'仓库异常'}, {v:'canceled', t:'已取消'}] },
     { type: 'select', label: '轨迹覆盖', key: 'coverage',
       options: coverageOptions.map(([v, t]) => ({ v, t })) },
     { type: 'select', label: '排序', key: 'sort', defaultLabel: '排序：按筛选时间倒序', options: ['创建时间', '签出时间', '停滞天数', '逐条事件数'] },
@@ -3403,10 +3403,14 @@ async function applyBatch() {
 }
 
 /* ================= 渠道时效 ================= */
-const TIMING_BASIS = {
+const SLA_TIMING_BASIS = {
   paid: { label: '支付到签收', note: '支付 → 妥投', start: '支付日' },
   shipped: { label: '出库到签收', note: '签出 → 妥投', start: '签出日' },
   online: { label: '上网到签收', note: '上网 → 妥投', start: '上网日' },
+};
+const TIMING_BASIS = {
+  ...SLA_TIMING_BASIS,
+  created: {label:'创建到签收', start:'创建日'},
 };
 let CF = null;
 let channelRows = [];
@@ -3914,7 +3918,7 @@ function renderChannels(d, filters, path) {
   $('#channelKpi').innerHTML = [
     [dimension === 'group' ? '对比分组数' : 'C 端渠道数', fmt(rows.length), '', dimension === 'group' ? 'layers' : 'route', 'violet'],
     ['有效签收样本', fmt(samples), '', 'check', 'green'],
-    ['覆盖单量', fmt(totalOrders), '', 'box', 'blue'],
+    ['覆盖单量（已出库）', fmt(totalOrders), '', 'box', 'blue'],
   ].map(row => metricCard(...row)).join('');
 
   renderChannelRates(d, rows);
@@ -4197,7 +4201,7 @@ function renderChannelMembers() {
   const orders = scope.orders;
   const rows = lastmile ? scope.lastmileRows || [] : report.rows;
   const label = lastmile ? 'C 端渠道' : '当前物流渠道';
-  const openMember = key => openTracking({...renderedChannelFilters, channel_group:group,
+  const openMember = key => openTracking({...renderedChannelFilters, fulfillment:'dispatched', channel_group:group,
     ...(lastmile ? {lastmile:key, ...(parent ? {channel:parent.channel} : {})} : {channel:key})});
   $('#channelMemberStatus').textContent = lastmile && !scope.lastmileRows ? '暂时无法读取 C 端渠道明细。' : '';
   $('#channelMemberContent').hidden = false;
@@ -5550,6 +5554,38 @@ function usPlaceLabel(key) {
   return state ? `${state.label}（${key}）` : '未识别州';
 }
 
+let usDetailRows = [];
+let usDetailSort = null;
+const usDetailCollator = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
+
+function renderUsDetails() {
+  if (!usReport) return;
+  const other = usReport.market === 'other';
+  const {key, ascending} = usDetailSort || {key:usView.metric, ascending:false};
+  for (const button of $('#usDetailsHead').querySelectorAll('[data-detail-sort]')) {
+    const active = button.dataset.detailSort === key;
+    if (active) button.parentElement.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+    else button.parentElement.removeAttribute('aria-sort');
+    button.title = active && ascending ? '点击降序排列' : '点击升序排列';
+  }
+  const query = $('#usSearch').value.trim().toLocaleLowerCase();
+  const details = usDetailRows.filter(row => `${row.label} ${row.region} ${usReport.geography[row.key]?.name || ''}`
+    .toLocaleLowerCase().includes(query)).sort((a,b) => {
+      const left = a[key], right = b[key];
+      const missingA = left == null || left === '—', missingB = right == null || right === '—';
+      if (missingA !== missingB) return missingA ? 1 : -1;
+      const delta = missingA ? 0 : typeof left === 'number' ? left - right : usDetailCollator.compare(left, right);
+      return (ascending ? delta : -delta) || usDetailCollator.compare(a.label, b.label);
+    });
+  $('#usDetailsBody').innerHTML = details.map(row => `<tr class="${row.key === usView.place ? 'chosen' : ''}">
+    <td><button type="button" class="order-link" data-us-place="${esc(row.key)}"
+      aria-pressed="${row.key === usView.place}">${esc(row.label)}</button>${other || usView.level === 'regions' ? '' : `<small class="cell-sub">${esc(row.region)}</small>`}</td>
+    <td><span class="channel-name" title="${esc(row.channel)}">${esc(row.channel)}</span>${row.leadingShare != null ? `<small class="cell-sub">占当地 ${usPercent(row.leadingShare)}</small>` : ''}</td>
+    <td>${fmt(row.orders)}</td><td>${usPercent(row.share)}</td>
+    <td>${usDay(row.avg)}</td><td>${usDay(row.p90)}</td><td>${usDay(row.p95)}</td><td>${fmt(row.samples)}</td></tr>`).join('') ||
+    blankRow(8, other ? '没有符合条件的国家' : '没有符合条件的州或区域');
+}
+
 function renderUsReport() {
   if (!usReport || usReport.market !== usView.market) return;
   const {national, states, regions, channels} = usReport;
@@ -5609,17 +5645,8 @@ function renderUsReport() {
   };
   const placeMetrics = Object.entries(places).map(([key, place]) => metrics(key, place));
   const byPlace = new Map(placeMetrics.map(row => [row.key, row]));
-  const query = $('#usSearch').value.trim().toLocaleLowerCase();
-  const metric = usView.metric;
-  const details = placeMetrics.filter(row => `${row.label} ${row.region} ${usReport.geography[row.key]?.name || ''}`
-    .toLocaleLowerCase().includes(query)).sort((a,b) => (b[metric] ?? -1) - (a[metric] ?? -1) || a.label.localeCompare(b.label));
-  $('#usDetailsBody').innerHTML = details.map(row => `<tr class="${row.key === usView.place ? 'chosen' : ''}">
-    <td><button type="button" class="order-link" data-us-place="${esc(row.key)}"
-      aria-pressed="${row.key === usView.place}">${esc(row.label)}</button>${other || isRegion ? '' : `<small class="cell-sub">${esc(row.region)}</small>`}</td>
-    <td><span class="channel-name" title="${esc(row.channel)}">${esc(row.channel)}</span>${row.leadingShare != null ? `<small class="cell-sub">占当地 ${usPercent(row.leadingShare)}</small>` : ''}</td>
-    <td>${fmt(row.orders)}</td><td>${usPercent(row.share)}</td>
-    <td>${usDay(row.avg)}</td><td>${usDay(row.p90)}</td><td>${usDay(row.p95)}</td><td>${fmt(row.samples)}</td></tr>`).join('') ||
-    blankRow(8, other ? '没有符合条件的国家' : '没有符合条件的州或区域');
+  usDetailRows = placeMetrics;
+  renderUsDetails();
 
   const mapEntries = Object.entries(usReport.geography).map(([code, state]) => [
     state.name, {key: isRegion ? state.region : code, state: state.label, code, region: state.region,
@@ -5905,7 +5932,15 @@ function setupUsControls() {
     selectUsPlace(key);
     [...$('#usDetailsBody').querySelectorAll('[data-us-place]')].find(item => item.dataset.usPlace === key)?.focus({preventScroll: true});
   };
-  $('#usSearch').oninput = renderUsReport;
+  $('#usDetailsHead').onclick = event => {
+    const button = event.target.closest('[data-detail-sort]');
+    if (!button) return;
+    const key = button.dataset.detailSort;
+    usDetailSort = {key, ascending:usDetailSort?.key !== key || !usDetailSort.ascending};
+    renderUsDetails();
+    $('#usDetailsBody').closest('.tblwrap').scrollTop = 0;
+  };
+  $('#usSearch').oninput = renderUsDetails;
   $('#usClear').onclick = () => selectUsPlace(null);
 }
 
@@ -6348,7 +6383,7 @@ async function openConfiguration(kind, key) {
     ${item.threshold != null ? numberField('threshold',
       `时效阈值（${esc(item.thresholdUnit)}）`, item.threshold, 0, 3650) : ''}
     <p class="muted settings-hint">${esc(item.basis)}</p>` : `
-    <label><span>SLA 计时口径</span><select name="basis" aria-describedby="slaBasisNote">${Object.entries(TIMING_BASIS)
+    <label><span>SLA 计时口径</span><select name="basis" aria-describedby="slaBasisNote">${Object.entries(SLA_TIMING_BASIS)
       .map(([value, option]) => `<option value="${value}"${value === item.basis ? ' selected' : ''}>${option.label}</option>`).join('')}</select></label>
     <p class="muted settings-hint" id="slaBasisNote">${TIMING_BASIS[item.basis].note}</p>
     ${numberField('days', '承诺时效（天）', item.target, 1, 3650)}
@@ -7312,7 +7347,7 @@ run(async function boot() {
     const button = event.target.closest('[data-channel-track]');
     if (button) {
       const dimension = renderedChannels?.dimension === 'group' ? 'channel_group' : 'lastmile';
-      openTracking({...renderedChannelFilters, [dimension]:button.dataset.channelTrack});
+      openTracking({...renderedChannelFilters, fulfillment:'dispatched', [dimension]:button.dataset.channelTrack});
     }
   };
   $('#channelDimension').onclick = event => {

@@ -895,6 +895,15 @@ button.rank-row:hover { background: var(--surface-muted); }
 }
 .us-channel-table .order-link { width: 100%; }
 .us-detail-table .order-link { text-align: left; }
+.us-detail-table th { padding: 0; }
+.us-detail-table th button {
+  display: block; width: 100%; border: 0; background: transparent; padding: 11px 12px;
+  font: inherit; text-align: inherit; white-space: nowrap; color: inherit; cursor: pointer;
+}
+.us-detail-table th button::after { content: " ↕"; color: var(--ink3); }
+.us-detail-table th button:hover, .us-detail-table th[aria-sort] button { color: var(--brand); background: #e9f2ec; }
+.us-detail-table th[aria-sort="ascending"] button::after { content: " ↑"; color: inherit; }
+.us-detail-table th[aria-sort="descending"] button::after { content: " ↓"; color: inherit; }
 .us-detail-table .channel-name { max-width: 208px; }
 .us-share-meter { height: 4px; border-radius: 3px; background: var(--line); margin: 4px 0 0 auto; width: 40px; }
 .us-share-meter i { display: block; height: 100%; border-radius: inherit; background: var(--brand); }
