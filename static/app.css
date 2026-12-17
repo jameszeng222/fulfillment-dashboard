@@ -1655,6 +1655,9 @@ button, input, select { accent-color: var(--brand); }
 #trackBody .order-canceled { background: #fff6ef; }
 #trackBody .order-canceled:hover { background: #ffeddf; }
 #trackBody .canceled-label { background: #f9e3d4; color: #84441a; }
+#trackBody .order-warehouse-exception { background: #fff1f2; }
+#trackBody .order-warehouse-exception:hover { background: #ffe4e7; }
+#trackBody .warehouse-exception-label { background: #ffd9df; color: #93233e; }
 .member-share { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .member-share .rank-track { flex: 1; min-width: 48px; max-width: 144px; }
 .member-share > span:last-child { min-width: 52px; text-align: right; }

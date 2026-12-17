@@ -2698,7 +2698,7 @@ function drawMix(id, numerator, denominator, summary, rows, groupTotal, {donut =
 function drawDispatchStatus(rows) {
   drawRank('cStatus', rows, rows.length, rows.reduce((total, row) => total + row.n, 0));
   const toggle = $('#statusMore');
-  const rest = [...document.querySelectorAll('#cStatus li')].filter((_, i) => i >= 5 && rows[i].k !== '已取消');
+  const rest = [...document.querySelectorAll('#cStatus li')].filter((_, i) => i >= 5 && !['已取消', '仓库异常'].includes(rows[i].k));
   toggle.hidden = !rest.length;
   const show = expanded => {
     rest.forEach(row => { row.hidden = !expanded; });
@@ -2917,7 +2917,7 @@ function prepareTrack() {
     { type: 'select', label: '主预警', key: 'rule', options: ruleOptions() },
     { type: 'select', label: '处理结果', key: 'resolved_only', options: [{v: 'true', t: '已标记解决'}] },
     { type: 'select', label: '履约状态', key: 'fulfillment', defaultLabel: '履约状态：全部',
-      options: [{v:'active', t:'有效单'}, {v:'canceled', t:'已取消'}] },
+      options: [{v:'active', t:'有效单'}, {v:'warehouse_exception', t:'仓库异常'}, {v:'canceled', t:'已取消'}] },
     { type: 'select', label: '轨迹覆盖', key: 'coverage',
       options: coverageOptions.map(([v, t]) => ({ v, t })) },
     { type: 'select', label: '排序', key: 'sort', defaultLabel: '排序：按筛选时间倒序', options: ['创建时间', '签出时间', '停滞天数', '逐条事件数'] },
@@ -3221,8 +3221,10 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
   if (renderedTrack === d) return;
   renderedTrack = d;
 
-  $('#trackBody').innerHTML = d.rows.length ? d.rows.map(r => `
-    <tr${r.状态 === '已取消' ? ' class="order-canceled"' : ''}><td>${orderButton(r.履约单号, r.快递单号)}${r.状态 === '已取消' ? '<span class="badge canceled-label">已取消</span>' : ''}</td>
+  $('#trackBody').innerHTML = d.rows.length ? d.rows.map(r => {
+    const flag = r.状态 === '已取消' ? 'canceled' : r.状态 === '仓库异常' ? 'warehouse-exception' : '';
+    const badge = flag ? `<span class="badge ${flag}-label">${esc(r.状态)}</span>` : '';
+    return `<tr${flag ? ` class="order-${flag}"` : ''}><td>${orderButton(r.履约单号, r.快递单号)}${badge}</td>
       <td>${esc(r.当前渠道 || '—')}<small class="cell-sub">${esc(r.物流商 || '—')} / ${esc(r.C端承运商 || '—')}</small></td>
       <td>${esc(r.仓库 || '—')}<small class="cell-sub">${esc(r.目的国中文 || '—')} · <span data-platform="${esc(r.平台 || '')}">${esc(r.平台名称 || platformName(r.平台))}</span></small></td>
       <td>${trackBadge(r.轨迹状态, r.轨迹状态中文, r.轨迹子状态, r.未注册 && !r.状态标签,
@@ -3234,8 +3236,11 @@ async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
       <td class="mono order-clocks">${ME.preview ? '' : `<small class="cell-sub">下单 ${dt(r.支付时间)}</small><small class="cell-sub">创建 ${dt(r.创建时间)}</small>`}${r.签出时间 && r.签出时间 !== 'NaT' ? '出库 ' + dt(r.签出时间) : r.状态 === '已取消' ? '出库 —' : '未出库'}</td>
       <td>${durationText(r.运输分钟)}</td>
       <td><span class="cell-truncate" title="${esc(r.最新描述 || '')}">${esc(r.最新描述 || '—')}</span>
-        <small class="cell-sub mono">${r.最新事件当地时间 || r.最新事件时间 ? esc(trackTime(r.最新事件当地时间, r.最新事件时间)) : '—'}${r.逐条事件数 ? ` · ${fmt(r.逐条事件数)} 条事件` : ''}</small></td></tr>`).join('') :
+        <small class="cell-sub mono">${r.最新事件当地时间 || r.最新事件时间 ? esc(trackTime(r.最新事件当地时间, r.最新事件时间)) : '—'}${r.逐条事件数 ? ` · ${fmt(r.逐条事件数)} 条事件` : ''}</small></td></tr>`;
+  }).join('') :
     blankRow(ME.preview ? 7 : 8, ME.preview && !query ? '输入完整单号查询物流轨迹' :
+      f.fulfillment === 'warehouse_exception' && basis === 'shipped' && (f.start || f.end || f.month || f.week)
+        ? '未匹配到仓库异常单。未出库的单没有出库时间，请按创建时间筛选。' :
       f.resolved_only && !d.snapshotFiltersSkipped ? '没有符合条件的已标记解决履约单' : '没有匹配的履约单');
   $('#trackBody').closest('.tblwrap').scrollTop = 0;
   if (d.rows.length && (query ? d.total === 1 : d.page === 1)) {
@@ -6596,7 +6601,7 @@ function drawerKeyValues(o, d) {
     ...(!ME.preview && !ME.openTest && ME.siteAccess ? [['收件人姓名', o.收件人姓名]] : []),
     ['收货国家', o.目的国中文 || o.目的国],
     ...(!ME.preview ? [['州 / 省', o.目的州省], ['城市', o.目的城市], ['邮编', o.目的邮编]] : []),
-    ['当前库内节点', o.状态 === '已取消' ? '已取消' : o.签出时间 ? '已出库' : o.状态],
+    ['当前库内节点', ['已取消', '仓库异常'].includes(o.状态) ? o.状态 : o.签出时间 ? '已出库' : o.状态],
     ['ERP 出库单状态', o.状态],
     ...(!ME.preview ? [[`ERP / WMS 妥投（${o.WMS时间口径 || '原始值'}）`, dt(o.WMS妥投时间 || o.签收时间)]] : []),
     ...(!ME.preview && o.WMS签收异常 ? [['WMS 签收校验', '时间异常 · 不计入时效']] : []),
