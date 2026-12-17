@@ -205,8 +205,23 @@ class RoleCapabilityTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["rows"], [])
 
             with duckdb.connect(str(self.facts)) as con:
+                con.execute("UPDATE facts SET 状态='仓库异常' WHERE 履约单号='C'")
+                con.execute("UPDATE facts SET 状态='物流异常' WHERE 履约单号='B'")
+            scope = "/api/track?month=2026-12&fulfillment=warehouse_exception"
+            for url in (scope + "&part=rows", created, created + "&fulfillment=active"):
+                status, _, body = self.request("viewer", url)
+                self.assertEqual(status, 200, body)
+                self.assertEqual([r["状态"] for r in json.loads(body)["rows"]], ["仓库异常"])
+            status, _, body = self.request("viewer", "/api/track?part=summary&fulfillment=warehouse_exception")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(json.loads(body)["total"], 1)
+            status, _, body = self.request("logistics", scope.replace("/track", "/exports/track"), "POST")
+            self.assertEqual(status, 200, body)
+            self.assertEqual([(r["履约单号"], r["履约状态"]) for r in exported(body)], [("C", "仓库异常")])
+
+            with duckdb.connect(str(self.facts)) as con:
                 con.execute("UPDATE facts SET 状态='已取消' WHERE 履约单号='C'")
-            for query, count in (("",1),("&fulfillment=canceled",1),("&fulfillment=active",0),("&coverage=unshipped",0)):
+            for query, count in (("",1),("&fulfillment=canceled",1),("&fulfillment=active",0),("&fulfillment=warehouse_exception",0),("&coverage=unshipped",0)):
                 status, _, body = self.request("viewer", created.split("&coverage")[0] + query)
                 self.assertEqual(status, 200, body)
                 self.assertEqual(json.loads(body)["total"], count)

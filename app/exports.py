@@ -204,6 +204,7 @@ def track_download(user, rows, *, tracks=False):
     fields = [(key, key) for key in ("履约单号", "快递单号", "物流商", "当前渠道", "C端承运商", "仓库", "目的国中文",
                                      "轨迹状态中文", "轨迹子状态", "运输商代码", "主预警名称", "逐条事件数")]
     fields += [
+        ("履约状态", "状态"),
         ("平台名称", lambda row: platform_names.get(row.get("平台"), row.get("平台"))),
         ("客户下单（北京时间）", "支付时间"), ("履约单创建（北京时间）", "创建时间"), ("出库（北京时间）", "签出时间"),
         ("运输时间", lambda row: duration(row.get("运输分钟"))),

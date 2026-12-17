@@ -485,6 +485,19 @@ def _track_selection(channel_group, resolved_only):
     return selection, resolved
 
 
+FulfillmentFilter = Literal["", "active", "canceled", "warehouse_exception"]
+
+
+def _fulfillment_condition(fulfillment: FulfillmentFilter):
+    if fulfillment == "active":
+        return " AND o.状态 IS DISTINCT FROM '已取消'"
+    if fulfillment == "canceled":
+        return " AND o.状态='已取消'"
+    if fulfillment == "warehouse_exception":
+        return " AND o.状态='仓库异常'"
+    return ""
+
+
 def _track_conditions(*, q, month, wh, pf, cr, cn, tstat, rule, signed, start, end,
                       lastmile, sub, coverage, channel, week, date_basis, selection, fulfillment=""):
     cond, args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q, lastmile=lastmile, channel=channel,
@@ -495,10 +508,7 @@ def _track_conditions(*, q, month, wh, pf, cr, cn, tstat, rule, signed, start, e
         if vals:
             cond += f' AND {column} IN ({",".join("?" * len(vals))})'
             args.extend(vals)
-    if fulfillment == "active":
-        cond += " AND o.状态 IS DISTINCT FROM '已取消'"
-    elif fulfillment == "canceled":
-        cond += " AND o.状态='已取消'"
+    cond += _fulfillment_condition(fulfillment)
     if coverage == "canceled_unstored":
         cond += " AND FALSE"
     if coverage == "unshipped":
@@ -556,7 +566,7 @@ class TrackAnalysisScope(BaseModel):
     lastmile: str = Field("", max_length=4096)
     sub: str = Field("", max_length=128)
     coverage: str = Field("", max_length=64)
-    fulfillment: Literal["", "active", "canceled"] = ""
+    fulfillment: FulfillmentFilter = ""
     channel: str = Field("", max_length=8192)
     date_basis: DateBasis = "created"
     channel_group: str = Field("", max_length=4096)
@@ -636,7 +646,7 @@ def track(request: Request, tracks: bool = False,
           start: str = "", end: str = "", lastmile: str = "",
           sub: str = "", coverage: str = "", channel: str = "", week: str = "",
           date_basis: DateBasis = "created", channel_group: str = "", resolved_only: bool = False,
-          fulfillment: Literal["", "active", "canceled"] = "",
+          fulfillment: FulfillmentFilter = "",
           part: Literal["all", "rows", "summary"] = "all"):
     actor = exports.authorize(request) if request.method == "POST" else None
     if actor:
@@ -675,6 +685,7 @@ def track(request: Request, tracks: bool = False,
             base_cond, base_args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q,
                                        lastmile=lastmile, channel=channel, date_basis=date_basis,
                                        week=week, group_selection=selection)
+            base_cond += _fulfillment_condition(fulfillment)
             con.execute(f"""CREATE TEMP TABLE export_track_scope AS
                            SELECT o.履约单号 FROM {facts} o WHERE 1=1{base_cond} LIMIT ?""",
                         [*base_args, exports.MAX_DETAIL_SCOPE + 1])
