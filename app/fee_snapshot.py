@@ -42,7 +42,29 @@ def revisions():
 
 
 def snapshot_path(token):
-    return core.OPS_DB.with_name(f".fulfillment-fees-v1-{token}.duckdb")
+    return core.OPS_DB.with_name(f".fulfillment-fees-v2-{token}.duckdb")
+
+
+def package_aliases(source):
+    """Different non-empty billing number. Require one exact document/package pair both ways."""
+    return f"""
+        WITH orphans AS MATERIALIZED (
+            SELECT f.tracking AS original,min(f.outbound) AS outbound,min(f.package) AS package
+            FROM {source}.winit_fee f ANTI JOIN {source}.winit_package p USING(tracking)
+            WHERE f.tracking<>''
+            GROUP BY f.tracking HAVING min(f.outbound)=max(f.outbound) AND min(f.outbound)<>''
+                AND min(f.package)=max(f.package) AND min(f.package)<>''
+        ), links AS (
+            SELECT o.original,o.outbound,o.package,min(p.tracking) AS target
+            FROM orphans o JOIN {source}.winit_package p USING(outbound,package)
+            GROUP BY o.original,o.outbound,o.package
+            HAVING count(*)=1 AND min(p.tracking)<>''
+        )
+        SELECT a.* FROM (
+            SELECT * FROM links QUALIFY count(*) OVER (PARTITION BY target)=1
+        ) a
+        ANTI JOIN {source}.winit_package p ON p.tracking=a.target AND p.outbound<>a.outbound
+        ANTI JOIN {source}.winit_fee x ON x.tracking=a.target AND x.outbound<>'' AND x.outbound<>a.outbound"""
 
 
 def associate_winit(source, *, scoped=False):
@@ -92,6 +114,7 @@ def refresh():
         try:
             with duckdb.connect(str(temporary), config={"threads": 1, "memory_limit":"1152MB", "preserve_insertion_order": False}) as con:
                 con.execute(f"ATTACH '{source}' AS billing (TYPE sqlite, READ_ONLY)")
+                con.execute("CREATE TABLE winit_aliases AS " + package_aliases("billing"))
                 con.execute("CREATE TABLE winit_resolved AS " + associate_winit("billing"))
             current = revisions()
             if not current or token != current[0]:
@@ -99,7 +122,7 @@ def refresh():
             temporary.replace(destination)
         finally:
             temporary.unlink(missing_ok=True)
-    for previous in destination.parent.glob(".fulfillment-fees-v1-*.duckdb"):
+    for previous in destination.parent.glob(".fulfillment-fees-v2-*.duckdb"):
         if previous != destination:
             try:
                 previous.unlink()

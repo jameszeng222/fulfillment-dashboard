@@ -152,39 +152,57 @@ def ledger_entries(tracking, result):
     return entries
 
 
+def eligible_sql():
+    return """regexp_full_match(单号归一,'YT[0-9]+') AND (
+        lower(replace(trim(物流商),' ',''))='yunexpress' OR contains(coalesce(当前渠道,''),'云途')
+        OR lower(replace(trim(C端承运商),' ',''))='yunexpress')"""
+
+
 def due_waybills(now, limit, *, recent_days=None, historical=False):
+    local = datetime.fromtimestamp(now, BEIJING).replace(tzinfo=None)
     boundary = datetime.now(BEIJING).date() - timedelta(days=recent_days or 30)
     shipped_filter = "" if recent_days is None else ("AND shipped < ?::DATE" if historical else "AND shipped >= ?::DATE")
     params = [] if recent_days is None else [boundary]
-    # Join aggregate check times before limiting. A large candidate population
-    # must not starve eligible rows on later pages.
     with core.ops() as db:
-        checks = db.execute("SELECT tracking,next_check FROM yunexpress_fee_check").fetchall()
+        checks = db.execute("SELECT tracking,next_check,checked_at,status FROM yunexpress_fee_check").fetchall()
         billed = [r[0] for r in db.execute("SELECT DISTINCT tracking FROM fulfillment_fee_ledger WHERE source='yunexpress'")] if historical else []
     with closing(core.duck()) as db:
         facts = core.active_facts(core.order_facts(db))
         return db.execute(f"""WITH candidates AS (
-            SELECT 单号归一 AS number, max(cast(签出时间 AS DATE)) AS shipped
+            SELECT 单号归一 AS number, max(cast(签出时间 AS TIMESTAMP)) AS shipped
             FROM {facts} WHERE regexp_full_match(单号归一,'YT[0-9]+')
-            GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL {shipped_filter} AND bool_or(
-                lower(replace(trim(物流商),' ',''))='yunexpress' OR
-                contains(coalesce(当前渠道,''),'云途') OR
-                lower(replace(trim(C端承运商),' ',''))='yunexpress')),
-            checks AS (SELECT unnest(?::VARCHAR[]) AS number,unnest(?::BIGINT[]) AS due),
-            billed AS (SELECT unnest(?::VARCHAR[]) AS paid)
-            SELECT number,shipped FROM candidates LEFT JOIN checks USING(number)
-            LEFT JOIN billed ON number=paid WHERE due IS NULL OR due<=?
-            ORDER BY paid IS NOT NULL AND due IS NULL, due IS NOT NULL, due, shipped DESC,number LIMIT ?""",
-            [*params,[r[0] for r in checks],[r[1] for r in checks],billed,now,limit]).fetchall()
+            GROUP BY 1 HAVING count(*)=1 AND shipped IS NOT NULL {shipped_filter}
+                AND bool_or({eligible_sql()})),
+            checks AS (SELECT unnest(?::VARCHAR[]) AS number,unnest(?::BIGINT[]) AS due,
+                       unnest(?::BIGINT[]) AS checked,unnest(?::VARCHAR[]) AS state),
+            billed AS (SELECT unnest(?::VARCHAR[]) AS paid),
+            queue AS (SELECT *, (state='pending' AND shipped<=? AND shipped>?) AS urgent
+                FROM candidates LEFT JOIN checks USING(number) LEFT JOIN billed ON number=paid)
+            SELECT number,shipped FROM queue WHERE due IS NULL OR due<=? OR (urgent AND checked<=?)
+            ORDER BY coalesce(urgent,false) DESC, paid IS NOT NULL AND due IS NULL, due IS NOT NULL, due, shipped DESC,number LIMIT ?""",
+            [*params,*[[r[i] for r in checks] for i in range(4)],billed,local-timedelta(hours=24),
+             local-timedelta(hours=48),now,now-7200,limit]).fetchall()
+
+
+def pending_delay(age):
+    if age < 86400:
+        return min(21600, max(1, 86400-age))
+    if age < 172800:
+        return 7200
+    return 21600 if age < 31*86400 else 7*86400
 
 
 def save_check(tracking, shipped, rows, status):
     now = int(time())
-    recent = shipped >= datetime.now(BEIJING).date() - timedelta(days=30)
-    delay = {"paid": (86400 if recent else 30 * 86400),
-             "pending": (6 * 3600 if recent else 7 * 86400), "invalid": 86400}[status]
+    at = datetime.fromisoformat(str(shipped)).replace(tzinfo=BEIJING)
+    age = now-int(at.timestamp())
+    delay = {"paid": (86400 if age < 31*86400 else 30 * 86400),
+             "pending": pending_delay(age), "invalid": 86400}[status]
     with core.ops() as db:
         if status == "paid":
+            db.execute("""INSERT OR IGNORE INTO fee_first_seen SELECT 'yunexpress',?1,?2
+                WHERE NOT EXISTS (SELECT 1 FROM fulfillment_fee_ledger
+                                  WHERE source='yunexpress' AND tracking=?1)""", (tracking, now))
             db.execute("DELETE FROM fulfillment_fee_ledger WHERE source=? AND tracking=?", (SOURCE, tracking))
             db.executemany("""INSERT INTO fulfillment_fee_ledger
                 (source,id,order_no,outbound,package,tracking,charge,name,amount,currency,charged_at,adjustment)

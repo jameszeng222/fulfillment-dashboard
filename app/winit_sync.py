@@ -266,9 +266,20 @@ def fee_day(client, day, row_limit):
         count = stage.execute("SELECT count(*) FROM entries").fetchone()[0]
         with core.ops() as db:
             db.execute("BEGIN IMMEDIATE")
+            # Historical rows lack a reliable observation time. Never date them at replay time.
+            db.executemany("""INSERT OR IGNORE INTO fee_first_seen
+                SELECT 'winit',?1,unixepoch() WHERE NOT EXISTS (SELECT 1 FROM winit_fee WHERE id=?1)""",
+                stage.execute("SELECT id FROM entries"))
             db.executemany("DELETE FROM winit_fee WHERE id=?", stage.execute("SELECT * FROM removed"))
-            db.executemany("INSERT OR REPLACE INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)",
-                           stage.execute("SELECT * FROM entries"))
+            db.executemany("""INSERT INTO winit_fee VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET
+                (outbound,package,tracking,charge,name,amount,currency,charged_at,adjustment)=
+                (excluded.outbound,excluded.package,excluded.tracking,excluded.charge,excluded.name,
+                 excluded.amount,excluded.currency,excluded.charged_at,excluded.adjustment)
+                WHERE (outbound,package,tracking,charge,name,amount,currency,charged_at,adjustment) IS NOT
+                (excluded.outbound,excluded.package,excluded.tracking,excluded.charge,excluded.name,
+                 excluded.amount,excluded.currency,excluded.charged_at,excluded.adjustment)""",
+                stage.execute("SELECT * FROM entries"))
             record_day(db, "fees", day, count)
             mark_success(db, "fees", day)
             if row_limit is not None:
@@ -297,6 +308,70 @@ def sync_fees(client, days, *, row_limit=None):
         raise ValueError("部分万邑通账单日期待重试")
 
 
+def save_outbounds(db, rows, *, incremental=False):
+    changed = 0
+    for row in rows:
+        document = text(row, "documentNo").upper()
+        if not document:
+            raise ValueError("万邑通出库列表缺少出库单号。")
+        packages = row.get("packageList") or []
+        if not packages:
+            packages = [{"packageNum": "", "trackingNos": [row.get("trackingNo")]}]
+        # A partial page may temporarily omit tracking for a known package.
+        # Never infer a link from a different package or an ambiguous history.
+        previous = dict(db.execute("""SELECT package, min(tracking) FROM winit_package
+            WHERE outbound=? AND package<>'' AND tracking<>'' GROUP BY package
+            HAVING count(DISTINCT tracking)=1""", (document,)))
+        current = {(r[0],r[1]) for r in db.execute(
+            "SELECT package,tracking FROM winit_package WHERE outbound=?", (document,))}
+        pairs = set()
+        for package in packages:
+            name = text(package, "packageNum").upper()
+            numbers = package.get("trackingNos") or [row.get("trackingNo") if len(packages) == 1 else None]
+            links = {normalized(number) for number in numbers} - {""}
+            pairs.update((name, number) for number in links or {previous.get(name, "")})
+        if incremental and current:
+            # Only fill gaps here. The full feed owns corrections and package removals.
+            missing = {name for name, number in current if not number} - {name for name, number in current if number}
+            pairs = {(name, number) for name, number in pairs if number and name in missing}
+            filled = {name for name, _ in pairs}
+            pairs.update((name, number) for name, number in current if number or name not in filled)
+        if current == pairs:
+            continue
+        db.execute("DELETE FROM winit_package WHERE outbound=?", (document,))
+        db.executemany("INSERT INTO winit_package VALUES (?,?,?)",
+                       [(document, name, number) for name, number in pairs])
+        changed += 1
+    return changed
+
+
+def recent_outbounds():
+    client, _ = configured_client()
+    now = datetime.now(BEIJING).replace(tzinfo=None)
+    return collect_recent(client, now)
+
+
+def collect_recent(client, now):
+    # WINIT accepts whole dates. Read newest pages first with overlap, never advance a full-day checkpoint.
+    start = now - timedelta(hours=1)
+    latest = {}
+    for day in dict.fromkeys((now.date(), start.date())):
+        feed = client.pages("queryOutboundOrderList", {
+            "dateOrderedStartDate": str(day), "dateOrderedEndDate": str(day)}, "outbounds")
+        for index, row in enumerate(feed, 1):
+            document = text(row, "documentNo").upper()
+            if not document:
+                raise ValueError("万邑通出库列表缺少出库单号。")
+            latest.setdefault(document, row)
+            if index >= 600 or datetime.fromisoformat(text(row, "dateOrdered")) < start:
+                break
+    with core.ops() as db:
+        db.execute("BEGIN IMMEDIATE")
+        changed = save_outbounds(db, latest.values(), incremental=True)
+        mark_success(db, "recent", now.date())
+    return {"processed": changed}
+
+
 def sync_outbounds(client, days):
     for day in days:
         if core.managed_hub_site():
@@ -309,25 +384,8 @@ def sync_outbounds(client, days):
         rows = list(client.pages("queryOutboundOrderList",
                                  {"dateOrderedStartDate": str(day), "dateOrderedEndDate": str(day)}, "outbounds"))
         with core.ops() as db:
-            for row in rows:
-                document = text(row, "documentNo").upper()
-                if not document:
-                    raise ValueError("万邑通出库列表缺少出库单号。")
-                packages = row.get("packageList") or []
-                if not packages:
-                    packages = [{"packageNum": "", "trackingNos": [row.get("trackingNo")]}]
-                # A partial page may temporarily omit tracking for a known package.
-                # Never infer a link from a different package or an ambiguous history.
-                previous = dict(db.execute("""SELECT package, min(tracking) FROM winit_package
-                    WHERE outbound=? AND package<>'' AND tracking<>'' GROUP BY package
-                    HAVING count(DISTINCT tracking)=1""", (document,)))
-                db.execute("DELETE FROM winit_package WHERE outbound=?", (document,))
-                for package in packages:
-                    name = text(package, "packageNum").upper()
-                    numbers = package.get("trackingNos") or [row.get("trackingNo") if len(packages) == 1 else None]
-                    links = {normalized(number) for number in numbers} - {""}
-                    db.executemany("INSERT OR IGNORE INTO winit_package VALUES (?,?,?)",
-                                   [(document, name, value) for value in links or {previous.get(name, "")}])
+            db.execute("BEGIN IMMEDIATE")
+            save_outbounds(db, rows)
             record_day(db, "outbounds", day, len(rows))
             mark_success(db, "outbounds", day)
 
