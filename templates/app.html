@@ -287,7 +287,7 @@
                 <select id="trackExceptionDays" class="report-filter-select date-preset-filter" aria-label="按出库日期回看"><option value="7">近 7 天出库</option>
                   <option value="14">近 14 天出库</option><option value="30">近 30 天出库</option>
                   <option value="60">近 60 天出库</option><option value="90">近 90 天出库</option>
-                  <option value="0" selected>全部日期</option><option value="custom" hidden>自选出库日期</option></select>
+                  <option value="0" selected>全部日期</option><option value="yesterday">昨天</option><option value="custom" hidden>自选出库日期</option></select>
                 <div id="trackExceptionDates"></div>
                 <button type="button" class="btn ghost sm" id="refreshTrackExceptions">刷新</button>
               </div>
@@ -1214,6 +1214,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-fee-filters-1217" defer></script>
+<script src="/static/app.js?v=hub-yesterday-1217" defer></script>
 </body>
 </html>
