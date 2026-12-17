@@ -1,6 +1,6 @@
 """Local WINIT billing and inventory reads. The integration never calls WINIT from a page request."""
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 import os
@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS fulfillment_fee_ledger (
 );
 CREATE INDEX IF NOT EXISTS fulfillment_fee_order_no ON fulfillment_fee_ledger(order_no);
 CREATE INDEX IF NOT EXISTS fulfillment_fee_tracking ON fulfillment_fee_ledger(tracking);
+CREATE TABLE IF NOT EXISTS fee_first_seen (
+    source TEXT NOT NULL, reference TEXT NOT NULL, seen_at INTEGER NOT NULL,
+    PRIMARY KEY(source,reference)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS yunexpress_fee_check (
     tracking TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, next_check INTEGER NOT NULL, status TEXT NOT NULL
 );
@@ -183,6 +187,35 @@ def sync_status(request: Request, response: Response):
             "age": {"date": age_day, **dict(age)} if age else None}
 
 
+def active_tracking_numbers(numbers):
+    if not numbers:
+        return set()
+    with core.duck() as facts:
+        orders = core.active_facts(core.order_facts(facts))
+        return {r[0] for r in facts.execute(
+            f"SELECT 单号归一 FROM {orders} WHERE 单号归一 IN (SELECT unnest(?::VARCHAR[]))",
+            [list(numbers)]).fetchall()}
+
+
+def exact_aliases(db, document, links, rows, target):
+    # Mirror fee_snapshot.package_aliases on the small, indexed document lookup.
+    packages = defaultdict(set)
+    for link in links:
+        packages[link["package"]].add(link["tracking"])
+    aliases = set()
+    for row in rows:
+        number, package = row["tracking"], row["package"]
+        if not number or number == target or not package or packages[package] != {target}:
+            continue
+        if db.execute("SELECT 1 FROM winit_package WHERE tracking=? LIMIT 1", (number,)).fetchone():
+            continue
+        if db.execute("""SELECT 1 FROM winit_fee WHERE tracking=? AND
+                      (outbound<>? OR package<>?) LIMIT 1""", (number, document, package)).fetchone():
+            continue
+        aliases.add(number)
+    return aliases
+
+
 def fees_for_tracking(db, tracking):
     """Attribute shipment fees once. A document-level fee on multiple packages stays shared."""
     packages = db.execute("SELECT outbound FROM winit_package WHERE tracking=?", (tracking,)).fetchall()
@@ -206,17 +239,30 @@ def fees_for_tracking(db, tracking):
         unresolved = db.execute("SELECT 1 FROM winit_fee WHERE outbound=? AND tracking='' LIMIT 1", (document,)).fetchone()
     else:
         unresolved = None
-    totals, shipping, entries = defaultdict(Decimal), defaultdict(Decimal), []
+    aliases = exact_aliases(db, document, links, rows, tracking)
+    if len(aliases) > 1 or active_tracking_numbers(aliases):
+        return {"status": "ambiguous"}
+    if not links and document:
+        # Direct number may also be a billing alias of another active order.
+        other = db.execute("SELECT package,tracking FROM winit_package WHERE outbound=?", (document,)).fetchall()
+        targets = {link["tracking"] for link in other if link["tracking"] and
+                   tracking in exact_aliases(db, document, other, rows, link["tracking"])}
+        if active_tracking_numbers(targets):
+            return {"status": "ambiguous"}
+    totals, shipping, entries, seen = defaultdict(Decimal), defaultdict(Decimal), [], []
     for row in rows:
         matching = [link for link in links if not row["package"] or link["package"] == row["package"]]
         related = {link["tracking"] for link in matching}
-        direct = row["tracking"] == tracking
+        direct = row["tracking"] == tracking or row["tracking"] in aliases
         if not direct and (row["tracking"] or tracking not in related):
             continue
         shared = not direct and (
             related != {tracking} or (not row["package"] and len({link["package"] for link in matching}) > 1)
         )
         if not shared:
+            stamp = db.execute("SELECT seen_at FROM fee_first_seen WHERE source='winit' AND reference=?",
+                               (row["id"],)).fetchone()
+            seen.append(stamp[0] if stamp else None)
             amount = Decimal(row["amount"])
             totals[row["currency"]] += amount
             if row["charge"] in LAST_MILE_CHARGES:
@@ -226,6 +272,7 @@ def fees_for_tracking(db, tracking):
                         "adjustment": bool(row["adjustment"])})
     status = "billed" if totals else "shared" if entries or unresolved else "unbilled" if document else "unmatched"
     return {"status": status, "outbound": document, "rows": entries,
+            "firstSeen": min(seen) if seen and all(seen) else None,
             "totals": {key: format(value, "f") for key, value in sorted(totals.items())},
             "shipping": {key: format(value, "f") for key, value in sorted(shipping.items())}}
 
@@ -236,7 +283,7 @@ def order_fees(order_no: str, request: Request, response: Response):
         return {"status": "restricted"}
     with core.duck() as db:
         facts = core.active_facts(core.order_facts(db))
-        row = db.execute(f"SELECT 仓库, 单号归一 FROM {facts} WHERE 履约单号=?", (order_no,)).fetchone()
+        row = db.execute(f"SELECT 仓库, 单号归一, 签出时间 FROM {facts} WHERE 履约单号=?", (order_no,)).fetchone()
         if not row:
             return {"status": "not_applicable"}
         winit_order = "WINIT" in str(row[0] or "").upper()
@@ -259,6 +306,13 @@ def order_fees(order_no: str, request: Request, response: Response):
             result = {"status": "waiting" if configured() else "unconfigured"}
         else:
             result = fees_for_tracking(db, tracking) if tracking else {"status": "unmatched"}
+        if any(item["source"] == "yunexpress" for item in alternate):
+            first = db.execute("SELECT seen_at FROM fee_first_seen WHERE source='yunexpress' AND reference=?",
+                               (tracking,)).fetchone()
+            result["firstSeen"] = first[0] if first else None
+        if result.get("firstSeen") and row[2]:
+            shipped = datetime.fromisoformat(str(row[2])).replace(tzinfo=timezone(timedelta(hours=8)))
+            result["delaySeconds"] = int(result["firstSeen"] - shipped.timestamp())
     if not alternate:
         return {**result, **state} if winit_order else result
     totals = defaultdict(Decimal, {key: Decimal(value) for key, value in result.get("totals", {}).items()})

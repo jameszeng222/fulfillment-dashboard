@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-dispatch-hours-1217">
+<link rel="stylesheet" href="/static/app.css?v=hub-cost-coverage-1217">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -855,6 +855,26 @@
             <details id="scAudit" hidden><summary>历史数据核对</summary><p class="tip"></p></details>
             <p class="tip">近 30 天未出库单分批复核，每批最多 240 单。有积压时每批结束 1 分钟后继续。已出库单只跟进签收、轨迹和费用等后续变化。</p>
           </section>
+          <section class="card wms-check fee-check" hidden aria-labelledby="feeCheckTitle">
+            <div class="ct">
+              <div><h2 id="feeCheckTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-check"/></svg></span>费用完整性</h2>
+                <p id="feeCheckNote" class="tip" role="status">正在读取费用核对结果…</p></div>
+              <div class="toolbar">
+                <label>出库日期 <input type="date" id="feeCheckFrom"></label>
+                <label>至 <input type="date" id="feeCheckTo"></label>
+                <button type="button" class="btn ghost sm" id="feeCheckWeek">近 7 天</button>
+              </div>
+            </div>
+            <div class="tblwrap"><table class="tbl">
+              <thead><tr><th>渠道</th><th>已出库</th><th>已关联费用</th><th>等待扣费</th><th>未采集</th><th>关联异常</th><th>覆盖率</th></tr></thead>
+              <tbody id="feeCheckRows"></tbody>
+            </table></div>
+            <details class="tip"><summary>如何统计</summary>
+              按有效出库履约单计数，覆盖率为已关联费用的单数占比。万邑通按 WINIT 仓统计，云途按符合采集条件的 YT 运单统计。
+              等待扣费表示云途查询暂无账单，或万邑通有出库映射且出库日已采集、暂未见扣费。未采集表示缺少查询记录、账期或出库映射。
+              关联异常含重复运单、冲突或无有效归属的费用。包裹号补配已包含在已关联单量中。
+            </details>
+          </section>
           <section class="card wms-check" aria-labelledby="integrityTitle">
             <div class="ct">
               <div>
@@ -1192,6 +1212,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-dispatch-hours-1217" defer></script>
+<script src="/static/app.js?v=hub-cost-coverage-1217" defer></script>
 </body>
 </html>

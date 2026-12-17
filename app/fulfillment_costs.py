@@ -117,7 +117,9 @@ def usd_summary(by_currency, billed):
     return {field: money(value) if value is not None else None for field, value in amounts.items()}
 
 
-def fee_scope(con, facts, condition, args, basis, dimension, groups):
+def fee_scope(con, facts, condition, args, basis, dimension, groups, *, audit=False):
+    from .yunexpress import eligible_sql
+    yun = eligible_sql() if audit else "false"
     group_join = ""
     if dimension == "group":
         memberships = [(name, group["name"]) for group in groups for name in group["channels"]]
@@ -130,16 +132,18 @@ def fee_scope(con, facts, condition, args, basis, dimension, groups):
         SELECT o.履约单号 AS order_no, o.单号归一 AS tracking, o.快递单号 AS waybill,
                o.仓库 AS warehouse, o.平台 AS platform, {channel} AS channel,
                cast(o.{DATE_BASIS_FIELDS[basis]} AS DATE) AS order_day,
-               contains(upper(coalesce(o.仓库,'')), 'WINIT') AS winit
+               contains(upper(coalesce(o.仓库,'')), 'WINIT') AS winit, ({yun}) AS yun
         FROM {facts} o {group_join} WHERE 1=1{condition}""", args)
 
 
 def matched_ledger(con, facts):
-    con.execute(f"""CREATE TEMP TABLE fee_orders_by_tracking AS
-        SELECT o.* FROM scoped_orders o
-        JOIN (SELECT f.单号归一 AS tracking FROM {facts} f
-              SEMI JOIN scoped_orders s ON s.tracking=f.单号归一 WHERE f.单号归一<>''
-              GROUP BY 1 HAVING count(*)=1) k USING (tracking)""")
+    # Check uniqueness across all active orders, including those outside this page's filters.
+    con.execute(f"""CREATE TEMP TABLE fee_registry AS
+        SELECT 单号归一 AS tracking,count(*) AS occurrences FROM {facts}
+        WHERE 单号归一<>'' GROUP BY 1""")
+    con.execute("""CREATE TEMP TABLE fee_orders_by_tracking AS
+        SELECT o.* FROM scoped_orders o JOIN fee_registry k USING (tracking)
+        WHERE k.occurrences=1""")
     if core.managed_hub_site() and con.execute("SELECT current_database()").fetchone()[0] == "live_facts":
         con.execute("USE memory")
         con.execute("DETACH live_facts")
@@ -170,10 +174,24 @@ def matched_ledger(con, facts):
 
 
 def materialize_matched_fees(con, source, snapshot=None):
-    association = fee_snapshot.associate_winit(source, scoped=True) if snapshot is None else f"""
+    aliases = f"SELECT * FROM {snapshot}.winit_aliases" if snapshot else fee_snapshot.package_aliases(source)
+    # If both identifiers exist in WMS, suppress the conflicting association on both sides.
+    con.execute(f"""CREATE OR REPLACE TEMP TABLE redirects AS
+        SELECT a.*,r.tracking IS NULL AS safe FROM ({aliases}) a
+        JOIN fee_registry t ON t.tracking=a.target LEFT JOIN fee_registry r ON r.tracking=a.original""")
+    direct = fee_snapshot.associate_winit(source, scoped=True) if snapshot is None else f"""
         SELECT f.*,k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
         FROM {snapshot}.winit_resolved f JOIN fee_orders_by_tracking k USING (tracking)
         WHERE k.winit"""
+    resolved = f"{snapshot}.winit_resolved" if snapshot else f"{source}.winit_fee"
+    association = f"""
+        SELECT d.* FROM ({direct}) d ANTI JOIN redirects a ON d.tracking=a.original
+        UNION ALL
+        SELECT f.*,k.order_no,k.channel,k.order_day,k.waybill,k.warehouse,k.platform
+        FROM {resolved} f JOIN redirects a
+          ON f.tracking=a.original AND f.outbound=a.outbound AND f.package=a.package
+        JOIN fee_orders_by_tracking k ON k.tracking=a.target
+        WHERE a.safe AND k.winit"""
     con.execute(f"""CREATE TEMP TABLE matched_fees AS
         WITH association AS ({association}), other AS (
             SELECT f.*,o.order_no AS resolved_order,o.channel,o.order_day,o.waybill,o.warehouse,o.platform
@@ -427,17 +445,25 @@ def warm_default_report(revision):
     condition, args = _cond("", "", "", "", "", date_basis=basis, require_time=True)
     price_filter = ("", "", "", "")
     scope = (condition, tuple(args), basis, "lastmile", (), price_filter, "all", "", "")
+    if core.managed_hub_site():
+        # Never reuse a request-time result without the daily coverage breakdown.
+        return fee_report(condition, args, basis, "lastmile", [], "all", "", "", price_filter,
+                          False, 1, 40, audit=True)
     return _report_cache.get(((revision, scope), False, 1, 40), lambda: billing_worker.run(
         "默认费用汇总预生成", fee_report, condition, args, basis, "lastmile", [], "all", "", "", price_filter, False, 1, 40))
 
 
 def fee_report(condition, args, basis, dimension, groups, currency, charge, channel_key, price_filter,
-               ledger_only, page, size):
+               ledger_only, page, size, audit=False):
     with hub_fees.reader() as con:
         facts = core.active_facts(core.order_facts(con))
-        fee_scope(con, facts, condition, args, basis, dimension, groups)
+        fee_scope(con, facts, condition, args, basis, dimension, groups, audit=audit)
         matched_ledger(con, facts)
         con.execute("DROP TABLE IF EXISTS fee_orders_by_tracking")
+        if audit:
+            integrity = hub_fees.integrity(con)
+        con.execute("DROP TABLE fee_registry")
+        con.execute("DROP TABLE redirects")
         currencies = [row[0] for row in con.execute("""SELECT currency FROM matched_fees
             WHERE currency<>'' GROUP BY currency ORDER BY count(*) DESC,currency""").fetchall()]
         currency = currency or (currencies[0] if currencies else "")
@@ -457,6 +483,8 @@ def fee_report(condition, args, basis, dimension, groups, currency, charge, chan
             converted = usd_amount(row["amount"], row["currency"])
             row["amountUsd"] = money(converted) if converted is not None else None
         result = {"status": "ready", "rows": rows[start:start+size], "total": total, "page": page, "currency": currency}
+        if audit:
+            result["_fee_integrity"] = integrity
         if ledger_only:
             return result
         result.update(_prefetch=rows, _prefetch_offset=offset, _ledger_version=uuid4().hex)

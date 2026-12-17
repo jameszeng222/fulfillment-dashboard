@@ -157,7 +157,7 @@ function reportPath(path) {
 function reportStorageKey(path) {
   if (/^\/api\/sku-analysis(?:\?|$)/.test(path)) return 'fulfillment-sku-report-v7:' + (ME?.username || 'preview') + ':' + path;
   if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v4:' + (ME?.username || 'preview') + ':' + path;
-  const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
+  const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-pair-v2:' :
     path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
     /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-dispatch-hours-v5:' :
@@ -6631,6 +6631,8 @@ async function loadWinitFees(no, host) {
     host.innerHTML = `
       ${message ? `<p class="tip">${message}</p>` : ''}
       ${fees.outbound ? `<p class="tip">万邑通出库单 ${esc(fees.outbound)}</p>` : ''}
+      ${fees.firstSeen ? `<p class="tip">首次查到费用 ${syncTime(new Date(fees.firstSeen * 1000).toISOString())}
+        ${fees.delaySeconds == null ? '' : ' · ' + (fees.delaySeconds < 0 ? '出库前 ' : '出库后 ') + (Math.abs(fees.delaySeconds)/3600).toFixed(2) + ' 小时'}</p>` : ''}
       ${fees.syncFailed ? '<p class="winit-sync-warning">同步异常，数据截至最近成功同步</p>' : ''}
       ${fees.status === 'billed' ? `<dl class="winit-fee-totals">
         <div><dt>尾程运费</dt><dd>${amount(fees.shipping)}</dd></div>
@@ -7007,6 +7009,48 @@ function setupTodaySync() {
   };
 }
 
+function renderFeeIntegrity(snapshot, when) {
+  $('.fee-check').hidden = !allowedView('fees');
+  if ($('.fee-check').hidden) return;
+  const start = $('#feeCheckFrom'), end = $('#feeCheckTo'), body = $('#feeCheckRows');
+  const dates = snapshot?.days || [];
+  const note = $('#feeCheckNote');
+  if (!dates.length) {
+    note.textContent = '等待首次核对';
+    body.innerHTML = blankRow(7, '暂无已核对的出库数据');
+    return;
+  }
+  const today = new Date(snapshot.at * 1000 + 28800000).toISOString().slice(0,10);
+  const back = n => new Date(Date.parse(today) - n*86400000).toISOString().slice(0,10);
+  if (!start.value && !end.value) {
+    start.value = back(6);
+    end.value = today;
+  }
+  function draw() {
+    note.textContent = '按北京时间出库日 · 更新于 ' + when(snapshot.at) +
+      (Date.now() / 1000 - snapshot.at > 1800 ? ' · 数据待更新' : '');
+    if (start.value && end.value && start.value > end.value) {
+      body.innerHTML = blankRow(7, '结束日期不能早于开始日期');
+      return;
+    }
+    const rows = dates.filter(d => (!start.value || d.day >= start.value) && (!end.value || d.day <= end.value));
+    body.innerHTML = ['winit', 'yunexpress'].map(source => {
+      const group = rows.filter(row => row.source === source);
+      const sum = field => group.reduce((n, row) => n + row[field], 0);
+      const total = sum('shipped'), matched = sum('matched'), conflict = sum('conflict');
+      const rerouted = sum('redirected');
+      return `<tr><th scope="row">${esc(feeSourceName(source))}</th>
+        <td>${fmt(total)}</td><td>${fmt(matched)}${rerouted ? '<small class="cell-sub">包裹号补配 ' + fmt(rerouted) + '</small>' : ''}</td>
+        <td>${fmt(sum('pending'))}</td><td>${fmt(sum('missing'))}</td>
+        <td>${conflict ? '<span class="sc-tag sc-warn">' + fmt(conflict) + '</span>' : '0'}</td>
+        <td><b>${total ? (matched * 100 / total).toFixed(3) + '%' : '—'}</b></td></tr>`;
+    }).join('');
+  }
+  start.onchange = end.onchange = draw;
+  $('#feeCheckWeek').onclick = () => { start.value = back(6); end.value = today; draw(); };
+  draw();
+}
+
 function renderIntegrity(data, when) {
   const days = $('#integrityDays'), diff = $('#integrityDiff');
   const history = data.integrity || [];
@@ -7060,6 +7104,7 @@ function renderHubCenter(data) {
   const span = seconds => seconds < 3600 ? Math.ceil(seconds/60) + ' 分钟' :
     Number((seconds/3600).toFixed(1)) + ' 小时';
   renderIntegrity(data, when);
+  renderFeeIntegrity(data.feeIntegrity, when);
   const states = {ok:'正常', check:'待核对', behind:'积压', partial:'部分失败', failed:'失败', stale:'超时',
     waiting:'等待写入', running:'执行中', unknown:'未运行'};
   const needs = job => !['ok','running'].includes(job.status);
@@ -7103,6 +7148,7 @@ function renderHubCenter(data) {
     if (job.job === 'track17_history') return row.due == null ? '—' : row.due + ' 单待复核';
     if (job.job === 'yunexpress_history') return '30 天前 · 到期复核';
     if (job.job === 'daily_check') return '历史数据核对';
+    if (job.job === 'winit_recent') return '近 1 小时 · 新增及补录';
     if (job.day) return job.day;
     if (job.job === 'wms_completion') return '仅确认已完成 · 每批最多 120 单';
     if (job.job === 'wms_cancel_times') return '从新到旧 · 每批最多 50 单';

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from time import time, sleep
 
-from app import core, hub_priority, hub_progress, hub_reconcile, winit
+from app import core, hub_priority, hub_progress, hub_reconcile, winit, winit_sync
 from app.hub_writer import exclusive, refresh_alerts
 from app.ops_gateway import GatewayError
 from app.sync_center import PERIODS, WMS_SECONDS
@@ -74,6 +74,7 @@ def run_wms(lane):
 class Scheduler:
     def __init__(self, limit, *, wms=False):
         self.jobs = {
+            "winit_recent": (winit_sync.recent_outbounds, PERIODS["winit_recent"]),
             "daily_check": (hub_reconcile.run, PERIODS["daily_check"]),
             "track17": (lambda: sync_tracking(limit), PERIODS["track17"]),
             "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
