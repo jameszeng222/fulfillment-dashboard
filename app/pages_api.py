@@ -486,13 +486,17 @@ def _track_selection(channel_group, resolved_only):
 
 
 # Shared by channel metrics and their drill-down into the full fulfillment list.
-CHANNEL_COVERAGE = ("o.签出时间 IS NOT NULL AND o.状态 IS DISTINCT FROM '仓库异常' "
-                    "AND o.状态 IS DISTINCT FROM '已取消'")
-FulfillmentFilter = Literal["", "active", "canceled", "warehouse_exception", "dispatched"]
+DISPATCHED_ORDERS = ("o.签出时间 IS NOT NULL AND o.状态 IS DISTINCT FROM '仓库异常' "
+                     "AND o.状态 IS DISTINCT FROM '已取消'")
+CHANNEL_COVERAGE = (f"(({DISPATCHED_ORDERS}) OR "
+                    "o.状态 IN ('待分配','待分拣','待打包','待签出'))")
+FulfillmentFilter = Literal["", "active", "canceled", "warehouse_exception", "dispatched", "channel_coverage"]
 
 
 def _fulfillment_condition(fulfillment: FulfillmentFilter):
     if fulfillment == "dispatched":
+        return f" AND {DISPATCHED_ORDERS}"
+    if fulfillment == "channel_coverage":
         return f" AND {CHANNEL_COVERAGE}"
     if fulfillment == "active":
         return " AND o.状态 IS DISTINCT FROM '已取消'"
@@ -506,7 +510,8 @@ def _fulfillment_condition(fulfillment: FulfillmentFilter):
 def _track_conditions(*, q, month, wh, pf, cr, cn, tstat, rule, signed, start, end,
                       lastmile, sub, coverage, channel, week, date_basis, selection, fulfillment=""):
     cond, args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q, lastmile=lastmile, channel=channel,
-                       date_basis=date_basis, week=week, group_selection=selection)
+                       date_basis=date_basis, week=week, group_selection=selection,
+                       require_time=fulfillment == "channel_coverage")
 
     for column, value in (("t.状态", tstat), ("t.子状态", sub), ("a.主预警规则", rule)):
         vals = core.filter_values(value)
@@ -689,7 +694,8 @@ def track(request: Request, tracks: bool = False,
             # Bound the candidate order IDs before joining alert and tracking data.
             base_cond, base_args = _cond(month, wh, pf, cr, cn, start=start, end=end, q=q,
                                        lastmile=lastmile, channel=channel, date_basis=date_basis,
-                                       week=week, group_selection=selection)
+                                       week=week, group_selection=selection,
+                                       require_time=fulfillment == "channel_coverage")
             base_cond += _fulfillment_condition(fulfillment)
             con.execute(f"""CREATE TEMP TABLE export_track_scope AS
                            SELECT o.履约单号 FROM {facts} o WHERE 1=1{base_cond} LIMIT ?""",

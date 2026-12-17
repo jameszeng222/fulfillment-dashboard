@@ -160,7 +160,7 @@ function reportStorageKey(path) {
   const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
     path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-dispatched-v3:' :
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-coverage-v4:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.rights?.join(',') || ''}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
@@ -2917,7 +2917,8 @@ function prepareTrack() {
     { type: 'select', label: '主预警', key: 'rule', options: ruleOptions() },
     { type: 'select', label: '处理结果', key: 'resolved_only', options: [{v: 'true', t: '已标记解决'}] },
     { type: 'select', label: '履约状态', key: 'fulfillment', defaultLabel: '履约状态：全部',
-      options: [{v:'active', t:'有效单'}, {v:'dispatched', t:'已出库有效单'}, {v:'warehouse_exception', t:'仓库异常'}, {v:'canceled', t:'已取消'}] },
+      options: [{v:'active', t:'有效单'}, {v:'dispatched', t:'已出库有效单'},
+        {v:'channel_coverage', t:'渠道时效覆盖单'}, {v:'warehouse_exception', t:'仓库异常'}, {v:'canceled', t:'已取消'}] },
     { type: 'select', label: '轨迹覆盖', key: 'coverage',
       options: coverageOptions.map(([v, t]) => ({ v, t })) },
     { type: 'select', label: '排序', key: 'sort', defaultLabel: '排序：按筛选时间倒序', options: ['创建时间', '签出时间', '停滞天数', '逐条事件数'] },
@@ -3918,9 +3919,10 @@ function renderChannels(d, filters, path) {
   $('#channelKpi').innerHTML = [
     [dimension === 'group' ? '对比分组数' : 'C 端渠道数', fmt(rows.length), '', dimension === 'group' ? 'layers' : 'route', 'violet'],
     ['有效签收样本', fmt(samples), '', 'check', 'green'],
-    ['覆盖单量（已出库）', fmt(totalOrders), '', 'box', 'blue'],
+    ['覆盖单量', fmt(totalOrders), '', 'box', 'blue'],
   ].map(row => metricCard(...row)).join('');
 
+  $('#channelKpi .kpi:last-child').title = '含已出库有效单及待分配、待分拣、待打包、待签出单。按出库时间筛选时仅含已出库单。';
   renderChannelRates(d, rows);
   if (!ME.preview) run(() => loadChannelTrackAttainment(renderedChannelFilters));
   refreshChannelMemberGroups(d);
@@ -4201,7 +4203,7 @@ function renderChannelMembers() {
   const orders = scope.orders;
   const rows = lastmile ? scope.lastmileRows || [] : report.rows;
   const label = lastmile ? 'C 端渠道' : '当前物流渠道';
-  const openMember = key => openTracking({...renderedChannelFilters, fulfillment:'dispatched', channel_group:group,
+  const openMember = key => openTracking({...renderedChannelFilters, fulfillment:'channel_coverage', channel_group:group,
     ...(lastmile ? {lastmile:key, ...(parent ? {channel:parent.channel} : {})} : {channel:key})});
   $('#channelMemberStatus').textContent = lastmile && !scope.lastmileRows ? '暂时无法读取 C 端渠道明细。' : '';
   $('#channelMemberContent').hidden = false;
@@ -7347,7 +7349,7 @@ run(async function boot() {
     const button = event.target.closest('[data-channel-track]');
     if (button) {
       const dimension = renderedChannels?.dimension === 'group' ? 'channel_group' : 'lastmile';
-      openTracking({...renderedChannelFilters, fulfillment:'dispatched', [dimension]:button.dataset.channelTrack});
+      openTracking({...renderedChannelFilters, fulfillment:'channel_coverage', [dimension]:button.dataset.channelTrack});
     }
   };
   $('#channelDimension').onclick = event => {
