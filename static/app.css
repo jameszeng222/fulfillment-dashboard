@@ -2052,3 +2052,26 @@ button, input, select { accent-color: var(--brand); }
 .fee-check .tbl tbody th { text-align:left; position:static; background:var(--card); color:var(--ink); }
 .fee-check summary { cursor:pointer; color:var(--brand); }
 .fee-check details { line-height:1.65; }
+
+[aria-labelledby="winitFeeLedgerTitle"].table-card { overflow:visible; }
+#feeDetailFilters { margin:0; padding:0 16px 12px; background:transparent; border:0; box-shadow:none; }
+#feeDetailFilters .fee-detail-time { color:var(--ink2); font-size:var(--density-caption,13px); }
+#feeDetailFilters .grow,#feeDetailFilters>.tip:empty { display:none; }
+#feeDetailFilters .filter-search { max-width:100%; }
+#feeDetailFilters .filter-search input { max-width:100%; }
+
+#feeDetailFilters input[type="time"] { inline-size:97px; }
+#feeDetailFilters .filter-time-range { gap:6px; }
+@media (max-width:560px) {
+  #feeDetailFilters .filter-search input::placeholder { font-size:12px; }
+  #feeDetailFilters .filter-search .search-field { min-width:0; }
+}
+
+#feeDetailFilters .filter-timezone { display:none; }
+#feeDetailFilters .filter-reset { min-inline-size:62px; padding-inline:8px; }
+#feeDetailFilters .filter-select { inline-size:112px; }
+#feeDetailFilters .multi-trigger { inline-size:120px; }
+#feeDetailFilters .calendar-trigger { inline-size:122px; }
+@media (min-width:801px) and (max-width:1440px) {
+  #feeDetailFilters .filter-time-range { flex-basis:calc(100% - 86px); }
+}

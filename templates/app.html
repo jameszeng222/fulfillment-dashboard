@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-cost-coverage-1217">
+<link rel="stylesheet" href="/static/app.css?v=hub-fee-filters-1217">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -748,7 +748,9 @@
           </div>
         </section>
         <section class="card table-card" aria-labelledby="winitFeeLedgerTitle">
-          <div class="ct table-head"><h2 id="winitFeeLedgerTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>履约费用明细</h2></div>
+          <div class="ct table-head"><h2 id="winitFeeLedgerTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>履约费用明细</h2>
+            <span class="tip" id="feeDetailStatus" role="status"></span></div>
+          <div class="filters toolbar" id="feeDetailFilters" aria-label="在当前报表内筛选费用明细"></div>
           <div class="tblwrap"><table class="tbl winit-table">
             <thead><tr><th scope="col">履约单号 / 运单号</th><th scope="col">渠道</th><th scope="col">仓库 / 平台</th><th scope="col">费用来源 / 账单单号</th><th scope="col">扣费时间（北京时间）</th><th scope="col">费用项</th><th scope="col">金额（USD）</th></tr></thead>
             <tbody id="winitFeeLedger"></tbody>
@@ -1212,6 +1214,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-cost-coverage-1217" defer></script>
+<script src="/static/app.js?v=hub-fee-filters-1217" defer></script>
 </body>
 </html>
