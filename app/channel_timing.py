@@ -13,6 +13,7 @@ import duckdb
 import pandas as pd
 
 from . import core
+from .carrier_delivery import DOMESTIC_WAREHOUSES
 
 
 TimingBasis = Literal["paid", "created", "shipped", "online"]
@@ -28,19 +29,85 @@ def timing_start(basis, with_scans, online_start=ONLINE_START):
                {online} END"""
 
 
-def workday_minutes(start, end):
+def workday_minutes(start, end, days_per_week="5"):
     """Elapsed weekday minutes between timestamps expressed on their reporting clocks."""
     day_us = 86_400_000_000
 
     def within_week(timestamp):
         weekday = f"isodow({timestamp})"
-        return f"""(least({weekday}-1,5)*{day_us} +
-                   CASE WHEN {weekday}<=5 THEN
+        return f"""(least({weekday}-1,{days_per_week})*{day_us} +
+                   CASE WHEN {weekday}<={days_per_week} THEN
                        date_diff('microsecond',date_trunc('day',{timestamp}),{timestamp})
                    ELSE 0 END)"""
 
     full_weeks = f"date_diff('week',date_trunc('week',{start}),date_trunc('week',{end}))"
-    return f"(({full_weeks}*{5 * day_us} + {within_week(end)} - {within_week(start)}) / 60000000.0)"
+    return f"(({full_weeks}*{days_per_week}*{day_us} + {within_week(end)} - {within_week(start)}) / 60000000.0)"
+
+
+DISPATCH_HOURS = (5, 9, 13, 17, 21, 25, 30)
+
+
+def dispatch_fields():
+    """Source timestamps are Beijing wall clocks. Never use the recipient's time zone."""
+    return f"""o.签出时间 IS NOT NULL AS dispatched,
+               o.创建时间 AS started_bj,
+               coalesce(o.签出时间, current_timestamp AT TIME ZONE 'Asia/Shanghai') AS ended_bj,
+               CASE WHEN upper(trim(o.仓库)) IN {DOMESTIC_WAREHOUSES} THEN 'cn'
+                    WHEN upper(trim(o.仓库)) IN ('USKY3-WINIT','USKY3-WINIT-03','USKY3') THEN 'east'
+                    WHEN upper(trim(o.仓库)) IN ('USWC2-WINIT','USWC2','MGZYTH01') THEN 'west'
+                    WHEN upper(trim(o.仓库)) = 'NF01' THEN 'za' END AS schedule"""
+
+
+def dispatch_clocks():
+    """Local weekend boundaries follow the site's time zone, including US daylight saving."""
+    def local(stamp):
+        instant = f"timezone('Asia/Shanghai', {stamp})"
+        return f"""CASE schedule
+            WHEN 'east' THEN timezone('America/New_York', {instant})
+            WHEN 'west' THEN timezone('America/Los_Angeles', {instant})
+            WHEN 'za' THEN timezone('Africa/Johannesburg', {instant})
+            ELSE {stamp} END"""
+
+    return f"""localized AS (
+        SELECT *, {local("started_bj")} AS started_local, {local("ended_bj")} AS ended_local,
+               CASE WHEN schedule='cn' THEN 6 ELSE 5 END AS workdays
+        FROM scoped
+    ), timed AS (
+        SELECT *,
+            CASE WHEN ended_bj>=started_bj THEN
+                date_diff('microsecond',started_bj,ended_bj)/60000000.0 END AS elapsed_min,
+            CASE WHEN ended_bj>=started_bj AND schedule IS NOT NULL THEN
+                {workday_minutes("started_local", "ended_local", "workdays")} END AS weekday_min
+        FROM localized
+    )"""
+
+
+def dispatch_counts():
+    fields = ["count(*) FILTER (WHERE dispatched) AS dispatched_count"]
+    for clock in ("elapsed", "weekday"):
+        fields.append(f"count({clock}_min) FILTER (WHERE dispatched) AS {clock}_samples")
+        fields.append(f"round(avg({clock}_min) FILTER (WHERE dispatched)/60, 2) AS {clock}_avg")
+        for hour in DISPATCH_HOURS:
+            fields.extend([
+                f"count(*) FILTER (WHERE dispatched AND {clock}_min <= {hour * 60}) AS {clock}_hit{hour}",
+                f"count(*) FILTER (WHERE NOT dispatched AND {clock}_min > {hour * 60}) AS {clock}_late{hour}",
+            ])
+    return ", ".join(fields)
+
+
+def dispatch_summary(row):
+    """Keep unexpired pending orders out of each deadline's denominator."""
+    result = {"shipped": row.pop("dispatched_count")}
+    for clock in ("elapsed", "weekday"):
+        samples = row.pop(f"{clock}_samples")
+        windows = {}
+        for hour in DISPATCH_HOURS:
+            hits = row.pop(f"{clock}_hit{hour}")
+            assessed = samples + row.pop(f"{clock}_late{hour}")
+            windows[str(hour)] = {"hits": hits, "assessed": assessed,
+                                  "rate": round(100 * hits / assessed, 1) if assessed else None}
+        result[clock] = {"samples": samples, "avgHours": row.pop(f"{clock}_avg"), "windows": windows}
+    return result
 
 
 _TRANSPORT_STAGES = "'PickedUp','Departure','Arrival'"

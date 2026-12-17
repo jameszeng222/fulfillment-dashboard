@@ -160,7 +160,7 @@ function reportStorageKey(path) {
   const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-item-unit-price:' :
     path === metaPath ? 'quick-dates:' :
     path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-coverage-v4:' :
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-dispatch-hours-v5:' :
     /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.rights?.join(',') || ''}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
@@ -3808,13 +3808,41 @@ function online24hRate(row) {
   return row.online24hSamples ? 100 * row.online24hCount / row.online24hSamples : null;
 }
 
+let dispatchClock = 'elapsed';
+
+function renderDispatchReport(data, rows) {
+  const card = $('#dispatchReport');
+  card.hidden = !data.total?.dispatch || !rows.length;
+  if (card.hidden) return;
+  const hours = Object.keys(data.total.dispatch[dispatchClock].windows);
+  const mode = dispatchClock === 'elapsed' ? '连续计时' : '国内仓扣周日，美仓和南非仓扣当地周六、周日';
+  $('#dispatchScope').textContent = mode + ' · 已出库及超时未出库单参与考核';
+  $('#dispatchHead').innerHTML = `<tr><th scope="col">${CHANNEL_DIMENSIONS[data.dimension || 'lastmile']}</th>
+    <th scope="col">已出库 / 单量</th><th scope="col">待出库</th><th scope="col">平均用时</th>
+    ${hours.map(h => `<th scope="col">${h} 小时内</th>`).join('')}</tr>`;
+  const line = (row, total = false) => {
+    const {shipped} = row.dispatch;
+    const clock = row.dispatch[dispatchClock];
+    const cells = hours.map(h => {
+      const {hits, assessed, rate} = clock.windows[h];
+      const title = `${h} 小时内出库 ${fmt(hits)} 单 / 已考核 ${fmt(assessed)} 单`;
+      return `<td title="${title}">${measure(rate, '%')}</td>`;
+    });
+    return `<tr><th scope="row">${total ? '总计' : channelLink(row)}</th>
+      <td>${fmt(shipped)} <small>/ ${fmt(row.orders)}</small></td><td>${fmt(row.orders - shipped)}</td>
+      <td title="有效出库样本 ${fmt(clock.samples)} 单">${measure(clock.avgHours, ' 小时')}</td>${cells.join('')}</tr>`;
+  };
+  $('#dispatchRows').innerHTML = rows.map(row => line(row)).join('');
+  $('#dispatchTotal').innerHTML = line(data.total, true);
+}
+
 function renderChannelComparison(data, rows) {
   $('#channelCompareHead').hidden = !rows.length;
   $('#channelChartEmpty').hidden = Boolean(rows.length);
   const {label,start} = TIMING_BASIS[data.basis];
   $('#channelChartScope').textContent = `${label} · 妥投率按${start}起算 · ${CHANNEL_DAY_LABELS[channelDayMode]}`;
-  $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">
-    <div class="compare-name">${channelLink(row)}</div>
+  const cells = (row, total = false) => `
+    <div class="compare-name">${total ? '总计' : channelLink(row)}</div>
     <div class="compare-samples"><span class="compare-metric-label">时效样本 / 单量</span>
       <b>${fmt(row.samples)}</b><small>/ ${fmt(row.orders)}</small>
     </div>
@@ -3825,7 +3853,11 @@ function renderChannelComparison(data, rows) {
       `${fmt(row.online24hCount)} 单达成 / ${fmt(row.online24hSamples)} 单出库已满 24 小时`)}
     ${channelMeasure('轨迹异常率', row.alertRate, '%', 'alerts', false,
       `${fmt(row.alertOrders)} 单曾预警 / ${fmt(row.orders)} 单`)}
-  </li>`).join('');
+  `;
+  $('#channelComparisonRows').innerHTML = rows.map(row => `<li class="compare-grid compare-row">${cells(row)}</li>`).join('');
+  const footer = $('#channelComparisonTotal');
+  footer.hidden = !data.total || !rows.length;
+  footer.innerHTML = footer.hidden ? '' : cells(data.total, true);
 }
 
 async function loadChannelTrackAttainment(filters) {
@@ -3923,6 +3955,7 @@ function renderChannels(d, filters, path) {
   ].map(row => metricCard(...row)).join('');
 
   $('#channelKpi .kpi:last-child').title = '含已出库有效单及待分配、待分拣、待打包、待签出单。按出库时间筛选时仅含已出库单。';
+  renderDispatchReport(d, rows);
   renderChannelRates(d, rows);
   if (!ME.preview) run(() => loadChannelTrackAttainment(renderedChannelFilters));
   refreshChannelMemberGroups(d);
@@ -7359,6 +7392,13 @@ run(async function boot() {
     setChannelDimension(button.dataset.dimension);
     if (CF) syncFilterPreset(CF);
     showView('channels');
+  };
+  $('#dispatchClock').onclick = event => {
+    const button = event.target.closest('button[data-clock]');
+    if (!button || button.dataset.clock === dispatchClock || !renderedChannels) return;
+    dispatchClock = button.dataset.clock;
+    $('#dispatchClock').querySelectorAll('button').forEach(item => setSwitchChoice(item, item === button));
+    renderDispatchReport(renderedChannels, channelRows);
   };
   $('#channelDayMode').onclick = event => {
     const button = event.target.closest('button[data-day-mode]');

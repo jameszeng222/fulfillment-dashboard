@@ -19,18 +19,26 @@ class HubExports(unittest.TestCase):
     @patch.object(exports, "record")
     def test_channel_exports_keep_day_mode_and_alert_counts(self, _record):
         days = tuple(range(1, 31))
-        row = dict(channel="A", orders=10, alertOrders=2, alertRate=20,
-                   deliveryRates={"1": 10}, workdayDeliveryRates={str(d): d * 2 for d in days})
+        row = dict(channel="A", orders=10000, alertOrders=2000, alertRate=20,
+                   deliveryCounts={str(d): d * 10 for d in days},
+                   deliveryRates={str(d): d / 10 for d in days},
+                   workdayDeliveryCounts={str(d): d * 200 + 1 for d in days},
+                   workdayDeliveryRates={str(d): d * 2 for d in days})
         report = dict(dimension="lastmile", basis="created", rows=[row])
         rates = exports.channels_download({}, report, "workday", days, rates_only=True)
         sheet = load_workbook(BytesIO(rates.body)).active
-        self.assertEqual(sheet.max_column, 34)
+        self.assertEqual(sheet.max_column, 64)
+        self.assertEqual(sheet.freeze_panes, "E2")
         self.assertEqual(sheet["A2"].value, "创建到签收")
-        self.assertEqual([c.value for c in sheet[2][4:]], [d * 2 for d in days])
+        self.assertEqual([c.value for c in sheet[2][4:]], [v for d in days for v in (d * 200 + 1, d * 2)])
+        self.assertEqual([c.value for c in sheet[1][-2:]], ["30天内妥投单量", "30天内妥投率（%）"])
+        natural = exports.channels_download({}, report, "calendar", days, rates_only=True)
+        first = load_workbook(BytesIO(natural.body)).active[2]
+        self.assertEqual([cell.value for cell in first[4:6]], [10, 0.1])
         comparison = exports.channels_download({}, report, "calendar", (1,))
         header, values = load_workbook(BytesIO(comparison.body)).active.values
         fields = dict(zip(header, values))
         self.assertEqual(fields["时效口径"], "创建到签收")
         self.assertEqual(fields["轨迹异常率（%）"], 20)
-        self.assertEqual(fields["曾预警单量"], 2)
-        self.assertEqual(fields["1天内妥投率（自然日，%，按总单量）"], 10)
+        self.assertEqual(fields["曾预警单量"], 2000)
+        self.assertEqual(fields["1天内妥投率（自然日，%，按总单量）"], 0.1)
