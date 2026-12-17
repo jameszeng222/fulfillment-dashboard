@@ -205,9 +205,22 @@ class RoleCapabilityTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["rows"], [])
 
             with duckdb.connect(str(self.facts)) as con:
+                con.execute("UPDATE facts SET 状态='待签出' WHERE 履约单号='C'")
+            covered = "/api/track?part=rows&fulfillment=channel_coverage"
+            for basis, count in (("created", 3), ("shipped", 2), ("paid", 2)):
+                status, _, body = self.request("viewer", covered + "&date_basis=" + basis)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(json.loads(body)["total"], count)
+            status, _, body = self.request("viewer", "/api/track?part=rows&fulfillment=dispatched")
+            self.assertEqual(json.loads(body)["total"], 2)
+
+            with duckdb.connect(str(self.facts)) as con:
                 con.execute("UPDATE facts SET 状态='仓库异常' WHERE 履约单号='C'")
                 con.execute("UPDATE facts SET 状态='物流异常' WHERE 履约单号='B'")
             status, _, body = self.request("viewer", "/api/track?part=rows&fulfillment=dispatched")
+            self.assertEqual(status, 200, body)
+            self.assertCountEqual([r["履约单号"] for r in json.loads(body)["rows"]], ["A", "B"])
+            status, _, body = self.request("viewer", covered)
             self.assertEqual(status, 200, body)
             self.assertCountEqual([r["履约单号"] for r in json.loads(body)["rows"]], ["A", "B"])
             scope = "/api/track?month=2026-12&fulfillment=warehouse_exception"

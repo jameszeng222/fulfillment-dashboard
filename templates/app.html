@@ -6,7 +6,7 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-channel-dispatch-1217">
+<link rel="stylesheet" href="/static/app.css?v=hub-channel-coverage-1217">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -341,7 +341,7 @@
             <div id="channelCompareLabel">C 端渠道</div><div title="已妥投且计时起点有效、用时大于零，用于平均时效和 P90">时效样本 / 单量</div><div>平均用时</div><div>P90 用时</div>
             <div>2 天内妥投</div><div>3 天内妥投</div><div>4 天内妥投</div><div>5 天内妥投</div><div>6 天内妥投</div><div>7 天内妥投</div>
             <div title="已出库满 24 小时的订单中，出库后 24 小时内出现上网轨迹的比例">24 小时上网率</div>
-            <div title="已出库有效单中曾触发预警的履约单占比，按单去重，含已解决、已归档和自动恢复">轨迹异常率</div>
+            <div title="渠道时效覆盖单中曾触发预警的履约单占比，按单去重，含已解决、已归档和自动恢复">轨迹异常率</div>
           </div>
           <ul class="compare-list" id="channelComparisonRows" aria-label="渠道时效图与数据"></ul>
           </div>
@@ -953,7 +953,7 @@
                 <tr><th scope="row">妥投时效</th><td>各页的平均时效、P90、P95 和时长趋势按上表的分仓时间口径计算。缺有效起点、国内仓直邮缺 17TRACK 原始当地妥投时间，或耗时小于等于 0 的订单，不计入有效时效样本。</td></tr>
                 <tr><th scope="row">妥投覆盖率</th><td>有有效妥投时间的履约单数 ÷ 本次筛选范围内的履约单数。取消单不计入妥投覆盖率。</td></tr>
                 <tr><th scope="row">海外仓发货占比</th><td>海外仓已出库履约单 ÷ 筛选范围内全部已出库履约单。按仓库代码判断，WINIT、NF01 和 MGZYTH01 归为海外仓，未归类仓库单独显示。</td></tr>
-                <tr><th scope="row">X 天内妥投率</th><td>渠道时效只统计筛选范围内已出库的有效单，排除仓库异常和取消单。N 天内妥投率为按期妥投单量除以覆盖单量，按所选支付、创建、签出或上网日起算。数据总览与区域分析仍按筛选范围内全部有效单统计，按签出日起算。起点取北京时间日期，海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，缺起点或妥投日期早于起点的订单只计入分母。</td></tr>
+                <tr><th scope="row">X 天内妥投率</th><td>渠道时效覆盖已出库有效单和待分配、待分拣、待打包、待签出单，排除仓库异常和已取消单。按出库日期筛选时仅统计有出库时间的订单。N 天内妥投率为按期妥投单量除以覆盖单量，按所选支付、创建、签出或上网日起算。数据总览与区域分析仍按筛选范围内全部有效单统计，按签出日起算。起点取北京时间日期，海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，缺起点或妥投日期早于起点的订单只计入分母。</td></tr>
                 <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。工作日从起点次日起累计至妥投日，只计周一至周五。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
                 <tr><th scope="row">订单拆单率</th><td>拆单订单数 ÷ 筛选命中的可识别订单数。按平台和 ERP 订单号识别，一张订单有两个或以上有效履约单即为拆单。筛选命中任一履约单即纳入订单，判定类型时看整张订单。同仓指所有履约单仓库相同，异仓指涉及两个或以上仓库。仓库缺失且无法判定时单独显示。</td></tr>
                 <tr><th scope="row">承诺时效达成率</th><td>在承诺天数内妥投的有效样本数 ÷ 有效签收样本数。按每单的「当前渠道」配置确定 SLA 起点与承诺天数，渠道表现按 C 端显示物流渠道对比。</td></tr>
@@ -1173,6 +1173,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-channel-dispatch-1217" defer></script>
+<script src="/static/app.js?v=hub-channel-coverage-1217" defer></script>
 </body>
 </html>

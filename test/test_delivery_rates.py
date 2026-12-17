@@ -133,7 +133,10 @@ class DeliveryRatesTest(unittest.TestCase):
                     (TIMESTAMP '2026-07-01 10:00', TIMESTAMP '2026-07-06 10:00', NULL)
                 ) AS t(paid, online, delivered);
                 INSERT INTO channel_facts
-                    SELECT * REPLACE (NULL::TIMESTAMP AS 签出时间, '待分拣' AS 状态) FROM channel_facts LIMIT 1;
+                    SELECT f.* REPLACE (NULL::TIMESTAMP AS 签出时间, stage AS 状态, NULL::TIMESTAMP AS online)
+                    FROM channel_facts f CROSS JOIN (VALUES ('待分配'), ('待分拣'), ('待打包'), ('待签出'),
+                        ('仓库异常'), ('已取消'), ('预报失败'), ('生成中')) t(stage)
+                    WHERE f.统计妥投北京时间 IS NULL;
                 INSERT INTO channel_facts
                     SELECT * REPLACE ('仓库异常' AS 状态) FROM channel_facts LIMIT 1;
                 INSERT INTO channel_facts
@@ -144,24 +147,24 @@ class DeliveryRatesTest(unittest.TestCase):
                  patch("app.core.active_facts", return_value="channel_facts"), \
                  patch("app.analytics_snapshot.facts", return_value="channel_facts"), \
                  patch("app.analytics_snapshot.scan_source", return_value=("", "o.online")):
-                for basis, natural, workday in [("paid", 0.0, 33.3), ("created", 0.0, 66.7), ("shipped", 66.7, 66.7), ("online", 33.3, 33.3)]:
+                for basis, natural, workday in [("paid", 0.0, 14.3), ("created", 0.0, 28.6), ("shipped", 28.6, 28.6), ("online", 14.3, 14.3)]:
                     with self.subTest(basis=basis):
                         trend = _channel_trends.__wrapped__(None, None, "created", basis, "", (), (None, None), (), ())["month"][0]
                         report = _channel_members.__wrapped__(None, None, basis, ("Test", "Empty"), "", ())
                         member = report["rows"][0]
                         self.assertEqual(report["rows"][1]["unconfirmed"], 0)
                         for row in (member, report["lastmileRows"][0], member["lastmileRows"][0]):
-                            self.assertEqual(row["orders"], 3)
-                            self.assertEqual(row["unconfirmed"], 1)
+                            self.assertEqual(row["orders"], 7)
+                            self.assertEqual(row["unconfirmed"], 5)
                             self.assertEqual(row["samples"], 2 if basis in ("shipped", "created") else 1)
                             if basis == "created":
                                 self.assertEqual((row["avgDays"], row["p90Days"], trend["avg"]), (7, 7, 7))
                             if basis == "online":
                                 self.assertEqual(row["deliveryRates"]["2"], 0.0)
-                                self.assertEqual(row["deliveryRates"]["3"], 33.3)
-                        self.assertEqual((trend["orders"], trend["rate6"], trend["workdayRate6"]), (3, natural, workday))
+                                self.assertEqual(row["deliveryRates"]["3"], 14.3)
+                        self.assertEqual((trend["orders"], trend["rate6"], trend["workdayRate6"]), (7, natural, workday))
                         self.assertEqual((member["orders"], member["deliveryRates"]["6"], member["workdayDeliveryRates"]["6"]),
-                                         (3, natural, workday))
+                                         (7, natural, workday))
 
     def test_us_curve_counts_through_day_ten_in_both_modes(self):
         with duckdb.connect() as db:
