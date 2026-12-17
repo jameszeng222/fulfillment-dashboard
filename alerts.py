@@ -107,6 +107,8 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides, *, scoped=Fa
     tracking, _, _ = tracking_sources(con)
     from app import postnet
     station_join, station_hit = postnet.join(con)
+    station_sub = (f"IF(starts_with(station.evidence,'receipt_'),'{postnet.RECEIPT}','{postnet.SUB}')"
+                   if station_join else "NULL")
     slas = rules.current_channel_slas(con, raw_facts, sla_overrides)
     sla_sql, sla_values = rules.sla_table(slas)
     have_online = any(config["basis"] == "online" for config in slas.values())
@@ -126,7 +128,7 @@ def calculate(con, asof: str | None, rule_overrides, sla_overrides, *, scoped=Fa
            o.仓库 AS 仓库代码, o.目的国, o.单号归一 AS 快递单号,
            o.支付时间, o.创建时间, o.签出时间, o.{DELIVERED_BJ} AS 签收时间, o.创建日期,
            IF({station_hit},'Delivered',t.状态) AS 轨迹状态,
-           IF({station_hit},'{postnet.SUB}',t.子状态) AS 轨迹子状态, t.最新事件时间, t.停滞天数,
+           IF({station_hit},{station_sub},t.子状态) AS 轨迹子状态, t.最新事件时间, t.停滞天数,
            o.{DELIVERED_BJ} IS NULL AND t.状态 IS DISTINCT FROM 'Delivered'
                AND {address_issue_sql("t.子状态", "t.最新描述")} AS 地址异常,
            {scanned} AS 已有有效运输扫描,
@@ -386,6 +388,8 @@ def update_alert_mirror(dcon, db, *, computed=True, scoped=False):
     alert_history.carry_history(db, now, scoped=scoped)
     db.execute("DELETE FROM alerts WHERE order_no IN (SELECT order_no FROM alert_scope)" if scoped else "DELETE FROM alerts")
     db.execute("INSERT INTO alerts SELECT * FROM next_alerts")
+    if core.managed_hub_site():
+        alert_history.archive_old(db, incoming=True)
     db.execute("DROP TABLE next_alerts")
     return len(rows)
 

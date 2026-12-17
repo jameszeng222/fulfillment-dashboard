@@ -43,13 +43,14 @@ def projection(con, *, orders="fct_order"):
     station_join, matched = postnet.join(con)
     delivered = "coalesce(station.instant,t.签收时间)" if station_join else "t.签收时间"
     local = f"IF({matched},station.wall,t.签收当地时间)" if station_join else "t.签收当地时间"
+    receipt = "starts_with(station.evidence,'receipt_')" if station_join else "FALSE"
     labels = " ".join(f"WHEN '{key}' THEN '{label}'" for key,label in LABELS.items())
     return f"""
         WITH native_counts AS ({counts}), merged AS (
             SELECT o.履约单号,t.单号,t.carrier,
                    IF({matched},'Delivered',t.状态) AS 状态,
-                   IF({matched},'已妥投（PostNet 到站）',t.状态中文) AS 状态中文,
-                   IF({matched},'{postnet.SUB}',t.子状态) AS 子状态,
+                   CASE WHEN {receipt} THEN '已妥投（PostNet 签收）' WHEN {matched} THEN '已妥投（PostNet 到站）' ELSE t.状态中文 END AS 状态中文,
+                   CASE WHEN {receipt} THEN '{postnet.RECEIPT}' WHEN {matched} THEN '{postnet.SUB}' ELSE t.子状态 END AS 子状态,
                    {delivered} AS 签收时间,{local} AS 签收当地时间,
                    t.最新事件时间,t.最新事件当地时间,t.最新描述,t.地点,t.停滞天数,
                    h.carrier AS 回补运输商代码,h.回补状态,
@@ -79,7 +80,7 @@ def projection(con, *, orders="fct_order"):
             CASE WHEN 覆盖='carrier_conflict' THEN NULL ELSE 状态 END AS 状态,
             CASE WHEN 覆盖='carrier_conflict' THEN NULL ELSE 状态中文 END AS 状态中文,
             CASE WHEN 覆盖='carrier_conflict' THEN NULL ELSE 子状态 END AS 子状态),
-            CASE WHEN 子状态='{postnet.SUB}' THEN '已签收'
+            CASE WHEN 子状态 IN {postnet.SUBS} THEN '已签收'
                  WHEN 覆盖='carrier_conflict' THEN '{LABELS['carrier_conflict']}'
                  ELSE coalesce(状态中文,CASE 覆盖 {labels} ELSE '17TRACK 状态未提供' END) END AS 状态标签
         FROM merged

@@ -11,6 +11,9 @@ OLDEST_DISPATCH = "date_trunc('day', current_timestamp AT TIME ZONE 'Asia/Shangh
 def scope(con, with_followups=False, *, historical=False):
     dispatch = (f"o.签出时间 < {OLDEST_DISPATCH} AND o.已签收=0" if historical else
                 f"o.签出时间 BETWEEN {OLDEST_DISPATCH} AND now")
+    if historical:
+        from .alert_history import archive_exclusion
+        dispatch += " " + archive_exclusion(con)
     status, _, archive = tracking_archive.sources(con)
     checks = TABLE if core.columns(con, TABLE) else """(
         SELECT NULL::VARCHAR AS number, NULL::TIMESTAMP AS checked_at,
@@ -21,7 +24,7 @@ def scope(con, with_followups=False, *, historical=False):
     station_filter = ""
     if core.columns(con,postnet.TABLE):
         station_filter = f"""AND NOT EXISTS (SELECT 1 FROM {postnet.TABLE} p
-            WHERE p.履约单号=o.履约单号 AND p.number=o.单号归一 AND p.evidence<>'summary')"""
+            WHERE p.履约单号=o.履约单号 AND p.number=o.单号归一 AND p.evidence NOT IN ('summary','receipt_summary'))"""
     followup_join = "LEFT JOIN track_rule_followups f ON f.number=o.单号归一" if with_followups else ""
     followup = "f.number IS NOT NULL" if with_followups else "false"
     return f"""

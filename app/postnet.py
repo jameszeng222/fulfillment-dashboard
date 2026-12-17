@@ -7,12 +7,22 @@ from . import core, tracking_archive
 
 TABLE = "hub_postnet_delivery"
 SUB = "PostNet_StationDelivered"
+RECEIPT = "PostNet_ReceiptDelivered"
+SUBS = (SUB, RECEIPT)
+ELIGIBLE = "('AvailableForPickup','InTransit','OutForDelivery','DeliveryFailure','Expired','InfoReceived','NotFound')"
+SIGNED = r"(?i)^delivered(\s*\(.+\))?$"
+NEGATIVE = r"(?i)\b(return(ed)?|reject(ed)?|refused?|cancelled|failed|unsuccessful|sender|not delivered)\b"
 PHRASE = r"(?i)\bshipment\s+delivered\s+to\s+postnet\b"
 
 
 def channel(alias):
     return f"""(lower(trim({alias}.物流商)) IN ('postnet','posnet')
         OR lower(trim({alias}.当前渠道)) IN ('postnet','posnet','思创postnet','思创posnet'))"""
+
+
+def explicit(alias):
+    return f"""(regexp_matches(trim({alias}.最新描述),'{SIGNED}')
+              AND NOT regexp_matches({alias}.最新描述,'{NEGATIVE}'))"""
 
 
 def join(db, alias="o"):
@@ -44,9 +54,10 @@ def refresh(db, source):
           AND nullif(o.单号归一,'') IS NOT NULL""")
     tracking,_,_ = tracking_archive.sources(db,"SELECT number FROM station_orders")
     db.execute(f"""CREATE OR REPLACE TEMP TABLE station_pending AS
-        SELECT o.*,s.最新描述,s.最新事件时间,s.最新事件当地时间
+        SELECT o.*,s.状态,s.最新描述,s.最新事件时间,s.最新事件当地时间
         FROM station_orders o JOIN {tracking} s ON s.单号=o.number
-        WHERE s.carrier=100644 AND s.状态='AvailableForPickup'""")
+        WHERE s.carrier=100644 AND s.状态 IN {ELIGIBLE}
+          AND (s.状态='AvailableForPickup' OR {explicit('s')})""")
     if not db.execute("SELECT 1 FROM station_pending LIMIT 1").fetchone():
         return
     sources = ["""SELECT number,最新事件时间 AS instant,最新事件当地时间 AS wall,
@@ -64,9 +75,17 @@ def refresh(db, source):
             WHERE carrier_code=100644 AND tracking_no IN (SELECT number FROM station_pending)""")
     db.execute(f"""INSERT INTO {TABLE}
         WITH evidence AS ({" UNION ALL ".join(sources)})
-        SELECT p.履约单号,p.number,e.instant,e.wall,e.evidence
+        SELECT p.履约单号,p.number,e.instant,e.wall,
+               IF(p.状态='AvailableForPickup',e.evidence,'receipt_'||e.evidence)
         FROM station_pending p JOIN evidence e USING(number)
-        WHERE regexp_matches(e.description,?)
+        WHERE ((p.状态='AvailableForPickup' AND (
+                    regexp_matches(e.description,?) OR e.evidence='summary'
+                    OR regexp_matches(e.description,'(?i)^ready for collection *[(]received at postnet\\b')))
+            OR (p.状态<>'AvailableForPickup' AND e.instant=p.最新事件时间
+                AND trim(e.description)=trim(p.最新描述)
+                AND NOT EXISTS (SELECT 1 FROM evidence later WHERE later.number=p.number
+                               AND later.instant>p.最新事件时间)))
+          AND (p.最新事件时间 IS NULL OR e.instant<=p.最新事件时间)
           AND e.instant<=timezone('UTC',current_timestamp)
           AND (p.earliest IS NULL OR e.instant+INTERVAL '8 hours'>=p.earliest)
         QUALIFY row_number() OVER(PARTITION BY p.履约单号
@@ -74,12 +93,12 @@ def refresh(db, source):
 
 
 def marked(db,ops,tables):
-    """Drop only pickup false positives from the KPI. Retain the audit log."""
-    matched = db.execute(f"SELECT 履约单号,instant FROM {TABLE}").fetchall() if core.columns(db,TABLE) else []
+    """Exclude spurious post-delivery alerts from the KPI. Retain the audit log."""
+    matched = db.execute(f"SELECT 履约单号,instant,starts_with(evidence,'receipt_') FROM {TABLE}").fetchall() if core.columns(db,TABLE) else []
     if matched:
-        ops.execute("CREATE TEMP TABLE IF NOT EXISTS station_receipts(no TEXT PRIMARY KEY, instant TEXT)")
+        ops.execute("CREATE TEMP TABLE IF NOT EXISTS station_receipts(no TEXT PRIMARY KEY, instant TEXT, receipt INTEGER)")
         ops.execute("DELETE FROM station_receipts")
-        ops.executemany("INSERT INTO station_receipts VALUES(?,?)",[(n,t.isoformat()) for n,t in matched])
+        ops.executemany("INSERT INTO station_receipts VALUES(?,?,?)",[(n,t.isoformat(),int(receipt)) for n,t,receipt in matched])
     queries = []
     for table in ("alerts","alert_history"):
         if table not in tables:
@@ -87,8 +106,9 @@ def marked(db,ops,tables):
         sql = f"SELECT order_no FROM {table} a WHERE a.order_no IS NOT NULL"
         if matched:
             sql += """ AND NOT EXISTS (SELECT 1 FROM station_receipts p WHERE p.no=a.order_no
-                AND a.track_status='AvailableForPickup'
-                AND (a.rule='delivery_failure' OR (a.rule='transport_timeout'
-                  AND julianday(coalesce(a.first_seen_at,a.synced_at))>=julianday(p.instant))))"""
+                AND ((a.track_status='AvailableForPickup' AND a.rule='delivery_failure')
+                  OR ((p.receipt OR a.track_status='AvailableForPickup')
+                      AND a.rule IN ('delivery_failure','transport_timeout','no_update','stagnation','not_online')
+                      AND julianday(coalesce(a.first_seen_at,a.synced_at))>=julianday(p.instant))))"""
         queries.append(sql)
     return [r[0] for r in ops.execute(" UNION ".join(queries))] if queries else []

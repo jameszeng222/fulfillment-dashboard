@@ -408,30 +408,59 @@ function readPage(path, options) {
   return entry.result;
 }
 
+let pendingRevision = '';
+function acceptUpdate() {
+  if (!pendingRevision) return;
+  dataRevision = pendingRevision;
+  pendingRevision = '';
+  pageResponses.clear();
+  trackSummaryUntil = 0;
+  const button = $('#updateReport');
+  button.textContent = '刷新数据';
+  button.classList.remove('has-update');
+}
+
 async function refreshDataRevision() {
   try {
     const {revision, accessRevision} = await api('/api/data-revision', {cache: 'no-store', signal: AbortSignal.timeout(10_000)});
     if (ME?.accessRevision && accessRevision && accessRevision !== ME.accessRevision) return location.reload();
     if (!revision) return;
-    const changed = Boolean(dataRevision && revision !== dataRevision);
-    if (changed) {
-      pageResponses.clear();
-      trackSummaryUntil = 0;
-    }
-    dataRevision = revision;
+    if (!dataRevision) dataRevision = revision;
     revisionCheckedAt = performance.now();
-    if (changed && (VIEW === 'channels' || !document.querySelector('dialog[open]'))) {
-      if (usesFilterMeta()) revalidateMeta().catch(() => {});
-      const refresh = {dash: loadDash, channels: loadChannels,
-        track: trackMode === 'special-tracking' ? loadTrackExceptions : null,
-        us: loadUs, sku: loadSku, complaints: loadComplaints, inventory: refreshWinitInventory, fees: loadWinitFeesReport, rules: loadRules}[VIEW];
-      if (refresh) run(refresh);
-      run(loadActivity);
-      if (VIEW === 'us') loadVisibleRegionSegments();
+    if (revision === dataRevision) return;
+    // Keep the displayed snapshot, filters, batch selection and in-flight reads intact.
+    pendingRevision = revision;
+    const button = $('#updateReport');
+    if (!button.classList.contains('has-update')) {
+      button.textContent = '有新数据';
+      button.classList.add('has-update');
     }
   } catch {
     revisionCheckedAt = -Infinity;
   }
+}
+
+async function updateReport() {
+  const button = $('#updateReport');
+  if (button.disabled) return;
+  if (VIEW === 'track' && ['alerts','archive'].includes(trackMode) &&
+      $('#alertBody').querySelector('[data-alert-index]:checked')) {
+    return toast('请先处理或取消勾选，再刷新预警清单');
+  }
+  button.disabled = true;
+  try {
+    acceptUpdate();
+    invalidatePages();
+    const tracking = {tracking: () => loadTrack(trackPage), alerts: () => loadAlerts(alertPage),
+      archive: () => loadAlerts(alertPage), 'special-tracking': () => loadTrackExceptions(exceptionPage)};
+    if (usesFilterMeta()) revalidateMeta(true).catch(() => {});
+    const load = {dash:loadDash, track:tracking[trackMode], channels:loadChannels,
+      us:loadUs, sku:loadSku, complaints:loadComplaints, inventory:refreshWinitInventory,
+      fees:loadWinitFeesReport, rules:loadRules}[VIEW];
+    if (load) await load();
+    if (VIEW === 'us') loadVisibleRegionSegments();
+    run(loadActivity);
+  } finally { button.disabled = false; }
 }
 
 function invalidatePages() {
@@ -526,6 +555,7 @@ function allowedView(view) {
 }
 
 function showView(v) {
+  acceptUpdate();
   if (!allowedView(v)) {
     if (v !== 'dash') return toast('当前账号未开通此模块');
     v = Object.keys(VIEW_META).find(allowedView);
@@ -645,10 +675,10 @@ function multiFilter(def, onChange) {
   const list = el('div', 'multi-options');
   const choices = el('div', 'multi-choices');
   const actions = el('div','multi-actions');
-  const invert = el('button','btn ghost sm','反选');
-  const clear = el('button','btn ghost sm','清空');
-  invert.type = clear.type = 'button';
-  actions.append(allLabel,invert,clear);
+  const invert = el('button', 'multi-invert', '反选');
+  invert.type = 'button';
+  invert.title = '反转当前可见选项的勾选状态';
+  actions.append(allLabel, invert);
   choices.append(actions,list);
   let visible = [];
   panel.append(searchField(search), choices);
@@ -663,7 +693,6 @@ function multiFilter(def, onChange) {
     all.indeterminate = n > 0 && n < visible.length;
     all.checked = n > 0 && n === visible.length;
     all.disabled = invert.disabled = !visible.length;
-    clear.disabled = !selected.size;
   }
 
   function renderOptions() {
@@ -697,8 +726,7 @@ function multiFilter(def, onChange) {
   }
 
   function bulk(mode) {
-    if (mode === 'clear') selected.clear();
-    else for (const value of visible) {
+    for (const value of visible) {
       if (mode === 'remove' || (mode === 'invert' && selected.has(value))) selected.delete(value);
       else selected.add(value);
     }
@@ -707,7 +735,6 @@ function multiFilter(def, onChange) {
   }
   all.onchange = () => bulk(all.checked ? 'add' : 'remove');
   invert.onclick = () => bulk('invert');
-  clear.onclick = () => bulk('clear');
   search.oninput = renderOptions;
   root.addEventListener('toggle', () => {
     if (!root.open) return;
@@ -1295,6 +1322,7 @@ function setupComplaintControls() {
 }
 
 async function loadComplaints() {
+  acceptUpdate();
   if (!complaintFilters) setupComplaintControls();
   complaintRead?.abort();
   const read = complaintRead = new AbortController();
@@ -1706,6 +1734,7 @@ function winitInventoryQuery() {
 }
 
 function refreshWinitInventory() {
+  acceptUpdate();
   winitPage = 1;
   return Promise.all([loadWinitInventory(), loadWinitAgeTrend()]);
 }
@@ -1869,6 +1898,7 @@ function renderWinitAgeTrends() {
 }
 
 async function loadWinitFeesReport(ledgerOnly = false) {
+  acceptUpdate();
   if (VIEW !== 'fees') return;
   winitFeeRead?.abort();
   const read = winitFeeRead = new AbortController();
@@ -2375,6 +2405,7 @@ function commonDateFilters(datePreset = quickDateFilter()) {
 }
 
 async function loadDash() {
+  acceptUpdate();
   const initial = !DF && !META && !defaultFilterPreset('overview') ?
     loadOverview({date_basis: DEFAULT_DATE_BASIS}) : null;
   initial?.catch(() => {});
@@ -2802,7 +2833,7 @@ const statusPill = (label, [tone, name]) =>
   `<span class="status-pill tone-${tone}">${icon(name)}${esc(label)}</span>`;
 const trackBadge = (status, label, sub, missing, fallback = '其他履约单 · 无本地结果') => status
   ? `${statusPill(label || status, Object.hasOwn(trackStyles, status) ? trackStyles[status] : ['blue', 'route'])}
-     ${sub ? `<small class="cell-sub mono">${esc(sub === 'PostNet_StationDelivered' ? '官方待自提' : sub)}</small>` : ''}`
+     ${sub ? `<small class="cell-sub mono">${esc(sub === 'PostNet_StationDelivered' ? '官方待自提' : sub === 'PostNet_ReceiptDelivered' ? '以签收记录为准' : sub)}</small>` : ''}`
   : `<span class="badge gray">${missing ? 'API 账号登记未匹配' : esc(fallback)}</span>`;
 const coverageOptions = [
   ['unshipped', '已创建 · 未出库'],
@@ -2835,8 +2866,8 @@ function setTrackMode(mode) {
   $('#alertFilters').hidden = archived;
   $('#archiveFilters').hidden = !archived;
   $('#alertListTitle').textContent = archived ? '归档列表' : '预警处理清单';
-  $('#alertListNote').textContent = archived ? '按归档时间从近到远' :
-    '按出库时间从近到远 · 含南非 PostNet';
+  $('#alertListNote').textContent = archived ? '含出库超过 5 个月的系统自动归档 · 按归档时间从近到远' :
+    '按出库时间从近到远 · 超过 5 个月的异常见归档列表';
   $('#alertBatch').hidden = $('#alertSelectColumn').hidden = archived || !ME?.can_edit;
   $('#alertHandlerColumn').hidden = !archived;
   document.querySelectorAll('#trackTabs button').forEach(btn =>
@@ -3092,6 +3123,7 @@ async function loadTrackSummary(filters, available = null) {
 }
 
 async function loadTrack(page = 1, fromSearch = false, size = trackPageSize) {
+  acceptUpdate();
   if (!TF && !ME.preview && defaultFilterPreset('tracking')) {
     await loadTrackFilters();
     if (!TF || VIEW !== 'track' || trackMode !== 'tracking') return;
@@ -3212,6 +3244,8 @@ function prepareAlerts() {
     ...monitoringFilterDefs(true),
     { type: 'select', label: '预警规则', key: 'rule', options: ruleOptions() },
     { type: 'select', label: '级别', key: 'level', options: ['紧急', '高', '中'] },
+    ...(archived ? [{type:'select', label:'归档方式', key:'archive_by', options:[
+      {v:'auto',t:'系统自动归档'}, {v:'manual',t:'人工归档'}]}] : []),
     { type: 'select', label: '命中范围', key: 'main_only', options: [{ v: 'true', t: '仅主预警' }] },
   ], () => { updateDateOptions(refs, refs.date_basis.value); updateSubstates(refs); run(loadAlerts); });
   AF = alertFiltersByMode[trackMode] = refs;
@@ -3249,6 +3283,7 @@ function trackingAlerts(row) {
 }
 
 async function loadAlerts(page = 1) {
+  acceptUpdate();
   const mode = trackMode;
   const archived = mode === 'archive';
   await loadMeta();
@@ -3783,6 +3818,7 @@ async function loadChannelTrackAttainment(filters) {
 }
 
 async function loadChannels() {
+  acceptUpdate();
   if (!CF) {
     if (!defaultFilterPreset('channels')) fetchReport(channelQuery({...CHANNEL_BASE_CRITERIA, dimension:channelDimension}), {cache: 'no-store'}).catch(() => {});
     await loadChannelFilters();
@@ -3793,7 +3829,7 @@ async function loadChannels() {
   const path = channelQuery(criteria);
   const loading = $('#channelLoading');
   const results = $('#channelResults');
-  const currentResult = renderedChannels?.dimension === dimension && Boolean(dataRevision) && renderedChannelsRevision === dataRevision;
+  const currentResult = renderedChannels?.dimension === dimension;
   results.hidden = !currentResult;
   if (!currentResult) channelsExportQuery = '';
   loading.hidden = currentResult;
@@ -4577,6 +4613,7 @@ async function fetchSkuLines(path, options, force, current) {
 }
 
 async function loadSku() {
+  acceptUpdate();
   const status = $('#skuStatus');
   try {
     if (!skuFilters) {
@@ -4991,7 +5028,7 @@ let editingTrackRule = null;
 let exceptionFilters;
 let exceptionRows = [];
 let exceptionDateRange;
-let exceptionPageSize = 40;
+let exceptionPage = 1, exceptionPageSize = 40;
 let exceptionSearchTimer;
 const trajectoryPath = '/api/channel-track-rules';
 let trajectorySettingsRead;
@@ -5042,6 +5079,7 @@ function renderTrackRuleCards(counts) {
 }
 
 async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
+  acceptUpdate();
   if (!exceptionDateRange.validate()) {
     return;
   }
@@ -5073,6 +5111,7 @@ async function loadTrackExceptions(page = 1, size = exceptionPageSize) {
   if (!data || VIEW !== 'track' || trackMode !== 'special-tracking') return;
   const lastPage = Math.max(1, Math.ceil(data.total / data.size));
   if (data.page > lastPage) return loadTrackExceptions(lastPage, data.size);
+  exceptionPage = data.page;
   exceptionPageSize = data.size;
   exceptionRows = data.rows;
   renderTrackRuleCards(data.counts);
@@ -5281,6 +5320,7 @@ function openCountryRegion(country, filters) {
 }
 
 async function loadUs() {
+  acceptUpdate();
   const market = usView.market;
   const scope = 'region-' + market;
   if (!UF && !regionDrilldown && !defaultFilterPreset(scope)) {
@@ -6170,6 +6210,7 @@ async function loadRuleReference() {
 }
 
 async function loadRules() {
+  acceptUpdate();
   if (!$('#rules-definitions').hidden) {
     if (!$('#weekCalendarBody').rows.length) drawWeekCalendar((await loadRuleReference()).weeks);
     return;
@@ -6410,6 +6451,7 @@ function orderFields(fields) {
 }
 
 function orderTrackStatus(order) {
+  if (order.轨迹子状态 === 'PostNet_ReceiptDelivered') return '已妥投（PostNet 签收）';
   if (order.轨迹子状态 === 'PostNet_StationDelivered') return '已妥投（PostNet 到站）';
   return order.状态标签 || order.轨迹状态中文 || (order.核对结果 === 'carrier_conflict' ? '承运商待核对' :
     order.WMS签收异常 ? 'WMS 签收时间异常' : order.未注册 ? 'API 账号登记未匹配' :
@@ -6505,6 +6547,12 @@ async function loadWinitFees(no, host) {
   }
 }
 
+function postnetNode(o) {
+  if (o.轨迹子状态 === 'PostNet_ReceiptDelivered') return 'PostNet 明确签收';
+  if (o.轨迹子状态 === 'PostNet_StationDelivered') return 'PostNet 到站妥投';
+  return '';
+}
+
 function drawerKeyValues(o, d) {
   const verification = d.verification;
   let lastSuccess;
@@ -6525,16 +6573,16 @@ function drawerKeyValues(o, d) {
     ['ERP 出库单状态', o.状态],
     ...(!ME.preview ? [[`ERP / WMS 妥投（${o.WMS时间口径 || '原始值'}）`, dt(o.WMS妥投时间 || o.签收时间)]] : []),
     ...(!ME.preview && o.WMS签收异常 ? [['WMS 签收校验', '时间异常 · 不计入时效']] : []),
-    [o.轨迹子状态 === 'PostNet_StationDelivered' ? 'PostNet 到站妥投' : '17TRACK 妥投', o.签收当地时间 || o.承运商签收时间 ?
+    [postnetNode(o) || '17TRACK 妥投', o.签收当地时间 || o.承运商签收时间 ?
       trackTime(o.签收当地时间, o.承运商签收时间) : '—'],
     ['C 端承运商', o.C端承运商],
     ...(!ME.preview ? [['转单号', o.转单号]] : []),
-    ...(o.轨迹子状态 === 'PostNet_StationDelivered' ? [
-      ['妥投判定', 'PostNet 到站视同妥投'],
-      ['17TRACK 主状态', o.官方主状态 || '待自提'],
+    ...(postnetNode(o) ? [
+      ['妥投判定', postnetNode(o)],
+      ['17TRACK 主状态', o.官方主状态 || '—'],
       ['17TRACK 子状态', o.官方子状态 || '—'],
       ...(o.统计妥投北京时间 && o.签出时间 && o.统计妥投北京时间 < o.签出时间 ?
-        [['时间核对', '到站早于出库，不计出库用时']] : []),
+        [['时间核对', '妥投早于出库，不计出库用时']] : []),
     ] : [['17TRACK 主状态', orderTrackStatus(o)], ['17TRACK 子状态', o.轨迹子状态]]),
     ...(verification ? [
       ['最近核对（北京时间）', dt(verification.lastAttempt), lastSuccess],
@@ -6625,7 +6673,7 @@ async function loadOrderDetail(no, path, refresh = false) {
   const fulfillmentTimeline = [
     ['客户下单（支付）', o.支付时间], ['创建履约单', o.创建时间],
     ['库内分配', o.分配时间], ['打包', o.打包时间], ['出库（签出）', o.签出时间],
-    ...(o.轨迹子状态 === 'PostNet_StationDelivered' ? [['PostNet 到站妥投', o.统计妥投北京时间]] : []),
+    ...(postnetNode(o) ? [[postnetNode(o), o.统计妥投北京时间]] : []),
     ...(o.状态 === '已取消' ? [[cancelLabel, cancelStamp]] : []),
   ].filter(([, time]) => time).sort((a, b) => String(a[1]).localeCompare(String(b[1])))
     .map(([label, time]) => `<li><b>${label}</b><time datetime="${esc(time)}">${label === cancelLabel ? esc(String(time).replace('T', ' ').slice(0,19)) : dt(time)}</time></li>`).join('');
@@ -6918,7 +6966,7 @@ function renderHubCenter(data) {
   health.textContent = (data.worker ? '后台在线' : '未检测到后台心跳') +
     (issues ? ' · ' + issues + ' 项需关注' : data.worker ? ' · 任务运行正常' : '');
   health.classList.toggle('sc-offline', !data.worker);
-  $('#scTime').textContent = '北京时间 ' + when(data.now) + ' 更新 · 本页每 30 秒刷新';
+  $('#scTime').textContent = '北京时间 ' + when(data.now) + ' 更新 · 同步进度每 30 秒更新';
   if (detailTimings.length) {
     const fast = detailTimings.filter(ms => ms <= 2000).length;
     $('#scTime').textContent += ` · 本页最近 ${detailTimings.length} 次成功加载履约详情，${fast} 次在 2 秒内`;
@@ -7062,6 +7110,8 @@ run(async function boot() {
     initialFeeRead?.controller.abort();
     initialFeeRead = null;
   }
+  $('#updateReport').hidden = Boolean(ME.preview);
+  $('#updateReport').onclick = () => run(updateReport);
   if (ME.dataRevision) {
     dataRevision = ME.dataRevision;
     revisionCheckedAt = performance.now();
