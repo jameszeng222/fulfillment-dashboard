@@ -336,6 +336,9 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
 .top-data-status { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
 .report-cache-status { font-size: 11px; color: var(--ink3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .report-cache-status[hidden] { display: none; }
+#updateReport { font-size:12px; padding:6px 8px; border:0; border-radius:6px; color:var(--brand); background:transparent; white-space:nowrap; cursor:pointer; }
+#updateReport:hover, #updateReport.has-update { background:var(--selection); text-decoration:underline; text-underline-offset:3px; }
+#updateReport:disabled { opacity:.55; cursor:wait; }
 .date-tag {
   color: var(--ink2);
   font-size: 11px;
@@ -1987,8 +1990,15 @@ button, input, select { accent-color: var(--brand); }
 #scAudit p { white-space: pre-line; line-height: 1.8; margin: 8px 0; }
 
 .multi-actions { display:flex; align-items:center; gap:4px; padding-right:6px; border-bottom:1px solid var(--line); }
-.multi-actions .multi-all { flex:1; border:0; }
-.multi-actions .btn { padding-inline:7px; }
+.multi-actions .multi-all { flex:1; border:0; grid-template-columns:15px auto 1fr; }
+.multi-actions .multi-all small { text-align:left; font-weight:400; }
+.multi-actions .multi-invert {
+  padding:6px 8px; min-height:32px; border:0; background:transparent; box-shadow:none;
+  color:var(--brand); font:inherit; font-size:12px; font-weight:600; cursor:pointer;
+}
+.multi-invert:hover:not(:disabled) { text-decoration:underline; text-underline-offset:3px; }
+.multi-invert:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+.multi-invert:disabled { color:var(--ink3); cursor:default; opacity:.55; }
 .order-clocks { white-space:nowrap; line-height:1.55; }
 .order-clocks .cell-sub { margin-top:0; }
 .compare-alerts b { color:#ab5316; }

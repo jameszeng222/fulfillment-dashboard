@@ -1,6 +1,54 @@
 """Persist ended alert occurrences independently of the latest rules calculation."""
 
+import calendar
+from datetime import datetime, timedelta, timezone
+
 from .rules import visible_alerts
+
+AUTO = "系统自动归档"
+AUTO_USER = "hub-auto-archive"
+
+
+def cutoff(today):
+    index = today.year * 12 + today.month - 1 - 5
+    year, month = divmod(index, 12)
+    return today.replace(year=year, month=month+1, day=min(today.day, calendar.monthrange(year,month+1)[1]))
+
+
+def archive_old(db, *, incoming=False, clock=None):
+    """Keep manual decisions and explicit reopenings. No updates to original alert evidence."""
+    now = clock or datetime.now(timezone.utc)
+    day = now.astimezone(timezone(timedelta(hours=8))).date()
+    if not incoming:
+        db.execute("CREATE TABLE IF NOT EXISTS hub_archive_day(day TEXT PRIMARY KEY, archived INTEGER)")
+        if db.execute("SELECT 1 FROM hub_archive_day WHERE day=?", (day.isoformat(),)).fetchone():
+            return 0
+    source = "next_alerts" if incoming else "alerts"
+    changed = db.execute(f"""
+        INSERT OR IGNORE INTO alert_state(order_no,rule,status,note,updated_at,updated_by,handler_name)
+        SELECT order_no,rule,'archived','出库超过 5 个月，自动归档，保留异常记录',?,?,?
+        FROM {source}
+        WHERE date(coalesce(nullif(shipped_date,''),shipped_at)) < ?
+    """, (now.isoformat(),AUTO_USER,AUTO,cutoff(day).isoformat())).rowcount
+    if not incoming:
+        db.execute("INSERT OR IGNORE INTO hub_archive_day VALUES(?,?)", (day.isoformat(),changed))
+    return changed
+
+
+def archive_exclusion(con):
+    """Only exclude archived cases older than the polling window, never recent ones."""
+    from . import core
+    if not core.managed_hub_site():
+        return ""
+    with core.ops() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='alert_state'").fetchone():
+            return ""
+        numbers = [r[0] for r in db.execute("SELECT DISTINCT order_no FROM alert_state WHERE status='archived'")]
+    con.execute("CREATE OR REPLACE TEMP TABLE hub_archived AS SELECT unnest(?::VARCHAR[]) AS no", [numbers])
+    from .tracking_freshness import OLDEST_DISPATCH
+    return f"""AND (o.签出时间>={OLDEST_DISPATCH}
+                OR NOT EXISTS (SELECT 1 FROM hub_archived WHERE no=o.履约单号))"""
+
 
 PENDING_STATES = "('open','claimed','handling')"
 FINAL_STATES = "('resolved','archived')"

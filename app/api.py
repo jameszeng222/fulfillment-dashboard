@@ -230,6 +230,8 @@ def _fact_meta(_snapshot):
         if core.managed_hub_site():
             tracking_statuses.append(dict(status="Delivered",label="已签收",sub=postnet.SUB,
                                           sub_label="PostNet 到站视同妥投"))
+            tracking_statuses.append(dict(status="Delivered",label="已签收",sub=postnet.RECEIPT,
+                                          sub_label="PostNet 明确签收"))
         b = con.execute(f"SELECT min(创建日期), max(创建日期), count(*) FROM {facts}").fetchone()
     finally:
         con.close()
@@ -451,8 +453,8 @@ def order_detail(order_no: str, request: Request, q: str = "", response: Respons
         if core.columns(con, track_lookup.TABLE):
             status = con.execute(f"SELECT 状态标签,核对结果,状态,状态中文,子状态,签收当地时间 FROM {track_lookup.TABLE} WHERE 履约单号=?", [order_no]).fetchone()
             if status:
-                if status[4] == postnet.SUB:
-                    detail["官方主状态"] = detail["轨迹状态中文"]
+                if status[4] in postnet.SUBS:
+                    detail["官方主状态"] = detail["轨迹状态中文"] or detail["轨迹状态"]
                     detail["官方子状态"] = detail["轨迹子状态"]
                     detail["签收当地时间"] = status[5]
                 detail["状态标签"], detail["核对结果"], detail["轨迹状态"], detail["轨迹状态中文"], detail["轨迹子状态"] = status[:5]
@@ -590,7 +592,7 @@ def list_alerts(request: Request, tracks: bool = False,
                 channel_group: str = "",
                 tstat: str = "", sub: str = "",
                 date_basis: DateBasis = DEFAULT_DATE_BASIS,
-                view: Literal["pending", "archive"] = "pending"):
+                view: Literal["pending", "archive"] = "pending", archive_by: Literal["", "auto", "manual"] = ""):
     actor = exports.authorize(request) if request.method == "POST" else None
     if actor:
         exports.require_detail_period(start, end, month, week)
@@ -610,6 +612,9 @@ def list_alerts(request: Request, tracks: bool = False,
         w.append(f"{col} IN ({ph})")
         a.extend(vals)
 
+    if not pending and archive_by:
+        w.append("a.handled_by IS ?" if archive_by == "auto" else "a.handled_by IS NOT ?")
+        a.append(alert_history.AUTO)
     inlist("a.rule", _multi(rule))
     inlist("a.level", _multi(level))
     inlist("a.warehouse", _multi(wh))
@@ -727,7 +732,11 @@ def undo_alert(o, item, state):
           item.history_id, item.history_id, item.history_id, item.first_seen_at)).fetchone()
     if row is None:
         raise HTTPException(status_code=409, detail="这条预警的处理记录已变化，请刷新后重试")
-    if row["is_current"]:
+    if row["is_current"] and row["handled_by"] == alert_history.AUTO:
+        # Explicitly reopened cases must survive the next nightly pass.
+        o.execute("""UPDATE alert_state SET status='open',note=NULL,updated_at=?,updated_by=NULL,handler_name=NULL
+                     WHERE order_no=? AND rule=?""", (core.now_iso(),item.order_no,item.rule))
+    elif row["is_current"]:
         o.execute("DELETE FROM alert_state WHERE order_no=? AND rule=?", (item.order_no, item.rule))
     else:
         o.execute("""UPDATE alert_history SET state='recovered', handled_by=NULL, handle_at=NULL, handle_note=NULL

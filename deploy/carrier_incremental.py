@@ -144,10 +144,10 @@ def reconcile_postnet(*, commit=False):
         old = f"OR o.履约单号 IN (SELECT 履约单号 FROM {postnet.TABLE})" if core.columns(db,postnet.TABLE) else ""
         db.execute(f"""CREATE TEMP TABLE carrier_scope AS SELECT o.* FROM fct_order o
             JOIN {track_lookup.TABLE} t USING(履约单号)
-            WHERE ({postnet.channel('o')} AND t.状态='AvailableForPickup') {old}""")
+            WHERE ({postnet.channel('o')} AND t.状态 IN {postnet.ELIGIBLE} AND (t.状态='AvailableForPickup' OR {postnet.explicit('t')})) {old}""")
         refresh_carrier_scope(db)
         counts = db.execute(f"""SELECT count(*),count(*) FILTER(WHERE a.统计妥投北京时间=p.instant+INTERVAL '8 hours'),
-            count(*) FILTER(WHERE t.状态='Delivered' AND t.子状态='{postnet.SUB}'),count(*) FILTER(WHERE a.物流分钟<0)
+            count(*) FILTER(WHERE t.状态='Delivered' AND t.子状态 IN {postnet.SUBS}),count(*) FILTER(WHERE a.物流分钟<0)
             FROM {postnet.TABLE} p LEFT JOIN fct_analytics a USING(履约单号)
             LEFT JOIN {track_lookup.TABLE} t USING(履约单号)""").fetchone()
         if counts[0]!=counts[1] or counts[0]!=counts[2] or counts[3]:
