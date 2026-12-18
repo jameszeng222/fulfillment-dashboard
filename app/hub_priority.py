@@ -11,7 +11,7 @@ LEVELS = {
     1: ("wms_signed","wms_completion","track17","alerts","wms_late","wms_integrity"),
     2: ("wms_cancel_times","winit_stock","winit_fees","winit_outbounds","winit_recent","yunexpress"),
     3: ("track17_history","yunexpress_history","winit_age"),
-    4: ("daily_check",),
+    4: ("daily_check","logistics_agent"),
 }
 LEVEL = {key: level for level, keys in LEVELS.items() for key in keys}
 GROUPS = [
