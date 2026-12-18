@@ -182,7 +182,7 @@ window.logisticsPatrol=function(root,api,showOrder){
       }
       if(result.channel)previous=result.channel;
       if(result.no){context=result.no;previous='';contextLabel()}
-      label.textContent=result.text;
+      label.innerHTML=esc(result.text).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
       const notes=document.createElement('small');
       notes.textContent=[result.model||'工具执行回执',result.skill,...result.tools,result.asOf,Math.round(performance.now()-started)+' ms'].filter(Boolean).join(' · ');
       row.insertBefore(notes,bar);

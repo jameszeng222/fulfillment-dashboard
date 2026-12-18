@@ -96,6 +96,11 @@ class PatrolTests(unittest.TestCase):
             result = post("chat",question="延迟").json()
             self.assertEqual((result["skill"],result["model"]),("交接核实","b"))
             self.assertIn("先核查交接凭证",chat.call_args.args[1][-1]["content"])
+            import json
+            facts = json.loads(chat.call_args.args[1][-1]["content"])["本轮工具结果"]
+            self.assertEqual(facts["紧急单实际命中标签（可重叠）"], {"断更":1,"超时":1})
+            self.assertEqual(facts["紧急占比"],"100.00%")
+            self.assertNotIn("reasons",facts)
             self.assertIn("只列出缺少的证据",chat.call_args.args[2])
             self.assertNotIn("渠道对照",result["tools"])
             self.assertEqual(post("console",kind="tool",id="risk",enabled=False).status_code,200)
