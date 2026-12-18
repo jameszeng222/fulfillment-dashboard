@@ -407,7 +407,6 @@ button:focus-visible, a:focus-visible, input:is([type=checkbox],[type=radio],[ty
 .channel-trend-detail th, .channel-trend-detail td { white-space: nowrap; }
 .channel-trend-detail td:not(:first-child), .channel-trend-detail th:not(:first-child) { text-align: right; }
 .channel-trend-detail .badge { margin-left: 6px; }
-.channel-trend-note { margin-top: 7px; }
 @media (max-width: 760px) { .channel-trend-charts { grid-template-columns: minmax(0,1fr); } }
 .channel-period { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }
 .channel-period span {
@@ -838,10 +837,9 @@ button.rank-row:hover { background: var(--surface-muted); }
 .trajectory-rule { background:var(--bg); border:1px solid var(--line); border-radius:9px; display:grid; gap:7px; padding:11px; }
 .trajectory-rule .ct { margin:0; }
 .trajectory-rule .btn { justify-self:start; }
-.trajectory-rule p, .track-rule-note { overflow-wrap:anywhere; line-height:1.55; }
+.trajectory-rule p { overflow-wrap:anywhere; line-height:1.55; }
 .trajectory-counts { display:flex; flex-wrap:wrap; gap:5px 12px; font-size:12px; color:var(--ink2); }
 .trajectory-counts b { color:var(--ink); }
-.track-rule-note { margin-block-start:10px; }
 .track-exception-filters select { padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--ink); }
 .track-exception-table td { min-width:112px; }
 .track-rule-dialog { width:min(720px,calc(100vw - 24px)); }
@@ -898,8 +896,6 @@ button.rank-row:hover { background: var(--surface-muted); }
 #usDetailsBody .chosen { background: var(--bg); }
 .us-notes { line-height: 1.65; }
 .us-notes a { margin-inline-start: 8px; }
-.regional-notes summary { width:fit-content; cursor:pointer; color:var(--brand); }
-.regional-notes p { max-width:90ch; margin-top:6px; }
 .regional-segments { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:12px; }
 .regional-segment-group { border:1px solid var(--line); border-radius:9px; padding:10px; min-width:0; }
 .regional-segment-group h3 { font-size:13px; margin-bottom:8px; }
@@ -2075,3 +2071,33 @@ button, input, select { accent-color: var(--brand); }
 @media (min-width:801px) and (max-width:1440px) {
   #feeDetailFilters .filter-time-range { flex-basis:calc(100% - 86px); }
 }
+
+/* Opt-in report notes use the browser's top layer above scrolling tables. */
+#v-fees .page-head { flex-wrap:wrap; }
+#winitFeeStatus:empty { display:none; }
+.page-head h1:has(.report-note-trigger) { display:flex; align-items:center; gap:8px; }
+.report-note-trigger {
+  display:inline-grid; place-items:center; width:26px; height:26px; flex:none; margin-inline:-4px;
+  padding:0; border:0; border-radius:50%; color:var(--ink2); background:transparent; cursor:pointer;
+}
+.report-note-trigger span {
+  display:grid; place-items:center; width:16px; height:16px; border:1.35px solid currentColor;
+  border-radius:50%; font:700 12px/1 Arial,sans-serif; letter-spacing:0;
+}
+.report-note-trigger:is(:hover,:focus-visible,[aria-expanded="true"]) { color:var(--brand); background:var(--selection); }
+.report-note-trigger:focus-visible { outline:2px solid var(--brand); outline-offset:1px; }
+[data-note-for] {
+  position:fixed; inset:auto; margin:0; width:min(340px, calc(100vw - 24px)); max-height:70vh;
+  overflow:auto; overscroll-behavior:contain; padding:14px 16px; border-radius:12px;
+  border:1px solid var(--line); box-shadow:0 5px 24px #12271c1a, 0 1px 3px #12271c0a;
+  background:var(--card); color:var(--ink2); font-size:14px; line-height:1.65; text-align:left;
+  font-weight:400; overflow-wrap:anywhere; white-space:normal;
+}
+[data-note-for]::before { content:attr(aria-label); display:block; font-weight:650; color:var(--ink); margin-bottom:6px; }
+[data-note-for] p + p { margin-top:8px; }
+[data-note-for] a { color:var(--brand); text-decoration:underline; }
+#feeScopeNote { width:min(374px, calc(100vw - 24px)); }
+.fee-note-row { display:flex; flex-wrap:wrap; gap:2px 8px; justify-content:space-between; padding-block:5px; }
+.fee-note-row + .fee-note-row { border-top:1px solid var(--line-soft); }
+.fee-note-row span:last-child { font-variant-numeric:tabular-nums; color:var(--ink); }
+@media (pointer:coarse) { .report-note-trigger { width:36px; height:36px; } }

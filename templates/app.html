@@ -6,8 +6,8 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-fee-filters-1217">
-<link rel="stylesheet" href="/static/logistics-agent.css?v=1">
+<link rel="stylesheet" href="/static/app.css?v=hub-notes-1218">
+<link rel="stylesheet" href="/static/logistics-agent.css?v=2">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -149,7 +149,7 @@
         <div class="grid overview-lead">
           <section class="card plot-card daily-card" aria-labelledby="dailyTitle">
             <div class="ct">
-              <div><h2 id="dailyTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>日单量</h2><p class="sr-only" id="dailyRange">按出库时间统计</p></div>
+              <div><h2 id="dailyTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>日单量</h2><div popover="auto" data-note-for="dailyTitle" id="dailyRange" aria-label="日单量统计范围">按出库时间统计</div></div>
               <div class="daily-controls">
                 <div class="tabs period-tabs segmented-switch" id="dailyBasis" role="radiogroup" aria-label="日单量日期口径">
                   <button type="button" data-date-basis="paid" role="radio" aria-checked="false" tabindex="-1">按支付</button>
@@ -246,7 +246,7 @@
           <div class="chips" id="alertChips"></div>
           <div class="card table-card">
             <div class="ct table-head">
-              <div><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span id="alertListTitle">预警处理清单</span></h2><p class="tip icon-caption" id="alertListNote"></p></div>
+              <div><h2 id="alertListHeading"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span id="alertListTitle">预警处理清单</span></h2><div popover="auto" data-note-for="alertListHeading" id="alertListNote" aria-label="预警排序与归档"></div></div>
               <div class="toolbar">
                 <div class="toolbar" id="alertBatch">
                   <span id="selectedAlerts" class="tip"></span>
@@ -277,7 +277,7 @@
               <button type="button" class="btn ghost sm" id="addTrackRule" hidden>新增规则</button>
             </div>
             <div id="trackRuleCards" class="trajectory-rule-cards"></div>
-            <p class="tip track-rule-note">3PE 常见节点 · 国内揽收 → 出口扫描 → 起飞 → 落地 → 进口扫描 → 目的地设施离站（尾程提取参考）</p>
+            <div popover="auto" data-note-for="trackRulesTitle" id="trackRuleNote" aria-label="3PE 常见节点">国内揽收 → 出口扫描 → 起飞 → 落地 → 进口扫描 → 目的地设施离站（尾程提取参考）</div>
           </section>
           <section class="card table-card" aria-labelledby="trackExceptionTitle">
             <div class="ct table-head"><div><h2 id="trackExceptionTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>命中清单</h2>
@@ -334,7 +334,7 @@
               <button type="button" data-clock="weekday" role="radio" aria-checked="false" tabindex="-1">按仓库工作日</button>
             </div>
           </div>
-          <div id="dispatchScope" class="channel-period"></div>
+          <div popover="auto" data-note-for="dispatchTitle" id="dispatchScope" aria-label="创建到出库考核口径"></div>
           <div class="tblwrap dispatch-scroll" role="region" aria-label="创建到出库达成率明细" tabindex="0">
             <table class="tbl dispatch-table">
               <thead id="dispatchHead"></thead>
@@ -355,6 +355,7 @@
               <button type="button" data-day-mode="workday" title="平均用时和 P90 扣除周六、周日，妥投率按工作日计" role="radio" aria-checked="false" tabindex="-1">工作日</button>
             </div>
           </div></div>
+          <div popover="auto" data-note-for="channelComparisonTitle" id="channelComparisonNote" aria-label="妥投率计时"></div>
           <div class="channel-period" id="channelComparisonPeriod" aria-label="统计时间范围"></div>
           <div class="channel-compare-scroll" role="region" aria-label="渠道时效对比表" tabindex="0">
           <div class="compare-grid compare-head" id="channelCompareHead" aria-hidden="true">
@@ -396,7 +397,7 @@
               <thead><tr><th>统计周期</th><th>履约单量</th><th title="已妥投且计时起点有效、用时大于零，用于平均时效和 P90">时效样本</th><th>平均时效</th><th>P90</th><th>6 天内妥投率</th></tr></thead>
               <tbody id="channelTrendBody"></tbody>
             </table></div>
-            <p class="tip channel-trend-note" id="channelTrendNote"></p>
+            <div popover="auto" data-note-for="channelTrendTitle" id="channelTrendNote" aria-label="趋势与环比"></div>
           </div>
         </section>
         <section class="card plot-card channel-members" id="channelMembers" aria-labelledby="channelMembersTitle" hidden>
@@ -432,6 +433,7 @@
         </section>
         <div class="card table-card">
           <div class="ct table-head"><h2 id="channelCountryTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"/></svg></span><span id="channelCountryName">C 端渠道 × 国家</span></h2><div class="sr-only" id="channelCountryRateScope">单量 ≥ 200 的组合 · 自然日妥投率</div></div>
+          <div popover="auto" data-note-for="channelCountryTitle" id="channelCountryNote" aria-label="妥投率计时"></div>
           <div class="channel-period" id="channelCountryPeriod" aria-label="表格时间范围"></div>
           <div class="tblwrap" style="max-height:460px">
             <table class="tbl">
@@ -539,7 +541,7 @@
             <div class="ct"><div><h2 id="regionalSegmentsTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-clock"/></svg></span>分段时效</h2>
               <p class="tip" id="regionalSegmentStatus" role="status"></p></div></div>
             <div id="regionalSegmentContent" class="regional-segments"></div>
-            <p class="tip us-notes">点击阶段查看地域分布 · 各阶段独立计样本</p>
+            <div popover="auto" data-note-for="regionalSegmentsTitle" id="segmentNote" aria-label="分段时效">每个阶段单独统计有效样本。点击阶段可查看地域分布。</div>
           </section>
           <section class="card table-card" aria-labelledby="usDetailTitle">
             <div class="ct table-head"><div><h2 id="usDetailTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span><span id="usDetailName">州级明细</span></h2><p class="sr-only" id="usDetailScope"></p></div>
@@ -559,12 +561,11 @@
               <tbody id="usDetailsBody"></tbody>
             </table></div>
           </section>
-          <details class="tip regional-notes">
-            <summary>统计与地图口径</summary>
-            <p>上网取 17TRACK 首条有效揽收或运输扫描。海外仓妥投按北京时间，国内仓直邮妥投按 17TRACK 原始当地时间。起止齐全且耗时大于零才计入时效样本。</p>
+          <div popover="auto" data-note-for="usTitle" id="regionalNote" aria-label="统计与地图口径">
+            <p>上网取 17TRACK 首条有效揽收或运输扫描。海外仓按实际时长计算，妥投日期按发货仓当地时间划分，国内仓直邮妥投按 17TRACK 原始当地时间。起止齐全且耗时大于零才计入时效样本。</p>
             <p>妥投优先取 17TRACK，缺失时按仓库时间口径用 WMS 补算。P90、P95 表示约 90%、95% 的有效样本在该时长内完成对应阶段。地图颜色按当前范围内的实际数值分级，区间见图例。</p>
             <p>美国按万邑通业务区域划分，阿拉斯加归美国属地，夏威夷归太平洋。优先取收件州，缺失时用 ZIP 邮编补齐。其他国家按目的国统计。地图未绘的小地区可在明细查看。 <a id="regionMapSource" href="https://github.com/apache/echarts-examples/blob/gh-pages/public/data/asset/geo/USA.json" target="_blank" rel="noopener noreferrer">地图数据</a></p>
-          </details>
+          </div>
         </div>
       </section>
 
@@ -597,7 +598,7 @@
           <section class="card plot-card" id="skuLineOverview" aria-labelledby="skuLineTitle" hidden>
             <div class="ct"><h2 id="skuLineTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>各品线海外发货占比与拆单率</h2></div>
             <div class="chart sku-line-chart" id="skuLineChart" role="img" aria-label="各品线海外发货占比与拆单率对比"></div>
-            <p class="tip" id="skuLineCoverage" hidden>图表和明细仅列出已匹配的品线。选择全部品线时，顶部汇总包含未匹配商品。</p>
+            <div popover="auto" data-note-for="skuLineTitle" id="skuLineCoverage" aria-label="品线统计范围" hidden>图表和明细仅列出已匹配的品线。选择全部品线时，顶部汇总包含未匹配商品。</div>
             <p class="tip" id="skuLineEmpty" hidden>当前筛选无匹配品线</p>
           </section>
           <section class="card plot-card" id="skuComparePanel" aria-labelledby="skuCompareTitle">
@@ -633,12 +634,12 @@
             <div class="tblwrap"><table class="tbl sku-table"><thead id="skuColumns"></thead><tbody id="skuBody"></tbody></table></div>
           </section>
           <div class="pager" id="skuPager"></div>
-          <details class="tip regional-notes"><summary>指标口径</summary>
+          <div popover="auto" data-note-for="skuTitle" id="skuNote" aria-label="拆单指标口径">
             <p>国内发货占比按出库件数计算。「已付款出库件数」统计有付款时间记录的出库件数。实际支付销量需要独立订单行和取消、退款数据。</p>
             <p>拆单率以筛选范围内可识别的 ERP 订单为分母。汇总、SKU、品类、品线和周趋势各按自己的统计范围对订单去重，整张订单产生多张有效履约单即为拆单。</p>
             <p id="skuLineDefinition" hidden>海外发货占比为海外仓发货件数 ÷ 出库件数。品线按平台和实发 SKU 匹配，缺失或匹配冲突的记录归为未匹配。同一订单涉及多个品线时，会分别计入各品线，汇总按订单去重。</p>
             <p>库存周转需要 SKU × 仓的日库存快照。当前库存周转显示「—」。</p>
-          </details>
+          </div>
         </div>
         <dialog class="settings-dialog sku-compare-picker" id="skuComparePicker" aria-labelledby="skuComparePickerTitle">
           <header><h2 id="skuComparePickerTitle">选择对比 SKU</h2><form method="dialog"><button class="btn ghost sm">关闭</button></form></header>
@@ -699,7 +700,7 @@
               <thead><tr><th scope="col">统计周期</th><th scope="col">计费天数 / 周期天数</th><th scope="col">仓租</th><th scope="col">仓租环比</th><th scope="col">期内最新计费快照</th><th scope="col">库存件数</th><th scope="col">件数变化</th></tr></thead>
               <tbody id="winitAgeTrendRows"></tbody>
             </table></div>
-            <p class="tip">* 部分周期。环比按相邻完整周期计算。</p>
+            <div popover="auto" data-note-for="winitAgeTrendTitle" id="agePeriodNote" aria-label="周期与环比">星号标记未完整覆盖的周期。环比只比较相邻的完整周期。</div>
           </div>
         </section>
         <section class="card table-card" aria-labelledby="winitDataTitle">
@@ -711,14 +712,15 @@
       </section>
 
       <section class="view" id="v-fees">
-        <div class="page-head"><h1>履约费用</h1></div>
+        <div class="page-head"><h1 id="feeTitle">履约费用</h1><div popover="auto" data-note-for="feeTitle" id="feeScopeNote" aria-label="费用数据与账单范围"></div>
+          <span class="tip" id="winitFeeStatus" role="status"></span>
+        </div>
         <div class="filters toolbar" id="winitFeeFilters" aria-label="履约费用筛选"></div>
         <p class="tip" id="winitFeeMetaStatus" role="status" hidden></p>
-        <p class="tip" id="winitFeeStatus" role="status"></p>
         <div class="kpis" id="winitFeeKpis" hidden></div>
         <section class="card table-card" id="feeChannelReport" aria-labelledby="feeChannelTitle" hidden>
           <div class="ct table-head"><div><h2 id="feeChannelTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg></span>渠道费用对比</h2>
-            <p class="tip">金额统一折算成美元，单均费用按已匹配费用的履约单计算。</p></div>
+            <div popover="auto" data-note-for="feeChannelTitle" id="feeChannelNote" aria-label="渠道费用口径">费用统一折算为美元。单均费用为费用净额除以已匹配费用的履约单数，同一单只计一次。</div></div>
             <button type="button" class="btn ghost sm" id="feeChannelClear" hidden>查看全部渠道</button>
           </div>
           <div class="tblwrap"><table class="tbl winit-table">
@@ -747,7 +749,7 @@
               <thead><tr id="winitFeeTrendHead"></tr></thead>
               <tbody id="winitFeeTrendRows"></tbody>
             </table></div>
-            <p class="tip" id="winitFeeTrendNote"></p>
+            <div popover="auto" data-note-for="winitFeeReportTitle" id="winitFeeTrendNote" aria-label="费用趋势与环比"></div>
           </div>
         </section>
         <section class="card table-card" aria-labelledby="winitFeeLedgerTitle">
@@ -811,7 +813,7 @@
               <div id="complaintMomFigure" class="complaint-mom-figure" hidden>
                 <div class="tip complaint-mom-legend">
                   <span class="mom-down">下降</span><span class="mom-up">上升</span>
-                  <span>仅展示两月均可比较的渠道 · 点击条形筛选渠道</span>
+                  <div popover="auto" data-note-for="complaintChannelTitle" id="complaintMomHelp" aria-label="负向反馈率环比">图中只展示两个月都有可比数据的渠道，点击条形可筛选渠道。表格比率下方显示负向反馈量与发货单量。</div>
                 </div>
                 <div class="chart" id="complaintMomChart" role="img" aria-label="各渠道负向反馈率环比变化，单位为百分点"></div>
               </div>
@@ -825,7 +827,7 @@
           </section>
           <section class="card table-card" aria-labelledby="complaintProblemTitle">
             <div class="ct table-head"><div><h2 id="complaintProblemTitle"><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>问题标签分布</h2>
-              <p class="tip" id="complaintTagScope"></p></div>
+              <div popover="auto" data-note-for="complaintProblemTitle" id="complaintTagScope" aria-label="问题标签占比"></div></div>
               <div class="toolbar"><select id="complaintTag" class="report-filter-select" aria-label="问题标签"><option value="">全部问题标签</option></select></div>
             </div>
             <div id="complaintTagPlot" class="chart complaint-tag-plot" role="img" aria-label="所选问题标签的月度咨询量" hidden></div>
@@ -1217,7 +1219,8 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/logistics-agent.js?v=1" defer></script>
-<script src="/static/app.js?v=hub-logistics-agent-1" defer></script>
+<script src="/static/logistics-intel.js?v=2" defer></script>
+<script src="/static/logistics-agent.js?v=2" defer></script>
+<script src="/static/app.js?v=hub-logistics-agent-2" defer></script>
 </body>
 </html>

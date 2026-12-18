@@ -80,9 +80,88 @@ const chartTip = { backgroundColor: chartTheme.ink, borderWidth: 0, confine: tru
   padding: [8, 12], textStyle: { color: chartTheme.paper, fontFamily: chartTheme.font, fontSize: 14 } };
 const compactCount = value => value >= 10000 ? `${Number((value / 10000).toFixed(1))} 万` : fmt(value);
 
+// Use the original note nodes so changing filters updates the open explanation too.
+function setupReportNotes() {
+  let currentNote = null;
+  const opened = '[data-note-for]:popover-open';
+  function position(panel) {
+    const button = document.getElementById(panel.dataset.noteFor).querySelector('.report-note-trigger');
+    const box = button.getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const height = window.innerHeight;
+    if (!box.width || box.bottom < 0 || box.top > height) return panel.hidePopover();
+    const left = Math.min(box.left - 12, width - panel.offsetWidth - 12);
+    const below = height - box.bottom - 18;
+    const above = box.top - 18;
+    const flip = panel.scrollHeight > below && above > below;
+    panel.style.maxHeight = Math.max(80, flip ? above : below) + 'px';
+    panel.style.left = Math.max(12, left) + 'px';
+    panel.style.top = (flip ? box.top - panel.offsetHeight - 6 : box.bottom + 6) + 'px';
+  }
+  for (const panel of document.querySelectorAll('[data-note-for]')) {
+    const heading = document.getElementById(panel.dataset.noteFor);
+    const button = el('button', 'report-note-trigger', '<span aria-hidden="true">!</span>');
+    button.type = 'button';
+    button.setAttribute('aria-label', panel.getAttribute('aria-label') + '说明');
+    button.setAttribute('aria-expanded', 'false');
+    button.setAttribute('aria-controls', panel.id);
+    button.popoverTargetElement = panel;
+    heading.append(button);
+    document.body.append(panel);
+    let preview = false, timer;
+    const sync = () => {
+      button.hidden = panel.hidden || !panel.textContent.trim();
+      if (panel.matches(opened)) position(panel);
+    };
+    sync();
+    new MutationObserver(sync).observe(panel, {childList:true, attributes:true, attributeFilter:['hidden']});
+    panel.addEventListener('toggle', () => {
+      const visible = panel.matches(opened);
+      button.setAttribute('aria-expanded', String(visible));
+      if (visible) {
+        currentNote = panel;
+        position(panel);
+      } else {
+        if (currentNote === panel) currentNote = null;
+        preview = false;
+      }
+    });
+    button.onpointerenter = event => {
+      clearTimeout(timer);
+      if (event.pointerType !== 'mouse') return;
+      timer = setTimeout(() => {
+        if (!button.matches(':hover') || !button.offsetWidth || $(':popover-open, dialog[open], .multi-filter[open]')) return;
+        panel.showPopover({source:button});
+        preview = true;
+        position(panel);
+      }, 180);
+    };
+    button.onclick = event => {
+      clearTimeout(timer);
+      // First click pins a hover preview. Further clicks use native light dismissal.
+      if (preview && panel.matches(opened)) {
+        event.preventDefault();
+        preview = false;
+      }
+    };
+    panel.onpointerenter = () => clearTimeout(timer);
+    button.onpointerleave = panel.onpointerleave = () => {
+      clearTimeout(timer);
+      if (preview) timer = setTimeout(() => {
+        if (preview && !panel.matches(':focus-within')) panel.hidePopover();
+      }, 160);
+    };
+  }
+  const reposition = () => {
+    if (currentNote?.matches(opened)) position(currentNote);
+  };
+  window.addEventListener('resize', reposition);
+  window.addEventListener('scroll', reposition, {passive:true});
+  document.addEventListener('densitychange', reposition);
+}
+
 function setTopMeta(createdThrough) {
   const parts = [createdThrough ? `建单截止 ${createdThrough}` : '履约数据'];
-  if (lastImportAt) parts.push(`最近导入 ${dt(lastImportAt)}`);
   if (snapshotAt) {
     const snapshot = new Date(snapshotAt).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false});
     parts.push(`云端快照 ${snapshot}（北京时间）`);
@@ -536,6 +615,7 @@ function usesFilterMeta() {
 }
 
 function displayView(v) {
+  $('[data-note-for]:popover-open')?.hidePopover();
   if (VIEW === 'us' && v !== 'us') segmentPath = '';
   VIEW = v;
   $('#reportCacheStatus').hidden = true;
@@ -1272,6 +1352,7 @@ function setComplaintMode(mode) {
   $('#complaintChannelMode').querySelectorAll('[data-mode]').forEach(button =>
     setSwitchChoice(button, button.dataset.mode === mode));
   $('#complaintChannelSummary').hidden = mode === 'mom';
+  $('#complaintMomHelp').hidden = mode !== 'mom';
   $('#complaintMom').hidden = mode !== 'mom';
   if (mode === 'mom') void drawComplaintMom();
 }
@@ -1445,7 +1526,7 @@ function renderComplaintMom(comparison) {
     note.textContent = '当前渠道在比较月份没有可用记录。';
     return;
   }
-  note.textContent = previousReady ? month + ' 对比 ' + previousMonth + ' · 比率下方为负向反馈量 / 发货单量' :
+  note.textContent = previousReady ? month + ' 对比 ' + previousMonth :
     previousMonth + ' 暂无完整数据，先显示 ' + month + ' 的结果。';
   $('#complaintMomBefore').textContent = previousMonth;
   $('#complaintMomAfter').textContent = month;
@@ -1926,6 +2007,7 @@ function showWinitAgeTrend(message = '') {
   $('#winitAgeTrends').hidden = false;
   $('#winitAgeTrendMessage').textContent = message;
   $('#winitAgeTrendMessage').hidden = !message;
+  $('#agePeriodNote').hidden = Boolean(message);
   $('#winitAgeTrendContent').hidden = Boolean(message);
 }
 
@@ -2011,17 +2093,18 @@ async function loadWinitFeesReport(ledgerOnly = false) {
       status.textContent = winitStatusText[data.status] || '暂无费用';
       $('#winitFeeLedger').innerHTML = blankRow(7, '暂无费用明细');
       $('#feeChannelReport').hidden = $('#winitFeeKpis').hidden = $('#winitFeeReport').hidden = $('#winitFeePager').hidden = true;
+      $('#feeScopeNote').replaceChildren();
       winitFeeReport = null;
       winitFeeScope = '';
       return;
     }
     if (ledgerOnly && !Object.hasOwn(data, 'orders')) {
-      status.textContent = winitFeeRangeText(winitFeeReport);
+      status.textContent = feeWarnings(winitFeeReport);
       renderWinitFeeLedger(data);
       return;
     }
     renderWinitFeeSummary(data, scope);
-    status.textContent = winitFeeRangeText(data);
+    status.textContent = feeWarnings(data);
     if (Object.keys(detailParams()).length && data.ledgerVersion) {
       winitFeePage = 1;
       return loadWinitFeesReport(true);
@@ -2104,7 +2187,7 @@ function renderWinitFeeCachedSummary(data, scope, at, source) {
   renderWinitFeeSummary({...data, cachedAt:at, cacheSource:source}, scope);
   $('#winitFeePager').hidden = true;
   $('#winitFeeLedger').innerHTML = blankRow(7, '正在读取实时费用明细…');
-  $('#winitFeeStatus').textContent = `${winitFeeRangeText(data)} · ${source} ${syncTime(new Date(at).toISOString())} · 正在更新`;
+  $('#winitFeeStatus').textContent = [feeWarnings(data), source + ' ' + syncTime(new Date(at).toISOString()), '正在更新'].filter(Boolean).join(' · ');
 }
 
 function feeRetry(host, message, retry) {
@@ -2115,6 +2198,7 @@ function feeRetry(host, message, retry) {
 }
 
 function renderWinitFeeSummary(data, scope) {
+  renderFeeScope(data);
   winitFeeReport = data;
   winitFeeScope = scope;
   fillWinitCurrencies(winitFeeFilters.currency, data.currencies, true);
@@ -2141,13 +2225,26 @@ function defaultFeePath(page, size) {
   return feeReportPath({date_basis:DEFAULT_DATE_BASIS, dimension:'lastmile', currency:'all'}, page, size);
 }
 
-function winitFeeRangeText(data) {
-  if (!data) return '';
+function renderFeeScope(data) {
+  const note = $('#feeScopeNote');
+  const basis = dateBasisLabel[winitFeeFilters.date_basis.value] || '出库时间';
+  const lines = [
+    ['数据更新（北京）', data.feeSnapshotAt && syncTime(data.feeSnapshotAt)],
+    [basis + '（北京）', data.start && data.end && `${data.start} 至 ${data.end}`],
+    ...(data.billingRanges || []).map(r => [feeSourceName(r.source) + '账单', r.first_day + ' 至 ' + r.last_day]),
+    ['折算汇率', data.usdCny && `1 USD = ${data.usdCny} CNY`],
+  ];
+  note.replaceChildren();
+  for (const [label, value] of lines) {
+    if (!value) continue;
+    const row = el('div', 'fee-note-row');
+    row.append(el('span','',esc(label)), el('span','',esc(value)));
+    note.append(row);
+  }
+}
+
+function feeWarnings(data) {
   return [
-    data.feeSnapshotAt && '费用数据更新于 ' + syncTime(data.feeSnapshotAt),
-    data.billingRanges?.map(r => feeSourceName(r.source) + '账单 ' + r.first_day + ' 至 ' + r.last_day).join(' · '),
-    data.start && data.end && `${dateBasisLabel[winitFeeFilters.date_basis.value] || '出库时间'} ${data.start} 至 ${data.end}（北京时间）`,
-    data.usdCny && `1 USD = ${data.usdCny} CNY`,
     data.unconvertedCurrencies?.length && `待设置汇率 ${data.unconvertedCurrencies.join('、')}`,
     !data.billed && data.orders && '当前筛选暂无可关联的费用',
   ].filter(Boolean).join(' · ');
@@ -2214,6 +2311,7 @@ function renderWinitFeeTrends() {
   $('#winitFeeReport').hidden = !winitFeeReport;
   $('#winitFeeTrendTitle').textContent = channel ? `${feeChannelName(channel)} 单均费用趋势` : '履约费用趋势';
   $('#winitFeeTrendContent').hidden = !rows.length;
+  $('#winitFeeTrendNote').hidden = !rows.length;
   $('#winitFeeTrendEmpty').hidden = !!rows.length;
   if (!rows.length) return;
   const charges = data.breakdown.filter(row => row.average != null)
@@ -3850,8 +3948,10 @@ function renderChannelPeriod(data, filters) {
     }
     if (data.snapshotAt) period.push('离线快照');
   }
-  period.push('妥投率按' + TIMING_BASIS[data.basis].start);
-  if (data.timingClockVersion >= 4) period.push('海外仓按发货仓当地日期');
+  const timing = '妥投率按' + TIMING_BASIS[data.basis].start + '起算。' +
+    (data.timingClockVersion >= 4 ? '海外仓按发货仓当地日期计算。工作日模式下，平均用时和 P90 同步扣除周末。' : '');
+  $('#channelComparisonNote').textContent = timing;
+  $('#channelCountryNote').textContent = '仅显示单量达到 200 单的组合。' + timing;
   for (const id of ['channelComparisonPeriod', 'channelCountryPeriod']) {
     const host = document.getElementById(id);
     host.classList.toggle('is-snapshot', Boolean(data.snapshotAt));
@@ -4038,6 +4138,7 @@ function renderChannels(d, filters, path) {
   if (!rows.length) {
     channelTrendRequest++;
     channelTrendData = null;
+    $('#channelTrendNote').hidden = true;
     $('#channelTrendStatus').textContent = '当前筛选没有可比较的渠道。';
     $('#channelTrendData').hidden = true;
   } else if (channelTrendVisible) {
@@ -4352,6 +4453,7 @@ async function loadChannelTrend() {
     channelTrendData = saved?.data || null;
     if (channelTrendData) renderChannelTrend();
     else {
+      $('#channelTrendNote').hidden = true;
       $('#channelTrendData').hidden = true;
       status.textContent = '正在计算渠道各期时效…';
     }
@@ -4376,6 +4478,7 @@ function renderChannelTrend() {
   const host = $('#channelTrendData');
   const status = $('#channelTrendStatus');
   host.hidden = !data.length;
+  $('#channelTrendNote').hidden = !data.length;
   status.textContent = data.length ? '' : '当前渠道在筛选范围内没有数据。';
   if (!data.length) return;
   const month = channelTrendPeriod === 'month';
@@ -7290,6 +7393,7 @@ function setupHubSync() {
 }
 
 run(async function boot() {
+  setupReportNotes();
   setupSegmentedSwitches();
   $('#breadcrumbHome').onclick = event => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
