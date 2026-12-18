@@ -16,13 +16,19 @@
 | 调查与解读 | logistics_triage.investigate、logistics_agent.interpret | 点击调查后读本轮明细，统计仓库、线路与原因，部分场景检索条款。点击解读后由服务端先调查，再把汇总发给模型 |
 | 人工工具 | static/logistics-agent.js、logistics-intel.js | 点击单票核对 WMS 才会复用站点 MCP。查件草稿、知识库和特殊案例目前分别操作 |
 
-## 本地改动
+## 巡检执行记录
 
-在 codex/patrol-workflow 分支复用中枢已有的表格、状态、筛选、按钮及主题。logistics_workflow.step 运行指定函数并记录耗时、规则、返回摘要或跳过原因。记录随快照提交，只有成功保存的巡检有明细。执行失败仍查调度器错误日志。手动调查、模型、WMS 和供应商操作不写进本轮自动巡检记录。
+复用中枢已有的表格、状态、筛选、按钮及主题。logistics_workflow.step 运行指定函数并记录耗时、规则、返回摘要或跳过原因。记录随快照提交，只有成功保存的巡检有明细。执行失败仍查调度器错误日志。手动调查、模型、WMS 和供应商操作不写进本轮自动巡检记录。
 
 logistics_workflow.inquiry_plan 仅供新鲜快照内符合初筛的订单。对命中运输超时的提出 OT 复核，只有断更等迹象时保持暂缓。界面不提供外部写入。SKILLS 是步骤说明表，执行顺序由 collect 和 publish 明确指定。没有动态读取 SKILL.md，没有模型自主调度。
 
-## 下一版建议先做的一条 Skill
+## OT 站内跟进
+
+“OT 待核实”只筛选命中运输超时的查件候选。具备处理预警权限的人员可在单票复核处创建案件。按履约单、出库单和包裹去重，已结案的案件需手动重开。无需新权限。站内案件不改变原预警或承运商状态。
+
+在 OT 案件中可以检索在办、待复核、观察中或已结案的记录，查看仓库渠道对应的 WF 组合产品条款线索，记录依据、跟进、观察 6/24/48 小时、结案和重开。条款匹配仅供人工核实。使用乐观版本检查防止多人覆盖。案件持久化于独立巡检库的 ot_cases 和 ot_events 表。每次巡检检查在办记录，观察到期、数据异常或初筛判断改变时转回待复核。页签数字指待复核案件数，需刷新结果才能读取新一轮状态。只能在站内处理，无外部建单、回调或推送。
+
+## OT 对外接入目标
 
 ### 海外仓尾程超时未妥投（OT）
 
@@ -34,7 +40,7 @@ logistics_workflow.inquiry_plan 仅供新鲜快照内符合初筛的订单。对
 
 ## 拟接入的工作流
 
-依据[万邑通查件 API 修订 254](https://winitlink.feishu.cn/docx/JBqfd9nyjoZRqNxCfFNclLT8nVf?from=from_copylink)。下列持久化和外部动作均待实现。
+依据[万邑通查件 API 修订 254](https://winitlink.feishu.cn/docx/JBqfd9nyjoZRqNxCfFNclLT8nVf?from=from_copylink)。下列对外动作及供应商流水持久化均待实现。
 
 | 环节 | 持久化与失败处理 |
 |---|---|

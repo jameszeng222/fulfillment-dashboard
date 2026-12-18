@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from . import core, logistics_patrol as patrol, ops_assistant, ops_auth, permissions
 from .ops_gateway import GatewayError
 from .sync_center import PERIODS
+from . import logistics_ot as ot
 from .logistics_workflow import step, inquiry_plan
 from . import claim_knowledge, logistics_triage as triage
 from datetime import date
@@ -36,6 +37,10 @@ def publish(db, summary, cases, details, source, stamp):
     summary["signals"] = step(summary.setdefault("trace", []), triage.shortlist,
                               lambda v: f"{sum(c['notify'] for c in v)} 组提示，{sum(not c['notify'] for c in v)} 组观察",
                               summary.get("signals",[]), prior, stamp)
+    summary["otCount"] = sum(ot.qualifies(c) for c in cases.values())
+    if ot.exists(db):
+        step(summary["trace"], ot.follow_up, lambda v: f"复查 {v[0]} 案，{v[1]} 案转待复核",
+             db, cases, summary["issues"], stamp)
     summary.update(version=stamp, source=source,
                    added=len(cases.keys()-old) if previous else None,
                    removed=len(old-cases.keys()) if previous else None)
@@ -95,7 +100,8 @@ def access(request):
 
 
 def latest(db, version=None):
-    db.execute("BEGIN")
+    if not db.in_transaction:
+        db.execute("BEGIN")
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='runs'").fetchone():
         return None
     row = db.execute("SELECT version, body FROM runs ORDER BY version DESC LIMIT 1").fetchone()
@@ -120,6 +126,8 @@ def report(user, version=None):
             data["channels"] = []
             data["restricted"] = True
             data["trace"] = [r for r in data.get("trace", []) if r["skill"] not in ("channels", "signals", "shortlist")]
+        data["pendingOT"] = ot.pending_count(db)
+        data["caseEdit"] = core.can(user,"edit")
         data["ai"] = ops_assistant.can_use(user) and ops_assistant.configured()["ai"]
         data["history"] = [{k:r[k] for k in ("asOf","source","total","urgent","added","removed","inquiries")}
                            for r in (json.loads(row[0]) for row in db.execute(
@@ -140,7 +148,7 @@ def manual(request: Request):
 
 
 @router.get("/cases")
-def cases(request: Request, version: int, mode: Literal["alerts","urgent","new","inquiries","risk","cluster"]="alerts",
+def cases(request: Request, version: int, mode: Literal["alerts","urgent","new","inquiries","ot","risk","cluster"]="alerts",
           cluster: str = Query("",max_length=1024),
           channel: str = Query("", max_length=240), q: str = Query("", max_length=100),
           reason: str = Query("", max_length=80), page: int = Query(1, ge=1, le=100000)):
@@ -156,6 +164,8 @@ def cases(request: Request, version: int, mode: Literal["alerts","urgent","new",
         args.append(channel)
     if mode in ("urgent","new","inquiries"):
         where.append({"urgent":"level='紧急'", "new":"fresh=1", "inquiries":"inquiry=1"}[mode])
+    if mode=="ot":
+        where.append("inquiry=1 AND EXISTS (SELECT 1 FROM json_each(body,'$.rules') WHERE value='transport_timeout')")
     if reason:
         where.append("EXISTS (SELECT 1 FROM json_each(body,'$.labels') WHERE value=?)")
         args.append(reason)
@@ -273,3 +283,62 @@ def exceptions(request:Request,q:str=Query("",max_length=100)):
                 """SELECT no,why,state,recorded FROM exceptions WHERE instr(upper(no),upper(?))
                    OR instr(upper(why),upper(?)) ORDER BY id DESC LIMIT 20""",(q.strip(),q.strip()))]
     return dict(edit=core.can(user,"edit"),rows=rows)
+
+
+class NewOT(BaseModel):
+    version: int
+    no: str = Field(min_length=1,max_length=100)
+
+
+class OTAction(BaseModel):
+    rev: int = Field(ge=1)
+    action: Literal["跟进","观察","结案","重开"]
+    hours: Literal[6,24,48] = 24
+    note: str = Field(min_length=2,max_length=400)
+
+
+def case_editor(request):
+    user=access(request)
+    if not core.can(user,"edit"):
+        raise HTTPException(403,"请由能处理预警的人员维护案件")
+    return user["username"]
+
+
+@router.post("/ot")
+def create_ot(request:Request, body:NewOT):
+    actor=case_editor(request)
+    with closing(store()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        snapshot=latest(db,body.version)
+        if not snapshot or snapshot["stale"] or snapshot["issues"]:
+            raise HTTPException(409,"请先核实同步并重新巡检")
+        result=ot.create(db,body.no,actor,int(time()),body.version)
+        db.commit()
+        return result
+
+
+@router.get("/ot")
+def list_ot(request:Request, state:Literal["在办","待复核","观察中","已结案"]="在办",
+            q:str=Query("",max_length=100), page:int=Query(1,ge=1,le=100000)):
+    access(request)
+    with closing(store()) as db:
+        db.execute("BEGIN")
+        return ot.listing(db,state,q.strip(),page)
+
+
+@router.get("/ot/{ticket}")
+def detail_ot(request:Request,ticket:int):
+    user=access(request)
+    with closing(store()) as db:
+        db.execute("BEGIN")
+        return dict(ot.detail(db,ticket),edit=core.can(user,"edit"))
+
+
+@router.post("/ot/{ticket}")
+def update_ot(request:Request,ticket:int,body:OTAction):
+    actor=case_editor(request)
+    with closing(store()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        result=ot.change(db,ticket,body,actor,int(time()))
+        db.commit()
+        return result

@@ -12,7 +12,7 @@ window.logisticsPatrol = async function(root, api, openOrder) {
     '待核实':'同步或对照期覆盖不足，暂缓比较。','样本不足':'样本不足，继续观察。','平稳':'未达到波动阈值。'};
   let data, mode='risk', channel='', reason='', q='', page=1, seq=0, expanded=false;
   let intel, cluster='';
-  const names={cluster:'集中预警',risk:'渠道风险',alerts:'预警清单',urgent:'紧急预警',inquiries:'查件初筛',new:'本轮新增'};
+  const names={ot:'OT 待核实',cluster:'集中预警',risk:'渠道风险',alerts:'预警清单',urgent:'紧急预警',inquiries:'查件初筛',new:'本轮新增'};
   const buttons = (selector, fn) => root.querySelectorAll(selector).forEach(b => b.onclick=()=>fn(b));
   function change(next, filter='') {
     mode=next; cluster=next==='cluster'?filter:''; channel=next==='cluster'?'':filter; reason=q=''; page=1; render();
@@ -25,7 +25,7 @@ window.logisticsPatrol = async function(root, api, openOrder) {
       if(root.patrolKey!==key || seq!==id) return;
       if(data.empty) {
         root.innerHTML='<div class="card la-box">首次巡检尚未运行。 <button class="btn sm la-go">开始巡检</button></div><div id="laIntel"></div>';
-        window.logisticsIntel($('#laIntel'),api,esc,data,()=>{},{view:'knowledge'});
+        window.logisticsIntel($('#laIntel'),api,esc,data,()=>{},{view:'knowledge'},openOrder);
         $('.la-go').onclick=()=>load(true); return;
       }
       if(data.restricted && mode==='risk') mode='alerts';
@@ -43,7 +43,8 @@ window.logisticsPatrol = async function(root, api, openOrder) {
       ['alerts','待处理履约单',d.total,'全部在办 · 按单去重'],
       ['urgent','含紧急预警',d.urgent,'优先核查退运与派送'],
       ...(!d.restricted?[['risk','需核查渠道',risks.length,d.day+' 出库']]:[]),
-      ['inquiries','万邑通查件候选',d.issues.length||d.stale?null:d.inquiries,'仅供查件复核']
+      ['inquiries','万邑通查件候选',d.issues.length||d.stale?null:d.inquiries,'仅供查件复核'],
+      ...(d.offline?[]:[['ot','OT 待核实',d.issues.length||d.stale?null:d.otCount,'已命中运输超时，可能已建案']])
     ];
     const metrics=cards.map(([id,title,n,hint])=>`<button class="chipstat" title="${esc(hint)}" data-tab="${id}" aria-pressed="${id===mode}">${title} <b>${num(n)}</b></button>`).join('');
     const clock=Object.entries(d.clocks).map(([k,v])=>esc(k)+' '+esc(v)).join('　');
@@ -62,7 +63,7 @@ window.logisticsPatrol = async function(root, api, openOrder) {
     intel=window.logisticsIntel($('#laIntel'),api,esc,d,c=>{
       change(c.mode,c.channel||c.key);
       $('#laMain').scrollIntoView({block:'start'});
-    });
+    },{},openOrder);
     buttons('[data-tab]',b=>change(b.dataset.tab));
     if($('#laRun')) $('#laRun').onclick=()=>load(true);
     if($('#laReload')) $('#laReload').onclick=()=>load();
@@ -100,7 +101,7 @@ window.logisticsPatrol = async function(root, api, openOrder) {
     if($('#laExpand')) $('#laExpand').onclick=()=>{expanded=!expanded;riskTable(risks);};
   }
   function list() {
-    const risk=mode==='risk', inquiry=mode==='inquiries';
+    const risk=mode==='risk', inquiry=mode==='inquiries'||mode==='ot';
     const selected=data.channels.find(r=>r.channel===channel);
     $('#laMain').innerHTML=`<div class="ct table-head"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>${risk?esc(channel)+' · 首扫超时或轨迹缺口':names[mode]}</h2>
       ${risk?'<button class="btn ghost sm" id="laBack">返回渠道</button>':''}</div>
@@ -146,12 +147,25 @@ window.logisticsPatrol = async function(root, api, openOrder) {
     box.innerHTML=`<h3>查件草稿 · 未发送</h3><p>履约单 ${esc(r.no)}　轨迹核验 ${esc(t.checked)}</p>
       ${checks}<textarea aria-label="万邑通查件草稿" rows="6" readonly></textarea>
       <p>索赔前待核实：最新状态、责任产品及条款、申请期限、货值证明、已有案件。未连接供应商提交接口。</p>
+      ${data.caseEdit&&r.plan?.kind==='OT'?'<button class="btn sm" id="laOpenCase">建立或查看 OT 案件</button>':''}
       <button class="btn ghost sm" id="laTerms">核对赔付条款</button>
       <button class="btn ghost sm" id="laSpecial">登记特例</button>
       <button class="btn ghost sm" id="laCopy">复制查件草稿</button>
       <button class="btn ghost sm" id="laClaim">预填索赔材料</button>
       ${data.offline?'':'<button class="btn ghost sm" id="laWms">核对 WMS</button>'}
       <p role="status" id="laVerify"></p>`;
+    if($('#laOpenCase')) $('#laOpenCase').onclick=async e=>{
+      const btn=e.currentTarget, status=$('#laVerify');
+      btn.disabled=true;
+      try{
+        const result=await api(url+'ot',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({version:data.version,no:r.no})});
+        if(!btn.isConnected)return;
+        intel('ot',{id:result.id,no:r.no});
+        $('#laIntel').scrollIntoView({block:'start'});
+      }catch(err){status.textContent=err.message}
+      finally{btn.disabled=false}
+    };
     $('#laTerms').onclick=()=>{
       const wf=(r.route||'').match(/(?:WF|Winit Fulfillment)[-_ ]*(2日达|3日达|5日达|7日达|Ground)/i);
       intel('knowledge',{q:wf?.[1]||r.channel||'',intent:'未妥投丢失',no:r.no});

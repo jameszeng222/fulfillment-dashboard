@@ -1,19 +1,23 @@
 /* Policy documents and exception notes are plain text, never markup or executable instructions. */
-window.logisticsIntel = function(host, api, esc, data, openGroup, initial={}) {
+window.logisticsIntel = function(host, api, esc, data, openGroup, initial={}, openOrder) {
   const url='/api/logistics-agent/';
   const options=values=>values.map(x=>`<option>${esc(x)}</option>`).join('');
   const heading=(title,icon='list')=>`<h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-${icon}"/></svg></span>${title}</h2>`;
   host.innerHTML=`<div class="la-head la-switch"><div class="tabs" aria-label="巡检工作区">
-    <button data-view="focus">重点调查</button><button data-view="trace">执行记录</button>
+    <button data-view="focus">重点调查</button>${data.offline?'':'<button data-view="ot">OT 案件<span class="nav-count" title="待复核" id="otCount"></span></button>'}<button data-view="trace">执行记录</button>
     <button data-view="knowledge">赔付知识库</button><button data-view="special">特殊案例</button></div>
     <small>${data.offline?'本地演示 · 模拟数据':'站内巡检'} · 未向万邑通提交</small></div><div id="laWork"></div>`;
   const work=host.querySelector('#laWork');
+  const count=host.querySelector('#otCount');
+  const pending=n=>{if(count)count.textContent=n?String(n):''};
+  pending(data.pendingOT);
   function tab(name,opts={}) {
     host.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===name)));
     const panel=document.createElement('section');
     panel.className='card table-card';
     work.replaceChildren(panel);
     if(name==='knowledge') library(panel,opts);
+    else if(name==='ot') window.logisticsCases(panel,api,esc,tab,openOrder,opts,pending);
     else if(name==='special') special(panel,opts);
     else if(name==='trace') trace(panel);
     else focus(panel);
