@@ -164,7 +164,7 @@ async def discover_orders(session):
     raise GatewayError(code, message, 403)
 
 
-async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False, partial_review=False, count_only=False, canceled=False, completed=False, delivery_numbers=None):
+async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense=False, partial_review=False, count_only=False, canceled=False, completed=False, delivery_numbers=None, discover_only=False):
     url = required_url("OPS_SITE_MCP_URL")
     key = setting("OPS_SITE_MCP_KEY")
     if not key:
@@ -197,6 +197,8 @@ async def fetch(start, end, lane="created", numbers=None, *, drawer=False, dense
                         if delivery_numbers is not None:
                             return await read_delivery_times(session, delivery_numbers)
                         matched = await discover_orders(session)
+                        if discover_only:
+                            return matched
                         if drawer:
                             return await read_drawer(session, matched, start, end, numbers)
                         return await read_window(session, start, end, lane, numbers, matched, dense=dense, partial_review=partial_review, count_only=count_only, canceled=canceled, completed=completed)
