@@ -1301,15 +1301,15 @@ function qs(o, page, size) {
   return p.toString();
 }
 
-function pager(host, total, page, size, go, {sizes, changeSize} = {}) {
+function pager(host, total, page, size, go, {sizes, changeSize, unit = '条'} = {}) {
   const pages = Math.max(1, Math.ceil(total / size));
-  host.innerHTML = `<span>第 ${page} / ${pages} 页 · 共 ${fmt(total)} 条</span><span class="sp"></span>`;
+  host.innerHTML = `<span>第 ${page} / ${pages} 页 · 共 ${fmt(total)} ${unit}</span><span class="sp"></span>`;
   const mk = (t, p, dis) => { const b = el('button', '', t); b.type = 'button'; b.disabled = dis; b.onclick = () => go(p); return b; };
   if (sizes) {
     const perPage = el('label', 'pager-field', '每页');
     const select = el('select');
     select.setAttribute('aria-label', '每页显示数量');
-    select.replaceChildren(...sizes.map(n => new Option(`${n} 条`, n)));
+    select.replaceChildren(...sizes.map(n => new Option(`${n} ${unit}`, n)));
     select.value = String(size);
     select.onchange = () => changeSize(Number(select.value));
     perPage.append(select);
@@ -3031,7 +3031,7 @@ function setTrackMode(mode) {
   $('#archiveFilters').hidden = !archived;
   $('#alertListTitle').textContent = archived ? '归档列表' : '预警处理清单';
   $('#alertListNote').textContent = archived ? '含出库超过 5 个月的系统自动归档 · 按归档时间从近到远' :
-    '按出库时间从近到远 · 超过 5 个月的异常见归档列表';
+    '同一履约单只计一次，可能同时命中多条预警。';
   $('#alertBatch').hidden = $('#alertSelectColumn').hidden = archived || !ME?.can_edit;
   $('#alertHandlerColumn').hidden = !archived;
   document.querySelectorAll('#trackTabs button').forEach(btn =>
@@ -3449,13 +3449,22 @@ function prepareAlerts() {
   attachFilterPresets(archived ? 'archive' : 'alerts', archived ? '归档列表' : '预警处理', host, refs, {onApply:() => run(loadAlerts)});
 }
 
+function selectedAlertTargets() {
+  return [...$('#alertBody').querySelectorAll('[data-alert-index]:checked')].flatMap(input => {
+    const row = alertRows[Number(input.dataset.alertIndex)];
+    return row.hits.map(hit => alertTarget({...hit, order_no:row.order_no}));
+  });
+}
+
 function refreshSelection() {
   const selected = $('#alertBody').querySelectorAll('[data-alert-index]:checked');
-  $('#selectedAlerts').textContent = selected.length ? `已选 ${selected.length} 条` : '';
+  const count = selectedAlertTargets().length;
+  $('#selectedAlerts').textContent = count ? `已选 ${selected.length} 单 · ${count} 条预警` +
+    (count > 100 ? '（每次最多处理 100 条）' : '') : '';
   $('#selectPage').checked = Boolean(alertRows.length && alertRows.length === selected.length);
   $('#selectPage').indeterminate = selected.length > 0 && selected.length < alertRows.length;
   $('#selectPage').disabled = !ME.can_edit || !alertRows.length;
-  $('#applyBatch').disabled = !ME.can_edit || !selected.length || !$('#batchAction').value;
+  $('#applyBatch').disabled = !ME.can_edit || !selected.length || count > 100 || !$('#batchAction').value;
 }
 
 const alertStyles = {
@@ -3477,6 +3486,12 @@ function trackingAlerts(row) {
   return current + previous || '—';
 }
 
+function alertBadges(hit) {
+  return `<div class="alert-hit"><span class="badge ${levelTone(hit.level)}">${esc(hit.level)}</span>
+    ${statusPill(hit.rule_cn || hit.rule, alertStyle(hit.rule))}
+    <small>${hit.is_main ? '主预警' : '次预警'}${hit.category ? ' · ' + esc(hit.category) : ''}</small></div>`;
+}
+
 async function loadAlerts(page = 1) {
   acceptUpdate();
   const mode = trackMode;
@@ -3484,17 +3499,23 @@ async function loadAlerts(page = 1) {
   await loadMeta();
   if (VIEW !== 'track' || trackMode !== mode) return;
   prepareAlerts();
-  const query = qs({ ...readTimedFilters(AF), view: archived ? 'archive' : 'pending' }, page, alertPageSize[mode]);
+  const query = qs({ ...readTimedFilters(AF), view: archived ? 'archive' : 'pending', by_order: !archived }, page, alertPageSize[mode]);
   const d = await latest('alerts', '/api/alerts?' + query);
   if (!d || VIEW !== 'track' || trackMode !== mode) return;
   if (!d.rows.length && d.total && page > 1) return loadAlerts(Math.ceil(d.total / d.size));
   alertRows = d.rows;
   alertsExportQuery = d.rows.length ? query : '';
   alertPage = d.page;
-  AF._info.textContent = `共 ${fmt(d.total)} 条${archived ? '归档' : '待处理'}`;
+  AF._info.textContent = archived ? `共 ${fmt(d.total)} 条归档` :
+    `${fmt(d.total)} 单待处理 · ${fmt(d.hit_count)} 条预警`;
+  if (!archived) {
+    $('#alertListNote').textContent = `按履约单号去重，其中 ${fmt(d.multi_order_count)} 单命中多条预警。各规则单量有重叠，不能相加。批量操作只处理勾选行中展示的预警。超过 5 个月的异常见归档列表。`;
+  }
   const categories = $('#alertChips');
   const restoreFocus = categories.contains(document.activeElement) ? document.activeElement.dataset.alertRule : '';
-  categories.innerHTML = d.summary.slice(0, 7).map(r => {
+  const totalCard = archived ? '' : `<div class="chipstat alert-category alert-orders tone-green">
+    ${sectionIcon('box', 'green')}<span>异常履约单<b>${fmt(d.total)}</b></span></div>`;
+  categories.innerHTML = totalCard + d.summary.map(r => {
     const [tone, name] = alertStyle(r.rule);
     return `<button type="button" class="chipstat alert-category tone-${tone}" data-alert-rule="${esc(r.rule)}" aria-pressed="${AF.rule.value === r.rule}">
       ${sectionIcon(name, tone)}<span>${esc(r.rule_cn)}<b>${fmt(r.n)}</b></span></button>`;
@@ -3504,20 +3525,20 @@ async function loadAlerts(page = 1) {
     (button || AF.rule).focus({preventScroll: true});
   }
   $('#alertBody').innerHTML = d.rows.length ? d.rows.map((r, index) => `
-    <tr>${archived || !ME.can_edit ? '' : `<td class="check"><input type="checkbox" data-alert-index="${index}" aria-label="选择这条预警"></td>`}
+    <tr>${archived || !ME.can_edit ? '' : `<td class="check"><input type="checkbox" data-alert-index="${index}" aria-label="选择 ${esc(r.order_no)} 的 ${r.hits.length} 条预警"></td>`}
       <td>${orderButton(r.order_no, r.tracking_no)}</td>
       <td class="mono">${esc(r.shipped_at || r.shipped_date || '—')}</td>
       <td>${durationText(r.transport_minutes)}</td>
-      <td><span class="badge ${levelTone(r.level)}">${esc(r.level)}</span> ${statusPill(r.rule_cn, alertStyle(r.rule))}<small class="cell-sub">${r.is_main ? '主预警' : '次预警'} · ${esc(r.category || '—')}</small></td>
+      <td>${(r.hits || [r]).map(alertBadges).join('')}</td>
       <td>${esc(r.current_channel || '—')}</td>
       <td>${esc(r.carrier || '—')}<small class="cell-sub">${esc(r.country || '—')}</small></td>
       <td>${trackBadge(r.track_status, trackingGroups().find(row => row.v === r.track_status)?.t, r.track_sub)}</td>
-      <td>${measure(r.days, ' 天')}</td>
+      <td>${(r.hits || [r]).map(hit => `<div class="alert-hit">${measure(hit.days, ' 天')}</div>`).join('')}</td>
       ${archived ? `<td>${esc(r.handled_by || '—')}<small class="cell-sub">${esc(syncTime(r.handle_at))}</small>
         ${allowedActions().some(([action]) => action === 'archive') ? `<button class="btn ghost sm" type="button" data-undo-archive="${index}">撤销归档</button>` : ''}</td>` : ''}
     </tr>`).join('') : blankRow(archived || ME.can_edit ? 9 : 8, archived ? '没有符合条件的归档记录' : '没有符合条件的待处理预警');
   pager($('#alertPager'), d.total, d.page, d.size, p => run(() => loadAlerts(p)), {
-    sizes: fulfillmentPageSizes, changeSize: size => {
+    unit: archived ? '条' : '单', sizes: fulfillmentPageSizes, changeSize: size => {
       alertPageSize[mode] = size;
       run(() => loadAlerts(1));
     },
@@ -3555,9 +3576,8 @@ async function changeAlerts(action, items) {
 
 async function applyBatch() {
   const action = $('#batchAction').value;
-  const items = [...$('#alertBody').querySelectorAll('[data-alert-index]:checked')]
-    .map(input => alertTarget(alertRows[Number(input.dataset.alertIndex)]));
-  if (!action || !items.length) return;
+  const items = selectedAlertTargets();
+  if (!action || !items.length || items.length > 100) return;
   $('#applyBatch').disabled = true;
   try {
     await changeAlerts(action, items);

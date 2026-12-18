@@ -140,6 +140,49 @@ class RoleCapabilityTests(unittest.TestCase):
                      "/api/regional-analysis?detail=attainment"):
             self.assertEqual(Browser().request(path)[0], 401, path)
 
+    def test_pending_order_page_groups_only_visible_hits_before_paging_and_export(self):
+        self.enterContext(patch("app.api._with_transport_times"))
+        with core.ops() as db:
+            db.execute("UPDATE alerts SET level='高', days=7, is_main=0")
+            db.executemany("""INSERT INTO alerts(order_no,rule,rule_cn,tracking_no,shipped_date,days,level,is_main)
+                              VALUES ('A',?,?,?,'2026-11-15',2,'紧急',1)""",
+                           [("no_update", "物流断更", "=TEST()"), ("old", "历史", "=TEST()")])
+            db.execute("INSERT INTO alert_state(order_no,rule,status,updated_at) VALUES ('A','old','archived','2026-11-16')")
+        query = "?by_order=true&month=2026-11&size=1&sort=order"
+
+        def page(extra=""):
+            status, _, body = self.request("viewer", "/api/alerts" + query + extra)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+
+        first = page()
+        self.assertEqual((first["total"], first["hit_count"], first["multi_order_count"]), (2, 3, 1))
+        self.assertEqual(sum(r["n"] for r in first["summary"]), 3)
+        self.assertEqual([h["rule"] for h in first["rows"][0]["hits"]], ["no_update", "sample"])
+        self.assertEqual(page("&page=2")["rows"][0]["order_no"], "B")
+        self.assertEqual(page("&page=3")["rows"], [])
+        self.assertEqual(page("&main_only=true")["total"], 1)
+        self.assertEqual(page("&rule=missing")["hit_count"], 0)
+        self.assertNotIn("hits", page("&view=archive")["rows"][0])
+        path = "/api/exports/alerts" + query
+        self.assertEqual(self.request("viewer", path, "POST")[0], 403)
+        rows = exported(self.request("cs", path, "POST")[2])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["预警"], "物流断更 / 测试预警")
+        self.assertEqual(rows[0]["级别"], "紧急 / 高")
+        self.assertEqual(rows[0]["异常持续天数"], "2.0 / 7.0")
+        self.assertEqual(exported(self.request("cs", path + "&page=2", "POST")[2])[0]["履约单号"], "B")
+        filtered = page("&rule=no_update")
+        self.assertEqual((filtered["total"], filtered["hit_count"]), (1, 1))
+        items = [{"order_no": r["order_no"], "rule": h["rule"]} for r in filtered["rows"] for h in r["hits"]]
+        status, _, _ = self.request("cs", "/api/alerts/batch", "POST", {"action": "resolve", "items": items})
+        self.assertEqual(status, 200)
+        self.assertEqual(page()["hit_count"], 2)
+        self.assertEqual(page()["rows"][0]["rule"], "sample")
+        self.assertEqual(page()["multi_order_count"], 0)
+        self.assertEqual(page("&main_only=true")["total"], 0)
+        self.assertEqual(page("&rule=no_update")["total"], 0)
+
     def test_alert_exports_are_paged_audited_and_share_a_site_cap(self):
         path = "/api/exports/alerts?month=2026-11&size=1&sort=order"
         with patch.object(exports, "MAX_DETAIL_SCOPE", 1):

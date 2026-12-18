@@ -582,6 +582,31 @@ def _with_transport_times(rows):
         row["transport_minutes"] = times.get(row["order_no"])
 
 
+def _pending_order_page(db, scope, args, fields, shipped, sort, size, offset):
+    # Page the filtered order keys first. A rule outside the filter must never
+    # become a batch target or appear in the page export.
+    ordering = {
+        "days": "max(a.days) DESC, ",
+        "level": "min(CASE a.level WHEN '紧急' THEN 0 WHEN '高' THEN 1 ELSE 2 END), max(a.days) DESC, ",
+        "order": "",
+    }.get(sort, f"max({shipped}) DESC NULLS LAST, ")
+    keys = [r[0] for r in db.execute(
+        f"SELECT a.order_no {scope} GROUP BY a.order_no ORDER BY {ordering}a.order_no LIMIT ? OFFSET ?",
+        [*args, size, offset])]
+    if not keys:
+        return []
+    placeholders = ",".join("?" * len(keys))
+    orders = {}
+    for hit in db.execute(f"SELECT {fields} {scope} AND a.order_no IN ({placeholders}) "
+                          "ORDER BY a.order_no, a.is_main DESC, a.rule", [*args, *keys]):
+        key = hit["order_no"]
+        if key not in orders:
+            orders[key] = {**hit, "hits": []}
+        orders[key]["hits"].append({k: hit[k] for k in (
+            "rule", "rule_cn", "level", "is_main", "days", "category", "first_seen_at", "handle_at")})
+    return [orders[key] for key in keys]
+
+
 @router.get("/alerts")
 @router.post("/exports/alerts", response_class=Response)
 def list_alerts(request: Request, tracks: bool = False,
@@ -590,6 +615,7 @@ def list_alerts(request: Request, tracks: bool = False,
                 q: str = "", wh: str = "", pf: str = "", cr: str = "", cn: str = "",
                 month: str = "", sort: str = "shipped", start: str = "", end: str = "",
                 main_only: bool = False, channel: str = "", lastmile: str = "", week: str = "",
+                by_order: bool = False,
                 channel_group: str = "",
                 tstat: str = "", sub: str = "",
                 date_basis: DateBasis = DEFAULT_DATE_BASIS,
@@ -685,21 +711,38 @@ def list_alerts(request: Request, tracks: bool = False,
         order_by = ordering.get(sort, default_sort) + ", a.order_no, a.rule"
         shipped_column = "" if has_timestamp else ", NULL AS shipped_at"
         channel_column = "" if has_channel else ", NULL AS current_channel"
-        total = o.execute(f"SELECT count(*) {base}{where}", a).fetchone()[0]
+        grouped = pending and by_order
+        scope = base + where
+        # Totals, the selected page and rule counts must see the same sync snapshot.
+        o.execute("BEGIN")
+        if grouped:
+            total, hit_count, multiple = o.execute(
+                f"SELECT count(*), coalesce(sum(n),0), count(*) FILTER (WHERE n>1) "
+                f"FROM (SELECT count(*) n {scope} GROUP BY a.order_no)", a).fetchone()
+        else:
+            total = o.execute(f"SELECT count(*) {scope}", a).fetchone()[0]
         if actor and total > exports.MAX_DETAIL_SCOPE:
             raise exports.outside_detail_scope()
         fields = ("a.order_no,a.tracking_no,a.rule_cn,a.shipped_date,a.level,a.carrier,a.days,a.handle_at,a.last_mile,a.country,a.track_status,a.track_sub"
                   + (",a.shipped_at" if has_timestamp else "") + (",a.current_channel" if has_channel else "")) if actor else "a.*"
-        rows = [dict(r) for r in o.execute(
-            f"SELECT {fields}{shipped_column}{channel_column} "
-            f"{base}{where} ORDER BY {order_by} LIMIT ? OFFSET ?", a + [size, off]).fetchall()]
+        fields += shipped_column + channel_column
+        if grouped:
+            if actor:
+                fields += ",a.rule,a.is_main,a.category,a.first_seen_at"
+            rows = _pending_order_page(o, scope, a, fields, shipped, sort, size, off)
+        else:
+            rows = [dict(r) for r in o.execute(
+                f"SELECT {fields} {scope} ORDER BY {order_by} LIMIT ? OFFSET ?", a + [size, off])]
         summ = [] if actor else [dict(r) for r in o.execute(
             f"SELECT a.rule, a.rule_cn, a.level, count(*) n {base}{where} GROUP BY 1,2,3 ORDER BY n DESC",
             a).fetchall()]
     _with_transport_times(rows)
     if actor:
         return exports.alerts_download(actor, rows, pending=pending, tracks=tracks)
-    return {"total": total, "page": page, "size": size, "rows": rows, "summary": summ}
+    result = {"total": total, "page": page, "size": size, "rows": rows, "summary": summ}
+    if grouped:
+        result.update(hit_count=int(hit_count), multi_order_count=multiple)
+    return result
 
 
 class AlertTarget(BaseModel):
