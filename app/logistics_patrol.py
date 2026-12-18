@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import sqlite3
 
-from app import alert_history, core, pages_api, waybill
+from app import alert_history, core, pages_api, waybill, logistics_triage
 
 BJ = timezone(timedelta(hours=8))
 MIN_SAMPLE, MIN_BASE, DROP = 30, 90, 10
@@ -190,6 +190,7 @@ def collect(db, con, now):
                    total=len(cases), urgent=sum(c["level"]=="紧急" for c in cases.values()),
                    inquiries=sum("inquiry" in c for c in cases.values()),
                    reasons=dict(Counter(name for c in cases.values() for name in c["labels"]).most_common()))
+    summary['signals'] = logistics_triage.signals(db, now, summary, cases, details)
     return summary, cases, details
 
 

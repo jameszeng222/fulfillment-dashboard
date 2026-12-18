@@ -52,3 +52,25 @@
 @media(prefers-color-scheme:dark) {
   [data-theme=dark] #logisticsPatrol {--la-brand:#5dd3be}
 }
+
+
+#logisticsPatrol .la-switch button[aria-pressed=true]{background:var(--la-t);color:var(--la-bg)}
+#logisticsPatrol .la-focus {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr));gap:12px}
+#logisticsPatrol .la-focus article {border:1px solid var(--la-line);border-radius:12px;padding:16px 19px;background:var(--la-bg);display:flex;flex-direction:column;align-items:stretch}
+#logisticsPatrol .la-focus article>div{display:flex;justify-content:space-between;align-items:center}
+#logisticsPatrol .la-focus article h3{margin-bottom:0}
+#logisticsPatrol .la-focus small{margin-bottom:14px}
+#logisticsPatrol .la-focus footer{margin-top:auto}
+#logisticsPatrol .la-focus footer button:first-child{color:var(--la-brand)}
+#logisticsPatrol .la-explain{font-size:13px;padding:10px 0;color:var(--la-m)}
+#logisticsPatrol .la-analysis:not([hidden]){border-left:3px solid var(--la-brand);padding:14px 16px;margin-top:10px;background:var(--la-bg)}
+#logisticsPatrol .la-source{border-bottom:1px solid var(--la-line);padding:12px 0}
+#logisticsPatrol .la-source summary{white-space:pre-line}
+#logisticsPatrol .la-field{display:grid;grid-template-columns:minmax(110px,18%) auto;gap:10px;padding:7px;border-top:1px solid var(--la-line);white-space:pre-line;overflow-wrap:anywhere}
+#logisticsPatrol .la-green{color:var(--la-brand);font-weight:650}
+#logisticsPatrol .la-examples button{font-size:13px;margin:3px 0}
+#logisticsPatrol .la-search{align-items:center}
+#logisticsPatrol form[hidden]{display:none!important}
+#logisticsPatrol .la-box{scroll-margin:90px}
+#laIntel{scroll-margin:90px}
+#laDraft button{margin-top:6px}

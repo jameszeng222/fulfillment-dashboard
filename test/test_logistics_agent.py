@@ -147,3 +147,62 @@ class PatrolTests(unittest.TestCase):
             self.assertNotIn("DHL",str(chat.call_args))
         self.user["rights"]=[]
         self.assertEqual(self.client.get(self.base+"brief").status_code,403)
+
+
+    def test_selective_focus_and_investigation(self):
+        for i in range(6):
+            self.db.execute("""INSERT INTO alerts(order_no,rule,rule_cn,warehouse,current_channel,
+                         first_seen_at,level) VALUES(?,'returning','退运','WH','DEMO',?,'紧急')""",
+                            (f"T{i}",self.now.isoformat()))
+        self.db.commit()
+        agent.run()
+        data=agent.report(self.user)
+        self.assertEqual(len(data["focus"]),3)
+        i=next(i for i,c in enumerate(data["focus"]) if c["mode"]=="cluster")
+        self.assertEqual(data["focus"][i]["count"],6)
+        version=data["version"]
+        result=self.client.get(self.base+f"investigate?version={version}&index={i}").json()
+        self.assertEqual(result["breakdown"],[dict(wh="WH",route="DEMO",n=6)])
+        response=self.client.get(self.base+"cases",params=dict(mode="cluster",version=version,
+                                 cluster=data["focus"][i]["key"])).json()
+        self.assertEqual(response["total"],6)
+        with patch.object(agent,"time",return_value=version+1800):
+            agent.run()
+        self.assertFalse(any(c["notify"] for c in agent.report(self.user)["focus"]))
+        self.db.execute("UPDATE hub_progress SET state='failed' WHERE job='track17'")
+        self.db.commit()
+        with patch.object(agent,"time",return_value=version+3600):
+            agent.run()
+        self.assertEqual([x["mode"] for x in agent.report(self.user)["focus"]],["health"])
+
+    def test_case_feedback_separate_from_policy(self):
+        with closing(duckdb.connect(str(core.DUCK_DB))) as con:
+            con.execute("CREATE TABLE fct_order AS SELECT 履约单号 FROM fct_analytics")
+        url=self.base+"exceptions"
+        note=dict(no="A",why="书面回复待查",status="待争取")
+        self.assertEqual(self.client.post(url,json=note,headers=self.headers).status_code,403)
+        self.user["rights"].append("edit")
+        self.assertEqual(self.client.post(url,json=note,headers=self.headers).status_code,200)
+        self.assertEqual(self.client.get(url+"?q=书面").json()["rows"][0]["no"],"A")
+        self.assertEqual(self.client.get(self.base+"knowledge").status_code,503)
+
+    def test_retrieval_and_date_anchor(self):
+        import json
+        from datetime import date
+        from app import claim_knowledge as kb
+        data=dict(source="example",sha256="abc",schema=1,records=[
+            dict(kind="组合",sheet="组合产品",row=6,fields={
+              "产品":["WF5日达","B6"],"地区":["US","A5"],"妥投未收到":["GOFO 需查件","G5"],
+              "未妥投丢失":["有Ascan后11-45天内提交代客索赔申请","E6"]}),
+            dict(kind="指定",sheet="指定产品",row=11,fields={
+              "地区":["DE","A3"],"产品":["DHL","B11"],"未妥投丢失":["附条件，不试算","E11"]})])
+        path=core.OPS_DB.with_name("winit-claims.json")
+        path.write_text(json.dumps(data),encoding="utf8")
+        r=self.client.get(self.base+"knowledge",params={"q":"美国 WF5日达 妥投未收到"}).json()
+        self.assertEqual(r["rows"][0]["clause"],"GOFO 需查件")
+        self.assertNotIn("window",r["rows"][0])
+        r=kb.lookup(data,"美国 5日达 丢件",anchor=date(2026,12,1))
+        self.assertEqual(r["rows"][0]["window"],["2026-12-12","2027-01-15"])
+        self.assertEqual(kb.lookup(data,"德国 5日达 丢件")["total"],0)
+        self.assertEqual(kb.lookup(data,"不存在的产品")["rows"],[])
+        self.assertNotIn("window",kb.lookup(data,"德国 DHL 丢件",anchor=date.today())["rows"][0])

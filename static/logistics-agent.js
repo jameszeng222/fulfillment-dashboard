@@ -11,10 +11,11 @@ window.logisticsPatrol = async function(root, api, openOrder) {
     '首扫待核':'两个周期均无有效首扫，核对该产品是否返回首扫节点。',
     '待核实':'同步或对照期覆盖不足，暂缓比较。','样本不足':'样本不足，继续观察。','平稳':'未达到波动阈值。'};
   let data, mode='risk', channel='', reason='', q='', page=1, seq=0, expanded=false;
-  const names={risk:'渠道风险',alerts:'预警清单',urgent:'紧急预警',inquiries:'索赔初筛',new:'本轮新增'};
+  let intel, cluster='';
+  const names={cluster:'集中预警',risk:'渠道风险',alerts:'预警清单',urgent:'紧急预警',inquiries:'索赔初筛',new:'本轮新增'};
   const buttons = (selector, fn) => root.querySelectorAll(selector).forEach(b => b.onclick=()=>fn(b));
   function change(next, filter='') {
-    mode=next; channel=filter; reason=q=''; page=1; render();
+    mode=next; cluster=next==='cluster'?filter:''; channel=next==='cluster'?'':filter; reason=q=''; page=1; render();
   }
   async function load(refresh=false) {
     const id=++seq;
@@ -23,7 +24,8 @@ window.logisticsPatrol = async function(root, api, openOrder) {
       data=await api(url+(refresh?'run':'brief'),refresh?{method:'POST'}:{});
       if(root.patrolKey!==key || seq!==id) return;
       if(data.empty) {
-        root.innerHTML='<div class="la-box">首次巡检尚未运行。 <button class="la-go">开始巡检</button></div>';
+        root.innerHTML='<div class="la-box">首次巡检尚未运行。 <button class="la-go">开始巡检</button></div><div id="laIntel"></div>';
+        window.logisticsIntel($('#laIntel'),api,esc,data,()=>{},{view:'knowledge'});
         $('.la-go').onclick=()=>load(true); return;
       }
       if(data.restricted && mode==='risk') mode='alerts';
@@ -52,11 +54,16 @@ window.logisticsPatrol = async function(root, api, openOrder) {
       ${d.offline?'':'<button id="laReload">读取最新</button> <button class="la-go" id="laRun">立即巡检</button>'}</div></div>
       <div id="laAnswer" hidden></div>
       ${d.stale||d.issues.length?`<div class="la-warn">${d.stale?'结果已超过 1 小时，请重新巡检。':''}${esc(d.issues.join(' · '))}　暂缓使用查件草稿。</div>`:''}
+      <div id="laIntel"></div>
       <div class="la-metrics">${metrics}</div>
       <div class="la-meta"><details><summary>同步与运行记录</summary><p>${clock}</p>
       ${(d.history||[]).map(h=>`<p>${esc(h.asOf)} · ${esc(h.source)} · 在办 ${num(h.total)} · 紧急 ${num(h.urgent)} · 新增 ${num(h.added)} · 移出 ${num(h.removed)}</p>`).join('')}</details>
       ${d.added!=null?`<button data-tab="new">本轮新增 ${num(d.added)} 单</button> <span>移出待办 ${num(d.removed)} 单</span>`:'<span>首次巡检建立基线</span>'}</div>
       <div class="la-box" id="laMain"></div>`;
+    intel=window.logisticsIntel($('#laIntel'),api,esc,d,c=>{
+      change(c.mode,c.channel||c.key);
+      $('#laMain').scrollIntoView({block:'start'});
+    });
     buttons('[data-tab]',b=>change(b.dataset.tab));
     if($('#laRun')) $('#laRun').onclick=()=>load(true);
     if($('#laReload')) $('#laReload').onclick=()=>load();
@@ -106,14 +113,14 @@ window.logisticsPatrol = async function(root, api, openOrder) {
       <div id="laRows" role="status"></div>`;
     if($('#laBack')) $('#laBack').onclick=()=>change('risk');
     $('.la-search').onsubmit=e=>{e.preventDefault();q=$('input').value;reason=$('select')?.value||'';page=1;fetchRows();};
-    $('#laClear').onclick=()=>change(mode,channel);
+    $('#laClear').onclick=()=>change(mode,cluster||channel);
     fetchRows();
   }
   async function fetchRows() {
     const id=++seq, el=$('#laRows');
     el.textContent='正在读取明细…';
     try {
-      const args=new URLSearchParams({version:data.version,mode,channel,reason,q,page});
+      const args=new URLSearchParams({version:data.version,mode,cluster,channel,reason,q,page});
       const {total,rows}=await api(url+'cases?'+args);
       if(seq!==id || root.patrolKey!==key) return;
       el.innerHTML=`<div class="la-scroll"><table><thead><tr><th>履约单</th><th>仓库 / 线路</th><th>核查原因</th><th>下一步</th></tr></thead>
@@ -138,10 +145,18 @@ window.logisticsPatrol = async function(root, api, openOrder) {
     box.innerHTML=`<h3>查件草稿 · 未发送</h3><p>履约单 ${esc(r.no)}　轨迹核验 ${esc(t.checked)}</p>
       <textarea aria-label="万邑通查件草稿" rows="6" readonly></textarea>
       <p>索赔前待核实：最新状态、责任产品及条款、申请期限、货值证明、已有案件。未连接供应商提交接口。</p>
+      <button id="laTerms">核对赔付条款</button>
+      <button id="laSpecial">登记特例</button>
       <button id="laCopy">复制查件草稿</button>
       <button id="laClaim">预填索赔材料</button>
       ${data.offline?'':'<button id="laWms">核对 WMS</button>'}
       <p role="status" id="laVerify"></p>`;
+    $('#laTerms').onclick=()=>{
+      const wf=(r.route||'').match(/(?:WF|Winit Fulfillment)[-_ ]*(2日达|3日达|5日达|7日达|Ground)/i);
+      intel('knowledge',{q:wf?.[1]||r.channel||'',intent:'未妥投丢失',no:r.no});
+      $('#laIntel').scrollIntoView({block:'start'});
+    };
+    $('#laSpecial').onclick=()=>{intel('special',{no:r.no});$('#laIntel').scrollIntoView({block:'start'});};
     const field=$('#laDraft textarea');field.value=text;
     const claim=`索赔核查表（内部草稿，未申请）\n履约单 ${r.no}　仓库 ${r.wh}　渠道 ${r.route}\n万邑通出库单 ${t.outbound}　包裹 ${t.package}　运单 ${r.number}\n签出 ${r.shipped||'待补'}　最后节点 ${t.lastEvent}（北京时间） · ${t.stage}\n异常线索 ${r.labels.join('、')}　核验时间 ${t.checked}\n待补：查件受理号及回复、责任产品与事由、合同依据及截止日、订单和货值证明、金额及币种、重复申请核查。\n正式提交接口未接入。`;
     $('#laClaim').onclick=e=>{
