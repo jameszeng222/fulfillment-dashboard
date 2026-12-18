@@ -223,6 +223,11 @@ def alerts_download(user, rows, *, pending, tracks=False):
               ("履约出库时间（北京时间）", lambda row: row.get("shipped_at") or row.get("shipped_date")),
               ("级别", "level"), ("运输时间", lambda row: duration(row.get("transport_minutes"))),
               ("当前物流渠道", "current_channel"), ("后台物流商", "carrier"), ("异常持续天数", "days")]
+    # Keep multiple alerts in the same order as the on-screen badges.
+    for row in rows:
+        if len(row.get("hits", [])) > 1:
+            for field in ("rule_cn", "level", "days"):
+                row[field] = " / ".join(str(h[field]) if h[field] is not None else "—" for h in row["hits"])
     enrich(rows, alerts=True)
     fields += LOGISTICS
     if not pending:

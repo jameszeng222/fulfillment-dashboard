@@ -1712,6 +1712,12 @@ button, input, select { accent-color: var(--brand); }
   background: var(--tone-surface); color: var(--tone); border-color: color-mix(in srgb,var(--tone) 42%,var(--line));
 }
 #alertChips .alert-category b { font-size: 18px; }
+#alertChips .alert-orders, #alertChips .alert-orders:hover {
+  cursor: default; background: var(--selection); border-color: var(--brand); color: var(--brand);
+}
+#alertBody .alert-hit { display:flex; align-items:center; gap:6px; white-space:nowrap; min-height:28px; }
+#alertBody .alert-hit + .alert-hit { margin-top:4px; }
+#alertBody .alert-hit small { color:var(--ink3); font-size:12px; }
 .source-list div, .regional-segment-row, .rule, .trajectory-rule, .track-analysis-group,
 .track-analysis-row, .track-analysis-reading, .track-analysis-metrics > div { border: 0; background: transparent; }
 .source-list div:not(:last-child), .regional-segment-row, .rule:not(:last-child) { border-bottom: 1px solid var(--line-soft); }
