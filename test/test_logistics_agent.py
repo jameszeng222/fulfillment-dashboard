@@ -179,7 +179,7 @@ class PatrolTests(unittest.TestCase):
         agent.run()
         d = agent.report(self.user)
         self.assertEqual([r["skill"] for r in d["trace"]],
-                         ["health","pending","channels","qualify","signals","shortlist"])
+                         ["health","pending","channels","qualify","signals","shortlist","execute"])
         self.assertTrue(all(not r["skipped"] and r["ms"] >= 0 for r in d["trace"]))
         self.assertNotIn("ABC123", str(d["trace"]))
         self.assertEqual([r["skill"] for r in agent.report(dict(self.user, rights=["track"]))["trace"]],
@@ -207,6 +207,75 @@ class PatrolTests(unittest.TestCase):
             agent.run()
         item=self.client.get(url.replace(str(d["version"]),str(d["version"]+100))).json()["rows"][0]
         self.assertIsNone(item["plan"]["kind"])
+
+    def ask(self, text, **ctx):
+        r=self.client.post(self.base+"ask",json=dict(question=text,**ctx),headers=self.headers)
+        self.assertEqual(r.status_code,200,r.text)
+        return r.json()
+
+    def test_fast_chat_and_materials(self):
+        agent.run()
+        with patch.object(ops_assistant,"models",side_effect=AssertionError):
+            self.assertIn("20.0",self.ask("DHL为什么变慢了")["text"])
+            self.assertIn("USPS",self.ask("调查第一条")["text"])
+            self.assertIn("WH",self.ask("哪个仓库",channel="DHL")["text"])
+            self.assertIn("OT",self.ask("调查这单",order="A")["text"])
+            drafts=self.ask("索赔草稿")["drafts"]
+            self.assertEqual(len(drafts),1)
+            self.assertIn("未提交",drafts[0]["text"])
+            self.assertIn("没有提交",self.ask("帮我自动索赔")["text"])
+            self.assertIn("复用",self.ask("立即巡检")["text"])
+            self.assertEqual(self.client.get(self.base+"ot").json()["total"],0)
+        self.assertEqual(self.client.post(self.base+"ask",json={"question":"监控 DHL"}).status_code,403)
+
+    def test_personal_watch_and_news(self):
+        agent.run()
+        v=agent.report(self.user)["version"]
+        news=lambda:self.client.get(self.base+"news").json()
+        start=news()
+        self.assertEqual(start["unread"],2)
+        self.assertIn("监控",self.ask("监控 DHL")["text"])
+        self.ask("监控 DHL")
+        self.assertIn("上网放缓",self.ask("我的任务")["text"])
+        self.assertEqual(self.client.post(self.base+"seen?last="+str(start["last"]),headers=self.headers).json()["unread"],0)
+        self.user["username"]="other"
+        self.assertNotIn("上网放缓",self.ask("我的任务")["text"])
+        self.assertEqual(news()["unread"],2)
+        self.user["username"]="agent-test"
+        with patch.object(agent,"time",return_value=v+100):
+            agent.run()
+        self.assertEqual(news()["unread"],0)
+        with closing(duckdb.connect(str(core.DUCK_DB))) as con:
+            con.execute("UPDATE fct_analytics SET analytics_online=签出时间 WHERE C端承运商='DHL'")
+        with patch.object(agent,"time",return_value=v+200):
+            agent.run()
+        self.assertEqual(news()["unread"],1)
+        self.assertIn("平稳",news()["events"][0]["note"])
+        self.user["rights"]=["track"]
+        self.assertEqual(news()["events"],[])
+        self.assertIn("权限",self.ask("监控 DHL")["text"])
+        self.assertIn("在办",self.ask("今日风险")["text"])
+        self.assertIn("OT",self.ask("调查这单",order="A")["text"])
+        self.user["rights"].append("channels")
+        self.assertIn("已停止",self.ask("取消监控 DHL")["text"])
+
+    def test_duty_skips_unreliable_data(self):
+        self.db.execute("UPDATE hub_progress SET state='failed' WHERE job='track17'")
+        self.db.commit()
+        agent.run()
+        self.assertNotIn("drafts",self.ask("索赔草稿"))
+        self.assertIn("未创建",self.ask("监控 DHL")["text"])
+        self.assertEqual(self.client.get(self.base+"news").json()["unread"],1)
+
+    def test_complex_chat_is_readonly(self):
+        agent.run()
+        with (patch.object(ops_assistant,"configured",return_value={"ai":True}),
+              patch.object(ops_assistant,"models",return_value=[{"id":"test"}]),
+              patch.object(ops_assistant,"chat",return_value=("建议逐笔查证","chat")) as model):
+            self.assertIn("逐笔",self.ask("帮我分析优先级")["text"])
+            self.assertNotIn("ABC123",str(model.call_args))
+            self.ask("联系方式 123456789")
+            self.assertEqual(model.call_count,1)
 
     def open_ot(self):
         self.user["rights"].append("edit")

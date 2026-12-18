@@ -3,16 +3,10 @@ window.logisticsIntel = function(host, api, esc, data, openGroup, initial={}, op
   const url='/api/logistics-agent/';
   const options=values=>values.map(x=>`<option>${esc(x)}</option>`).join('');
   const heading=(title,icon='list')=>`<h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-${icon}"/></svg></span>${title}</h2>`;
-  host.innerHTML=`<div class="la-head la-switch"><div class="tabs" aria-label="巡检工作区">
-    <button data-view="focus">重点调查</button>${data.offline?'':'<button data-view="ot">OT 案件<span class="nav-count" title="待复核" id="otCount"></span></button>'}<button data-view="trace">执行记录</button>
-    <button data-view="knowledge">赔付知识库</button><button data-view="special">特殊案例</button></div>
-    <small>${data.offline?'本地演示 · 模拟数据':'站内巡检'} · 未向万邑通提交</small></div><div id="laWork"></div>`;
+  host.innerHTML='<div id="laWork"></div>';
   const work=host.querySelector('#laWork');
-  const count=host.querySelector('#otCount');
-  const pending=n=>{if(count)count.textContent=n?String(n):''};
-  pending(data.pendingOT);
+  const pending=n=>{data.pendingOT=n};
   function tab(name,opts={}) {
-    host.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===name)));
     const panel=document.createElement('section');
     panel.className='card table-card';
     work.replaceChildren(panel);
@@ -22,7 +16,6 @@ window.logisticsIntel = function(host, api, esc, data, openGroup, initial={}, op
     else if(name==='trace') trace(panel);
     else focus(panel);
   }
-  host.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>tab(b.dataset.view));
   function trace(panel){
     panel.innerHTML=`<div class="ct table-head">${heading('本轮执行记录','layers')}
       <span class="tip">${esc(data.source)} · ${esc(data.asOf)} · 仅记录已保存的巡检</span></div>
@@ -31,7 +24,7 @@ window.logisticsIntel = function(host, api, esc, data, openGroup, initial={}, op
       <td class="la-wrap">${v.skipped?'<span class="badge h">跳过</span> ':''}${esc(v.result)}</td><td class="la-wrap">${esc(v.rule)}</td><td>${v.skipped?'—':esc(v.ms)+' ms'}</td></tr>`).join('')||
       '<tr><td colspan="5">本轮没有步骤记录，请在下一轮巡检后查看。</td></tr>'}</tbody></table></div>
       <div class="la-analysis"><b>按需调用</b><p>调查原因会读取本轮明细并按仓库和线路统计。核对 WMS 需要打开具体履约单。AI 解读只分析汇总。</p>
-      <small>本轮没有执行供应商写入。查件申请、事件回调及理赔提交尚未接入。</small></div>`;
+      <small>未执行供应商写入。查件申请、事件回调及理赔提交尚未接入。</small></div>`;
   }
   function focus(panel) {
     const cards=data.focus||[];
