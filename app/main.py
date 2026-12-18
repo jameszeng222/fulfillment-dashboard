@@ -47,6 +47,7 @@ def tracked(dispatch):
     if dispatch.__module__.endswith("winit_sync") or dispatch.__module__.endswith("yunexpress"):
         return False
     return True
+from . import logistics_agent
 from .api import router
 from .pages_api import router as pages_router
 from .tracking_sync import router as tracking_sync_router
@@ -97,6 +98,7 @@ app.include_router(complaints.router, dependencies=[Depends(report_gate('complai
 
 app.include_router(ops_auth.router)
 app.include_router(ops_assistant.router)
+app.include_router(logistics_agent.router)
 app.include_router(permissions.router)
 app.include_router(carrier_import_router)
 app.include_router(wms_fulfillment_router, dependencies=[Depends(permissions.module_gate)])

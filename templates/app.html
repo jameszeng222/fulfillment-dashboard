@@ -7,6 +7,7 @@
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
 <link rel="stylesheet" href="/static/app.css?v=hub-fee-filters-1217">
+<link rel="stylesheet" href="/static/logistics-agent.css?v=1">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -211,7 +212,9 @@
           <button type="button" class="tab-toned tone-warn" data-mode="alerts" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-alert"/></svg>预警处理 <span class="nav-count" id="alertTabCount"></span></button>
           <button type="button" class="tab-toned tone-violet" data-mode="archive" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg>归档列表</button>
           <button type="button" class="tab-toned tone-warn" data-mode="special-tracking" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-alert"/></svg>特殊轨迹监控</button>
+          <button type="button" class="tab-toned tone-cyan" data-mode="patrol" hidden aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg>物流 Agent</button>
         </div>
+        <div id="logisticsPatrol" hidden></div>
         <div class="workspace-stack" id="trackingPane">
         <div class="filters" id="trackFilters"></div>
         <div class="chips" id="trackChips"></div>
@@ -1214,6 +1217,7 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-warehouse-clock-1218" defer></script>
+<script src="/static/logistics-agent.js?v=1" defer></script>
+<script src="/static/app.js?v=hub-logistics-agent-1" defer></script>
 </body>
 </html>

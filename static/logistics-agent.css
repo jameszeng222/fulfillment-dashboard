@@ -1,0 +1,54 @@
+#logisticsPatrol {
+  --la-bg:var(--card,#fff); --la-t:var(--ink,#15283c); --la-m:var(--ink2,#516578);
+  --la-line:var(--line,#dfe6eb); --la-brand:#08786f;
+  color:var(--la-t); font-size:14px; line-height:1.55; font-variant-numeric:tabular-nums;
+}
+#logisticsPatrol[hidden], #logisticsPatrol [hidden] {display:none!important}
+#logisticsPatrol * {box-sizing:border-box}
+#logisticsPatrol :is(button,input,select,textarea) {
+  font:inherit; border:1px solid var(--la-line); color:var(--la-t); background:var(--la-bg);
+  padding:7px 13px; border-radius:8px; min-height:34px; height:auto;
+}
+#logisticsPatrol button {cursor:pointer;font-weight:550;white-space:nowrap}
+#logisticsPatrol button:disabled {opacity:.45;cursor:default}
+#logisticsPatrol button:not(:disabled):hover {border-color:var(--la-brand);box-shadow:0 1px 4px #13484014}
+#logisticsPatrol .la-go {color:white;background:#08786f;border-color:#08786f}
+#logisticsPatrol .la-head, #logisticsPatrol .la-meta {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0}
+#logisticsPatrol .la-head strong {font-size:23px;letter-spacing:-.5px;margin-right:16px}
+#logisticsPatrol h3 {font-size:17px;font-weight:650;margin:12px 0}
+#logisticsPatrol p {margin:9px 0;line-height:1.7}
+#logisticsPatrol .la-meta {justify-content:flex-start;font-size:13px;color:var(--la-m)}
+#logisticsPatrol summary {cursor:pointer;color:var(--la-t);font-weight:600}
+#logisticsPatrol .la-muted, #logisticsPatrol small {font-size:13px;color:var(--la-m)}
+#logisticsPatrol small {display:block;font-weight:400}
+#logisticsPatrol .la-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin-top:18px}
+#logisticsPatrol .la-card {display:block;text-align:left;border-radius:13px;padding:15px 19px;white-space:normal;line-height:1.45}
+#logisticsPatrol .la-card[aria-pressed="true"] {border-color:var(--la-brand);box-shadow:inset 0 3px var(--la-brand);background:color-mix(in srgb, var(--la-bg) 94%,#13b896)}
+#logisticsPatrol .la-card b {display:block;font-size:30px;letter-spacing:-.8px;margin:4px 0}
+#logisticsPatrol .la-card[data-tab="urgent"] b {color:#ce5140}
+#logisticsPatrol .la-box {border:1px solid var(--la-line);border-radius:14px;padding:6px 22px 16px;background:var(--la-bg)}
+#logisticsPatrol .la-scroll {overflow-x:auto}
+#logisticsPatrol table {width:100%;font-size:14px;border-collapse:collapse;min-width:740px;table-layout:auto}
+#logisticsPatrol :is(td,th) {background:transparent;text-align:left;padding:11px 10px;border:0;border-bottom:1px solid var(--la-line);height:auto;position:static;white-space:normal}
+#logisticsPatrol th {font-weight:550;background:color-mix(in srgb,var(--la-bg) 96%,#6587ab);color:var(--la-m);white-space:nowrap}
+#logisticsPatrol td button,#logisticsPatrol .la-meta button {border:0;color:var(--la-brand);padding:4px;min-height:26px;background:transparent}
+#logisticsPatrol .la-rate {display:flex;align-items:center;gap:10px}
+#logisticsPatrol .la-rate i {display:block;width:64px;height:6px;border-radius:6px;background:var(--la-line)}
+#logisticsPatrol .la-rate u {display:block;height:100%;border-radius:6px;background:#13968b}
+#logisticsPatrol .la-tag {border-radius:6px;font-weight:550;font-size:12px;background:#eef1f5;color:#536579;white-space:nowrap;padding:4px 8px}
+#logisticsPatrol .green {background:#e0f6eb;color:#126246}
+#logisticsPatrol .amber,#logisticsPatrol .la-warn {background:#fff1d8;color:#8f5100}
+#logisticsPatrol .red {background:#ffebe8;color:#ad3028}
+#logisticsPatrol .la-warn,#laAnswer {border-radius:10px;padding:12px 16px;white-space:pre-wrap}
+#laAnswer {background:var(--la-bg);border-left:3px solid var(--la-brand)}
+#logisticsPatrol .la-search {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+#logisticsPatrol textarea {width:100%;resize:vertical;line-height:1.65}
+#laDraft:not(:empty) {padding:16px;border:1px solid var(--la-line);border-radius:12px}
+@media(max-width:680px) {
+  #logisticsPatrol .la-metrics {grid-template-columns:1fr 1fr;gap:8px}
+  #logisticsPatrol .la-card {padding:12px}
+  #logisticsPatrol .la-box {padding:5px 10px 12px}
+}
+@media(prefers-color-scheme:dark) {
+  [data-theme=dark] #logisticsPatrol {--la-brand:#5dd3be}
+}

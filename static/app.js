@@ -451,7 +451,7 @@ async function updateReport() {
   try {
     acceptUpdate();
     invalidatePages();
-    const tracking = {tracking: () => loadTrack(trackPage), alerts: () => loadAlerts(alertPage),
+    const tracking = {patrol: loadPatrol, tracking: () => loadTrack(trackPage), alerts: () => loadAlerts(alertPage),
       archive: () => loadAlerts(alertPage), 'special-tracking': () => loadTrackExceptions(exceptionPage)};
     if (usesFilterMeta()) revalidateMeta(true).catch(() => {});
     const load = {dash:loadDash, track:tracking[trackMode], channels:loadChannels,
@@ -521,7 +521,7 @@ let VIEW = 'dash';
 let trackMode = 'tracking';
 
 function routeView(route) {
-  if (['alerts', 'archive', 'detailed', 'special-tracking', 'channel-exceptions'].includes(route)) return 'track';
+  if (['patrol', 'alerts', 'archive', 'detailed', 'special-tracking', 'channel-exceptions'].includes(route)) return 'track';
   if (['regions', 'regions-other'].includes(route)) return 'us';
   if (['channels-lastmile','channels-group'].includes(route)) return 'channels';
   if (route === 'inventory-age') return 'inventory';
@@ -574,7 +574,7 @@ function showView(v) {
   refreshThemedCharts();
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
-  const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
+  const tracking = {patrol: loadPatrol, tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
   run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku,
     inventory: refreshWinitInventory, fees: loadWinitFeesReport, complaints: loadComplaints, rules: loadRules}[v]);
   if (!ME.preview) run(loadActivity);
@@ -2914,7 +2914,13 @@ const coverageOptions = [
   ['other_unstored', '其他履约单 · 无本地结果'],
 ];
 
+function loadPatrol() {
+  return window.logisticsPatrol($('#logisticsPatrol'), api, (no, trigger) => run(() => openOrder(no, trigger)));
+}
+
 function setTrackMode(mode) {
+  if (mode === 'patrol' && !ME.logisticsAgent) mode = 'tracking';
+  $('#logisticsPatrol').hidden = mode !== 'patrol';
   if (ME?.preview) mode = 'tracking';
   if (trackMode !== mode && mode !== 'tracking') {
     $('#alertBody').replaceChildren();
@@ -2926,7 +2932,7 @@ function setTrackMode(mode) {
   trackMode = mode;
   if (mode !== 'tracking') AF = alertFiltersByMode[mode] || null;
   $('#trackingPane').hidden = mode !== 'tracking';
-  $('#alertsPane').hidden = mode === 'tracking' || mode === 'special-tracking';
+  $('#alertsPane').hidden = !['alerts','archive'].includes(mode);
   $('#specialTrackingPane').hidden = mode !== 'special-tracking';
   const archived = mode === 'archive';
   $('#alertFilters').hidden = archived;
@@ -3451,7 +3457,7 @@ async function changeAlerts(action, items) {
   }
   invalidatePages();
   await Promise.all([loadActivity(), drawerOrder ? refreshOrder(drawerOrder) : null,
-    VIEW === 'track' && trackMode !== 'special-tracking' ?
+    VIEW === 'track' && !['special-tracking','patrol'].includes(trackMode) ?
       (trackMode === 'tracking' ? loadTrack(trackPage) : loadAlerts(alertPage)) : null]);
 }
 
@@ -7304,7 +7310,8 @@ run(async function boot() {
     complaintMode = 'mom';
     jumpToComplaintMom = true;
   }
-  if (['alerts','archive','special-tracking','channel-exceptions'].includes(v))
+  $('#trackTabs [data-mode="patrol"]').hidden = !ME.logisticsAgent;
+  if (['patrol','alerts','archive','special-tracking','channel-exceptions'].includes(v))
     setTrackMode(v === 'channel-exceptions' ? 'special-tracking' : v);
   if (v === 'regions-other') setRegionMarket('other');
   if (v === 'complaints-mom') {complaintMode='mom';jumpToComplaintMom=true;}
@@ -7335,7 +7342,7 @@ run(async function boot() {
     revisionCheckedAt = performance.now();
   }
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
-    (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
+    (['patrol', 'alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
   for (const view of ['complaints','inventory','fees']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
   const accountMenu = $('#accountMenu');
   const accessLink = $('#siteAccess');

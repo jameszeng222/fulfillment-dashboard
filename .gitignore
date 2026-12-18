@@ -1,6 +1,7 @@
 # ---------- 数据源：500MB 的库绝不可能进 git ----------
 *.duckdb
 *.duckdb.wal
+logistics-agent.sqlite3*
 *.parquet
 .prepared-reports/
 /reference/sku-product-lines.xlsx
