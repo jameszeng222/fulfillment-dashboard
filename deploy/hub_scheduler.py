@@ -8,6 +8,7 @@ from functools import partial
 from time import time, sleep
 
 from app import core, hub_priority, hub_progress, hub_reconcile, winit, winit_sync
+from app import logistics_agent
 from app.hub_writer import exclusive, refresh_alerts
 from app.ops_gateway import GatewayError
 from app.sync_center import PERIODS, WMS_SECONDS
@@ -76,6 +77,7 @@ class Scheduler:
         self.jobs = {
             "winit_recent": (winit_sync.recent_outbounds, PERIODS["winit_recent"]),
             "daily_check": (hub_reconcile.run, PERIODS["daily_check"]),
+            "logistics_agent": (logistics_agent.run, PERIODS["logistics_agent"]),
             "track17": (lambda: sync_tracking(limit), PERIODS["track17"]),
             "yunexpress": (sync_yunexpress, PERIODS["yunexpress"]),
             "track17_history": (lambda: sync_tracking(self.history_limit, historical=True), PERIODS["track17_history"]),
