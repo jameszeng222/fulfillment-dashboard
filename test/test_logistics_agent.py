@@ -76,6 +76,72 @@ class PatrolTests(unittest.TestCase):
         self.base = "/api/logistics-agent/"
         self.headers = {"X-CSRF-Token":core.csrf_token("session")}
 
+    def test_console_configuration_and_chat(self):
+        agent.run("test")
+        def post(path,**body):
+            return self.client.post(self.base+path,headers=self.headers,json=body)
+        note = dict(kind="note",title="现场核实",keywords="延迟",body="先核查交接凭证")
+        self.assertEqual(post("console",**note).status_code,403)
+        self.user["rights"].append("configure")
+        self.assertEqual(self.client.post(self.base+"console",json=note).status_code,403)
+        saved = post("console",**note).json()
+        self.assertEqual(saved["revision"],1)
+        skill = post("console",kind="skill",title="交接核实",keywords="延迟",
+                     body="只列出缺少的证据",tools=["notes","risk"]).json()
+        self.assertEqual(post("console",kind="skill",title="x",body="x",tools=["shell"]).status_code,422)
+        with patch.object(ops_assistant,"configured",return_value={"ai":True,"skills":True}), \
+             patch.object(ops_assistant,"models",return_value=[{"id":"a"},{"id":"b"}]), \
+             patch.object(ops_assistant,"chat",return_value=("模型回复","chat")) as chat:
+            self.assertEqual(post("console",kind="model",id="default",title="b").status_code,200)
+            result = post("chat",question="延迟").json()
+            self.assertEqual((result["skill"],result["model"]),("交接核实","b"))
+            self.assertIn("先核查交接凭证",chat.call_args.args[1][-1]["content"])
+            self.assertIn("只列出缺少的证据",chat.call_args.args[2])
+            self.assertNotIn("渠道对照",result["tools"])
+            self.assertEqual(post("console",kind="tool",id="risk",enabled=False).status_code,200)
+            saved["enabled"]=False
+            self.assertEqual(post("console",**saved).status_code,200)
+            self.assertEqual(post("console",**saved).status_code,409)
+            self.assertEqual(post("chat",question="延迟",skill=skill["id"]).json()["tools"],[])
+            skill["enabled"]=False
+            self.assertEqual(post("console",**skill).status_code,200)
+            self.assertEqual(post("chat",question="延迟",skill=skill["id"]).status_code,409)
+            self.assertEqual(post("chat",question="测试",model="missing").status_code,503)
+            self.assertEqual(post("probe/model",model="a").json()["model"],"a")
+        entries = self.client.get(self.base+"console").json()["entries"]
+        self.assertTrue(any(r["id"]==saved["id"] and not r["enabled"] for r in entries))
+
+    def test_conversation_always_calls_gateway(self):
+        agent.run("test")
+        self.user["rights"]=["track"]
+        with patch.object(ops_assistant,"configured",return_value={"ai":True}), \
+             patch.object(ops_assistant,"models",return_value=[{"id":"model"}]), \
+             patch.object(ops_assistant,"chat",return_value=("模型回复","chat")) as chat:
+            for q in ["今日风险","我想咨询赔付","查 ABC123456789","监控 DHL","索赔草稿"]:
+                body=dict(question=q,history=[dict(role="user",content="前文"),dict(role="assistant",content="上一轮")])
+                result=self.client.post(self.base+"chat",headers=self.headers,json=body).json()
+                self.assertEqual(result["text"],"模型回复")
+                self.assertNotIn("渠道对照",result["tools"])
+                self.assertEqual(len(chat.call_args.args[1]),3)
+                self.assertNotIn("ABC123456789",str(chat.call_args))
+            self.assertEqual(chat.call_count,5)
+            chat.side_effect=agent.GatewayError("AI_UPSTREAM","服务异常",502)
+            result=self.client.post(self.base+"chat",headers=self.headers,json={"question":"今日风险"})
+            self.assertEqual(result.status_code,502)
+        with closing(agent.store()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM duty_watch").fetchone()[0],0)
+
+    def test_mcp_check_is_discovery_only_and_obeys_switch(self):
+        self.user["rights"].append("configure")
+        with patch("app.wms_fulfillment.fetch",return_value="order_tool") as fetch:
+            response=self.client.post(self.base+"probe/mcp",headers=self.headers)
+            self.assertEqual(response.json()["tool"],"order_tool")
+            fetch.assert_awaited_once_with(0,0,drawer=True,discover_only=True)
+            self.client.post(self.base+"console",headers=self.headers,json=dict(kind="mcp",id="hub",enabled=False))
+            for path in ("probe/mcp","wms/ABC123"):
+                self.assertEqual(self.client.post(self.base+path,headers=self.headers).status_code,409)
+            self.assertEqual(fetch.await_count,1)
+
     def test_coverage_vs_delay_and_unique_inquiries(self):
         info, cases, details = patrol.scan()
         self.assertEqual((info["total"],info["urgent"],info["inquiries"]),(1,1,1))

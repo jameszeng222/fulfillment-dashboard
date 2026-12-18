@@ -1,10 +1,8 @@
-/* Contextual chat and a single optional tool detail, inside the existing business page. */
-window.logisticsChat = function(api,getOrder,showOrder,where){
-  const root=document.getElementById('logisticsPatrol'), key=Symbol();
+/* Embedded in the tracking workspace, mounted once per session. */
+window.logisticsPatrol=function(root,api,showOrder){
+  if(root.refresh)return root.refresh();
+  const key=Symbol(),badge=document.getElementById('logisticsUnread');
   root.patrolKey=key;
-  const launch=document.getElementById('askLogistics'), shipment=document.getElementById('askShipment');
-  const badge=document.getElementById('logisticsUnread');
-  launch.hidden=shipment.hidden=false;
   const $=s=>root.querySelector(s);
   const esc=s=>String(s??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
   const num=n=>n==null?'—':n.toLocaleString('zh-CN');
@@ -14,20 +12,36 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
   const names={ot:'OT 待核实',cluster:'集中预警',risk:'渠道风险',alerts:'在办预警',urgent:'紧急预警',inquiries:'查件初筛',new:'本轮新增'};
   let data={},mode='',channel='',cluster='',reason='',q='',page=1,seq=0,expanded=false;
   let context='',previous='',busy=false,serial=0,newsId=null;
-  const openOrder=no=>{root.close();showOrder(no,launch)};
+  const openOrder=no=>showOrder(no,document.activeElement);
   const buttons=(selector,fn)=>root.querySelectorAll(selector).forEach(b=>b.onclick=()=>fn(b));
-  root.innerHTML=`<header class="la-head"><div class="toolbar"><span class="section-icon"><svg class="ui-icon"><use href="#i-route"/></svg></span>
-    <b>物流助手</b><span class="tip" id="laWhere"></span></div>
-    <div class="toolbar"><button ${btn} id="laNews">报警 <span></span></button><button ${btn} id="laReset">新对话</button>
-    <button ${btn} aria-label="关闭物流助手" id="laClose"><svg class="ui-icon"><use href="#i-x"/></svg></button></div></header>
-    <section id="laChat"><div id="laMessages" aria-live="polite" role="log"></div></section>
+  const menu=[['chat','物流助理'],['focus','风险调查'],['news','站内报警'],['ot','OT 案件'],['trace','执行记录'],
+    ['tool','工具管理'],['skill','Skill 管理'],['note','知识库'],['api','接口管理'],['mcp','MCP 管理']];
+  root.innerHTML=`<div class="card la-layout">
+    <nav aria-label="物流预警 Agent">${menu.map(([k,label],i)=>`${i===0?'<small>日常工作</small>':i===5?'<small>Agent 管理</small>':''}<button class="btn ghost sm" data-page="${k}">${label}${k==='news'?'<span></span>':''}</button>`).join('')}</nav>
+    <section id="laChat">
+      <header class="la-head"><div class="toolbar"><b>物流助理</b><small id="laStampHome"></small></div>
+      <div class="toolbar"><button ${btn} id="laRun">立即巡检</button><button ${btn} id="laReset">新对话</button></div></header>
+      <div id="laMessages" aria-live="polite" role="log"></div>
+      <footer><div class="toolbar" id="laShort"></div>
+        <form id="laComposer"><textarea rows="2" maxlength="1000" aria-label="询问物流或安排任务" placeholder="输入问题或履约单号，按 Enter 发送，Shift + Enter 换行"></textarea>
+        <button class="btn sm" type="submit">发送</button></form>
+        <div class="la-head"><div class="toolbar"><select class="report-filter-select" id="laModel" aria-label="对话模型"><option value="">中枢默认模型</option></select>
+        <select class="report-filter-select" id="laSkill" aria-label="对话 Skill"><option value="">自动匹配 Skill</option></select></div><small id="laUse">正在读取中枢模型…</small></div>
+      </footer>
+    </section>
+    <section id="laSettings" hidden></section>
     <section id="laDetail" hidden><div class="la-head"><button ${btn} id="laReturn">← 返回对话</button>
-      <small id="laStamp"></small></div><div id="laContent"><div id="laNotice"></div><div id="laIntel"></div><div id="laMain" class="card table-card" hidden></div></div></section>
-    <footer><div class="toolbar" id="laShort"></div>
-      <form id="laComposer"><textarea rows="2" maxlength="500" aria-label="询问物流或安排任务" placeholder="问物流、输入履约单号，或安排「监控 DHL」"></textarea>
-      <button class="btn sm" type="submit">发送</button></form>
-      <div class="la-head"><small id="laUse">复杂问题可交给中枢模型，请勿输入个人信息</small><button id="laTools" ${btn}>运行与工具</button></div>
-    </footer>`;
+      <small id="laStamp"></small></div><div id="laContent"><div id="laNotice"></div><div id="laIntel"></div><div id="laMain" class="card table-card" hidden></div></div></section></div>`;
+  const consoleUI=window.logisticsConsole(root,api,post,esc,tool);
+  const history=[];
+  function select(name,pane){
+    buttonsActive(name);
+    for(const id of ['laDetail','laChat','laSettings'])$('#'+id).hidden=id!==pane;
+    consoleUI.open(pane==='laSettings'?name:'chat');
+  }
+  function buttonsActive(name){
+    root.querySelectorAll('[data-page]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.page===name)));
+  }
   const log=$('#laMessages'), input=$('#laComposer textarea'), send=$('#laComposer button'), detail=$('#laDetail');
   const scroll=()=>{log.scrollTop=log.scrollHeight};
   function action(host,label,fn){
@@ -47,12 +61,11 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
   }
   function back(){
     ++seq;++serial;
-    detail.hidden=true;$('#laChat').hidden=false;root.classList.remove('la-wide');
+    select('chat','laChat');
     $('#laIntel').replaceChildren();$('#laMain').replaceChildren();input.focus();scroll();
   }
   function showDetail(label=''){
-    root.classList.add('la-wide');
-    detail.hidden=false;$('#laChat').hidden=true;
+    select(label?'focus':'news','laDetail');
     $('#laStamp').textContent=label;$('#laNotice').replaceChildren();
     $('#laIntel').replaceChildren();$('#laMain').hidden=true;
     $('#laContent').scrollTop=0;
@@ -66,6 +79,7 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
   }
   function intel(view,opts={}){
     showDetail(data.asOf+' · 北京时间');
+    buttonsActive(({knowledge:'note',special:'note'})[view]||view);
     window.logisticsIntel($('#laIntel'),api,esc,data,c=>change(c.mode,c.channel||c.key),{...opts,view},openOrder);
   }
   async function tool(view,opts={}){
@@ -75,40 +89,27 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
       const latest=await api(url+'brief');
       if(turn!==serial)return;
       data=latest;
+      if(data.empty&&['knowledge','special','ot'].includes(view)){data.asOf='暂无巡检';return intel(view,opts)}
       if(data.empty)throw Error('暂无巡检，请先发送「立即巡检」。');
       if(view==='otList')return change('ot');
       if(view==='riskOrders')return change('risk',opts.channel);
       if(view==='inquiries'||view==='urgent'||view==='alerts')return change(view);
-      if(view==='tools'){
-        showDetail(data.asOf+' · 北京时间');
-        const host=$('#laNotice');
-        host.innerHTML=`<h3>运行与工具</h3><p>每 30 分钟检查同步、轨迹和渠道。只为通过初筛的紧急 OT 候选准备材料，每轮最多 3 份。</p>
-          <div class="la-field"><small>自动技能</small><span>风险调查、重点报警、渠道监控、案件复核、索赔备料</span></div>
-          <div class="la-field"><small>按需工具</small><span>订单详情、WMS 核对、赔付条款、特殊案例</span></div>
-          <div class="la-field"><small>对话</small><span>${data.ai?'快捷查询与中枢模型分析':'快捷查询与任务指令'}</span></div>
-          <div class="la-field"><small>供应商接口</small><span>未接通正式查件及赔付提交，不会自动发单。</span></div><div class="toolbar"></div>`;
-        const bar=host.querySelector('.toolbar');
-        for(const [id,label] of [['trace','执行记录'],['knowledge','赔付知识库'],['special','特殊案例'],['ot','OT 案件'],['inquiries','查件候选'],['urgent','紧急预警']])action(bar,label,()=>tool(id));
-        action(bar,'立即巡检',()=>ask('立即巡检'));
-        return;
-      }
       intel(view,opts);
     }catch(e){if(turn===serial)$('#laNotice').textContent=e.message}
   }
   function badgeState(v){
     badge.hidden=!v.unread;badge.textContent=v.unread||'';
-    $('#laNews span').textContent=v.unread||'';
-    launch.title=v.unread?`${v.unread} 条未读站内报警`:'问物流或安排任务';
+    $('[data-page=news] span').textContent=v.unread||'';
   }
   async function poll(){
     if(document.hidden)return;
     try{
       const d=await api(url+'news?after='+(newsId||0));
       badgeState(d);
-      if(newsId!==null&&d.last>newsId&&d.events.length&&!root.open&&typeof toast==='function'){
-        toast('物流提醒 · '+d.events[0].title+'，点「问物流」查看');
+      if(newsId!==null&&d.last>newsId&&d.events.length&&!root.getClientRects().length&&typeof toast==='function'){
+        toast('物流提醒 · '+d.events[0].title+'，在「物流预警 Agent」查看');
       }
-      if(newsId!==null&&d.last>newsId&&d.events.length&&root.open&&!busy){
+      if(newsId!==null&&d.last>newsId&&d.events.length&&root.getClientRects().length&&!busy){
         const item=message('新报警 · '+d.events[0].title);action(item.lastChild,'查看报警',news);scroll();
       }
       newsId=d.last;
@@ -136,26 +137,31 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
     }catch(e){if(turn===serial)host.textContent=e.message}
   }
   function contextLabel(){
-    $('#laWhere').textContent=context||where();
     $('#laShort').replaceChildren();
-    const suggestions=context?['调查这单','准备这单索赔材料','核对 WMS']:['今日风险','我的任务','索赔草稿'];
+    const suggestions=context?['调查这单','准备这单索赔材料',...(consoleUI.wms()?['核对 WMS']:[])]:['今日风险','我的任务','索赔草稿'];
     for(const label of suggestions)action($('#laShort'),label,()=>ask(label));
-    action($('#laShort'),'OT 案件',()=>tool('ot'));
-    if(context)action($('#laShort'),'退出单票',()=>{context='';contextLabel()});
+    if(context)$('#laShort').prepend(document.createTextNode(context));
+    if(context)action($('#laShort'),'退出单票',()=>{context='';history.length=0;contextLabel()});
   }
-  async function ask(question,automatic=false){
+  async function ask(question){
     question=question.trim();if(!question||busy)return;
     busy=true;send.disabled=true;input.value='';
-    back();if(!automatic)message(question,true);
+    back();$('#laWelcome')?.remove();message(question,true);
     const row=message('正在核对…'), bar=row.lastChild, started=performance.now();
     const label=row.firstChild;
     try{
       let result;
+      const direct=/^(立即巡检|我的任务|监控它|继续监控|停止监控|取消监控|(?:监控|取消监控|停止监控|持续监控|开始监控)\s+[^？?。！!]{1,100})$/.test(question);
       if(question==='核对 WMS'&&context){
-        const res=await api('/api/orders/'+encodeURIComponent(context)+'/wms-detail?refresh=true',{method:'POST'});
+        const res=await post('wms/'+encodeURIComponent(context),{});
         result={text:`${context} 的仓库、运单与 WMS 匹配。核对时间 ${new Date(res.fetched*1000).toLocaleString('zh-CN')}。请在订单详情查看最新状态。`,tools:['WMS 核对'],no:context};
-      }else{
+      }else if(direct){
         result=await post('ask',{question,order:context,channel:previous});
+      }else{
+        label.textContent='正在请求 '+($('#laModel').value||'中枢模型')+'…';
+        result=await post('chat',{question,order:context,channel:previous,model:$('#laModel').value,skill:$('#laSkill').value,history:history.slice(-8)});
+        history.push({role:'user',content:question},{role:'assistant',content:result.text.slice(0,1800)});
+        if(history.length>8)history.splice(0,2);
       }
       if(result.detail&&result.no){
         label.textContent=result.text+'\n正在核对订单最新状态…';
@@ -178,7 +184,7 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
       if(result.no){context=result.no;previous='';contextLabel()}
       label.textContent=result.text;
       const notes=document.createElement('small');
-      notes.textContent=[...result.tools,result.asOf,Math.round(performance.now()-started)+' ms'].filter(Boolean).join(' · ');
+      notes.textContent=[result.model||'工具执行回执',result.skill,...result.tools,result.asOf,Math.round(performance.now()-started)+' ms'].filter(Boolean).join(' · ');
       row.insertBefore(notes,bar);
       const names={otList:'OT 待核实',focus:'调查风险',knowledge:'核对条款',trace:'查看执行记录',special:'特殊案例',ot:'查看案件',riskOrders:'相关订单'};
       if(names[result.view])action(bar,names[result.view],()=>tool(result.view,{q:result.query,channel:result.channel}));
@@ -196,46 +202,39 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
         action(el.lastChild,'复制材料',async b=>{await navigator.clipboard.writeText(d.text);b.textContent='已复制'});
         row.insertBefore(el,bar);
       }
-      if(question.includes('巡检'))poll();
-    }catch(e){label.textContent=e.message}
+      if(direct&&question==='立即巡检'){poll();consoleUI.refresh()}
+    }catch(e){label.textContent='请求未完成 · '+e.message;action(bar,'重新发送',()=>ask(question))}
     finally{busy=false;send.disabled=false;scroll()}
   }
   function reset(){
     if(busy)return;
-    context=previous='';log.replaceChildren();contextLabel();back();input.value='';
+    history.length=0;context=previous='';log.replaceChildren();contextLabel();back();input.value='';
   }
-  function greet(){
-    const row=message('可以直接问我「DHL 为什么变慢了」，或交代「监控 DHL」。我会按巡检结果跟踪变化，在这里提醒你。');
-    action(row.lastChild,'查渠道',()=>ask('有哪些渠道'));
-    action(row.lastChild,'执行记录',()=>tool('trace'));
-    action(row.lastChild,'查赔付条款',()=>tool('knowledge'));
+  function welcome(){
+    const panel=document.createElement('section');
+    panel.id='laWelcome';
+    panel.innerHTML='<h3>从哪件事开始？</h3><p>可以追问风险原因、核对赔付条件，或发送「监控 渠道名」安排持续跟进。</p>';
+    for(const q of ['今天最需要处理的异常有哪些？','哪些渠道的上网率下降了？','美国 5 日达丢件怎么索赔？'])action(panel,q,()=>ask(q));
+    log.append(panel);
   }
-  function open(no){
-    if(!root.open)root.showModal();
-    back();
-    if(no&&no!==context&&busy){message('上一项任务处理中，请稍后再打开该单。');return}
-    if(no&&no!==context){reset();context=no}
-    if(!no&&context&&!busy){context='';previous=''}
-    contextLabel();
-    if(!log.children.length){
-      if(no)ask('调查这单',true);
-      else {greet();ask(where()==='渠道时效'?'哪些渠道有风险':'今日风险',true)}
-    }
-    input.focus();
-  }
-  launch.onclick=()=>open('');
-  shipment.onclick=()=>open(getOrder());
-  $('#laNews').onclick=news;
-  $('#laClose').onclick=()=>root.close();
-  $('#laTools').onclick=()=>tool('tools');
+  buttons('[data-page]',b=>{
+    ++serial;++seq;
+    const name=b.dataset.page;
+    if(name==='chat')return back();
+    if(name==='news')return news();
+    if(['trace','focus','ot'].includes(name))return tool(name);
+    select(name,'laSettings');
+  });
   $('#laReturn').onclick=back;
-  $('#laReset').onclick=()=>{if(!busy){reset();greet()}};
+  $('#laReset').onclick=()=>{if(!busy){reset();welcome()}};
+  $('#laRun').onclick=()=>ask('立即巡检');
   $('#laComposer').onsubmit=e=>{e.preventDefault();ask(input.value)};
   input.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask(input.value)}};
-  root.addEventListener('keydown',e=>{if(e.key==='Escape')e.stopPropagation()});
-  root.addEventListener('close',()=>{++serial});
-  poll();setInterval(poll,90000);
-  document.addEventListener('visibilitychange',poll);
+  contextLabel();welcome();select('chat','laChat');
+  root.refresh=()=>{poll();return consoleUI.refresh()};
+  setInterval(poll,90000);
+  return root.refresh();
+
   function riskTable(risks) {
     const d=data, rows=expanded?d.channels:d.channels.slice(0,Math.max(5,risks.length));
     $('#laMain').innerHTML=`<div class="ct table-head"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"/></svg></span>24 小时上网率</h2>
@@ -312,7 +311,7 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
       <button class="btn ghost sm" id="laSpecial">登记特例</button>
       <button class="btn ghost sm" id="laCopy">复制查件草稿</button>
       <button class="btn ghost sm" id="laClaim">预填索赔材料</button>
-      ${data.offline?'':'<button class="btn ghost sm" id="laWms">核对 WMS</button>'}
+      ${(data.offline||!consoleUI.wms())?'':'<button class="btn ghost sm" id="laWms">核对 WMS</button>'}
       <p role="status" id="laVerify"></p>`;
     if($('#laOpenCase')) $('#laOpenCase').onclick=async e=>{
       const btn=e.currentTarget, status=$('#laVerify');
@@ -320,7 +319,7 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
       try{
         const result=await api(url+'ot',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({version:data.version,no:r.no})});
-        if(!btn.isConnected||!root.open)return;
+        if(!btn.isConnected||!root.getClientRects().length)return;
         intel('ot',{id:result.id,no:r.no});
 
       }catch(err){status.textContent=err.message}
@@ -345,7 +344,7 @@ window.logisticsChat = function(api,getOrder,showOrder,where){
       const btn=e.currentTarget, status=$('#laVerify');
       btn.disabled=true; status.textContent='正在核对仓库与运单…';
       try {
-        const result=await api('/api/orders/'+encodeURIComponent(r.no)+'/wms-detail?refresh=true',{method:'POST'});
+        const result=await post('wms/'+encodeURIComponent(r.no),{});
         status.textContent='WMS 与本站当前仓库、运单匹配。请在订单详情复核最新状态。核对时间 '+new Date(result.fetched*1000).toLocaleString('zh-CN');
       } catch(err) {status.textContent='未完成核对，请暂停使用草稿。'+err.message;}
       finally{btn.disabled=false;}

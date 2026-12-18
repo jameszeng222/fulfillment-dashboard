@@ -6,8 +6,8 @@
 <title>HT履约及海外仓管理平台</title>
 <link rel="icon" type="image/png" href="/static/ht-company-mark.png?v=1">
 <script src="/static/theme.js?v=4"></script>
-<link rel="stylesheet" href="/static/app.css?v=hub-alert-orders-1">
-<link rel="stylesheet" href="/static/logistics-agent.css?v=5">
+<link rel="stylesheet" href="/static/app.css?v=hub-logistics-console-1">
+<link rel="stylesheet" href="/static/logistics-agent.css?v=6">
 <style>
 #accountTrigger{box-sizing:border-box;height:36px;line-height:1;justify-content:center;gap:7px;padding:0 9px;font-weight:500}
 :root:is([data-density="90"],[data-density="82"]) #accountTrigger{height:calc(var(--density-control) - 4px)}
@@ -116,7 +116,7 @@
           <li class="crumb-separator" aria-hidden="true">/</li>
           <li id="crumb" aria-current="page">数据总览</li></ol>
       </nav>
-      <div class="top-data-status"><button class="btn ghost sm icon-button-label" type="button" id="askLogistics" hidden aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg>问物流<span id="logisticsUnread" class="nav-count" hidden></span></button><button type="button" id="updateReport" title="点击刷新当前视图" hidden>刷新数据</button><span id="reportCacheStatus" class="report-cache-status" role="status" hidden></span><div class="date-tag" id="topMeta">履约数据</div></div>
+      <div class="top-data-status"><button type="button" id="updateReport" title="点击刷新当前视图" hidden>刷新数据</button><span id="reportCacheStatus" class="report-cache-status" role="status" hidden></span><div class="date-tag" id="topMeta">履约数据</div></div>
     </div>
 
     <div class="content">
@@ -212,7 +212,9 @@
           <button type="button" class="tab-toned tone-warn" data-mode="alerts" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-alert"/></svg>预警处理 <span class="nav-count" id="alertTabCount"></span></button>
           <button type="button" class="tab-toned tone-violet" data-mode="archive" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-layers"/></svg>归档列表</button>
           <button type="button" class="tab-toned tone-warn" data-mode="special-tracking" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-alert"/></svg>特殊轨迹监控</button>
+          <button type="button" class="tab-toned tone-cyan" data-mode="patrol" hidden aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"/></svg>物流预警 Agent <span class="nav-count" id="logisticsUnread" hidden></span></button>
         </div>
+        <div id="logisticsPatrol" class="workspace-stack" hidden></div>
         <div class="workspace-stack" id="trackingPane">
         <div class="filters" id="trackFilters"></div>
         <div class="chips" id="trackChips"></div>
@@ -1094,7 +1096,6 @@
 </div>
 
 <div class="mask" id="mask"></div>
-<dialog id="logisticsPatrol" aria-label="物流助手"></dialog>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle" inert>
   <header>
     <div class="drawer-heading">
@@ -1106,7 +1107,6 @@
         <div class="tip" id="dSub">—</div>
       </div>
     </div>
-    <button type="button" class="btn ghost sm" id="askShipment" hidden aria-haspopup="dialog">问这单</button>
     <button type="button" class="btn ghost sm x" id="dClose" aria-label="关闭详情">
       <svg class="ui-icon" aria-hidden="true"><use href="#i-x"/></svg>
     </button>
@@ -1221,7 +1221,8 @@
 <script src="/static/date-calendar.js?v=2" defer></script>
 <script src="/static/logistics-cases.js?v=1" defer></script>
 <script src="/static/logistics-intel.js?v=5" defer></script>
-<script src="/static/logistics-agent.js?v=5" defer></script>
-<script src="/static/app.js?v=hub-alert-orders-1" defer></script>
+<script src="/static/logistics-console.js?v=1" defer></script>
+<script src="/static/logistics-agent.js?v=6" defer></script>
+<script src="/static/app.js?v=hub-logistics-console-1" defer></script>
 </body>
 </html>

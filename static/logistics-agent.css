@@ -55,25 +55,44 @@
 #logisticsPatrol #otCount:not(:empty){margin-left:5px}
 #logisticsPatrol #laWork .toolbar input{border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--card);color:var(--ink);max-width:100%}
 
-/* One contextual assistant, no new report route. */
-#askLogistics[hidden],#askShipment[hidden],#logisticsUnread[hidden],#logisticsPatrol:not([open]){display:none!important}
-#askLogistics{white-space:nowrap}
-#askShipment{margin-inline-start:auto;white-space:nowrap}
-#logisticsPatrol{position:fixed;inset:0 0 0 auto;margin:0;width:min(492px,100vw);height:100dvh;max-height:100dvh;max-width:100vw;
- box-sizing:border-box;border:0;border-left:1px solid var(--line);border-radius:0;padding:0;background:var(--card);color:var(--ink);
- box-shadow:-10px 0 36px #182b2114;overflow:hidden;font-size:14px}
-#logisticsPatrol[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
-#logisticsPatrol.la-wide{width:min(870px,100vw)}
-#logisticsPatrol::backdrop{background:rgba(24,32,30,.14)}
-#logisticsPatrol>header,#logisticsPatrol>footer,#laDetail>.la-head{padding:14px 18px;background:var(--card)}
-#logisticsPatrol>header,#laDetail>.la-head{border-bottom:1px solid var(--line)}
-#logisticsPatrol>footer{border-top:1px solid var(--line)}
-#logisticsPatrol>header b{font-size:16px}
-#logisticsPatrol #laWhere{max-width:145px;overflow:hidden;text-overflow:ellipsis}
-#logisticsPatrol #laChat{min-height:0}
-#laMessages,#laContent{overflow:auto;overscroll-behavior:contain;height:100%;padding:0 18px 16px;box-sizing:border-box}
-#laDetail{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}
-#laContent{padding-top:16px}
+#trackTabs [hidden],#logisticsUnread[hidden]{display:none!important}
+#logisticsPatrol .la-layout{display:grid;grid-template-columns:158px minmax(0,1fr);padding:0;overflow:hidden;font-size:13px;min-height:500px}
+#logisticsPatrol .la-layout>nav{display:flex;flex-direction:column;gap:1px;border-right:1px solid var(--line);padding:12px}
+#logisticsPatrol nav small{padding:12px 10px 6px}
+#logisticsPatrol nav small:nth-of-type(2){border-top:1px solid var(--line);margin-top:10px}
+#logisticsPatrol nav button{display:flex;justify-content:space-between;min-height:34px;border-color:transparent;padding-inline:10px;font-size:13px;white-space:nowrap}
+#logisticsPatrol nav button[aria-pressed=true]{background:var(--selection);color:var(--brand);font-weight:600}
+#laChat{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:clamp(500px,calc(100dvh - 225px),920px)}
+#laChat>header,#laDetail>.la-head{padding:14px 20px;border-bottom:1px solid var(--line)}
+#laChat>header b{font-size:15px}
+#laChat footer{padding:10px 20px 12px;border-top:1px solid var(--line)}
+#laMessages,#laContent{overflow:auto;overscroll-behavior:contain;padding:0 20px 16px;box-sizing:border-box;min-width:0}
+#laContent{padding-top:14px;max-height:80vh}
+#laDetail,#laSettings,#laChat{min-width:0}
+#laSettings{padding:20px}
+#laSettings>.tblwrap{margin-top:16px}
+#laSettings .tbl td:last-child{white-space:nowrap}
+#laSettings .tbl .btn+.btn{margin-left:6px}
+#laSettings .tbl small{margin-top:5px}
+#laError:not(:empty){background:var(--surface-muted);padding:10px;overflow-wrap:anywhere}
+#laWelcome{max-width:660px;margin:clamp(16px,4vh,76px) auto 10px}
+#laWelcome p,#laSettings>p{color:var(--ink3)}
+#logisticsPatrol #laWelcome h3{font-size:18px}
+#logisticsPatrol #laWelcome button{display:block;margin-top:10px;white-space:normal;text-align:left;padding:8px 12px}
+#laEditor form{padding:14px;border:1px solid var(--line);border-radius:10px}
+#laEditor fieldset{padding:0;margin:0;border:0;min-width:0}
+#laEditor fieldset>label{display:grid;gap:6px;margin-bottom:10px}
+#laEditor input:not([type=checkbox]){padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;box-sizing:border-box}
+#laEditor .toolbar{margin-top:10px}
+#laEditor textarea{box-sizing:border-box}
+@media(max-width:920px){
+ #logisticsPatrol .la-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
+ #logisticsPatrol .la-layout>nav{flex-direction:row;overflow:auto;border:0;border-bottom:1px solid var(--line);padding:6px}
+ #logisticsPatrol nav small{display:none}
+ #laChat>header,#laChat footer,#laSettings{padding:12px}
+ #laChat{height:max(580px,72dvh)}
+ #laChat select,#laSettings select{max-width:180px}
+}
 #laMessages .la-msg{margin:18px 0}
 #laMessages .la-user{display:flex;justify-content:flex-end}
 #laMessages .la-user .la-text{background:var(--selection);color:var(--ink);max-width:88%;border-radius:12px 12px 3px 12px;padding:9px 13px}
@@ -82,13 +101,13 @@
 #laComposer{display:flex;align-items:end;gap:6px;border:1px solid var(--line);border-radius:12px;padding:9px;margin:10px 0}
 #laComposer:focus-within{border-color:var(--brand)}
 #logisticsPatrol #laComposer textarea{padding:3px 6px;border:0;outline:0;font:inherit;resize:none;line-height:1.55;min-width:0}
-#logisticsPatrol .toolbar .btn,#logisticsPatrol #laTools{min-height:30px;padding:5px 10px;font-size:12px}
+#logisticsPatrol .toolbar .btn{min-height:30px;padding:5px 10px;font-size:12px}
 #logisticsPatrol #laMain .btn{white-space:nowrap}
 #logisticsPatrol #laMain .tbl td{white-space:normal;overflow-wrap:anywhere;min-width:106px}
 #logisticsPatrol #laMain .tbl td:first-child{min-width:152px}
 #logisticsPatrol .la-field span{min-width:0}
 #laNotice .la-source p{overflow-wrap:anywhere}
-#laTools{border:none;color:var(--brand)}
+
 #logisticsPatrol .la-source summary{overflow-wrap:anywhere}
 @media(max-width:540px){
  #logisticsPatrol>header,#logisticsPatrol>footer,#laDetail>.la-head{padding:10px 12px}
