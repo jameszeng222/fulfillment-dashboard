@@ -3,6 +3,7 @@ from time import perf_counter
 
 # Short operational descriptions live next to the functions invoked by the runner.
 SKILLS = {
+    "follow_up": ("OT 案件跟进", "核对在办案件的包裹、超时条件及观察期限"),
     "health": ("同步核对", "WMS、17TRACK、预警重算及近四日对账"),
     "pending": ("归并未结预警", "读取活动预警，按履约单去重"),
     "channels": ("渠道时效比较", "前天出库对比此前两日，核对覆盖与 24 小时首扫"),

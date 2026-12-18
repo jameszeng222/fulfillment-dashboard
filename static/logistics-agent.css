@@ -42,3 +42,15 @@
  #logisticsPatrol .la-run td:first-child{white-space:normal;min-width:114px}
  #logisticsPatrol .la-run td:nth-child(2){min-width:145px}
 }
+
+#logisticsPatrol #otCase .la-search input{min-width:160px}
+#logisticsPatrol #otCase .la-search select[hidden]{display:none!important}
+#logisticsPatrol #otCase{scroll-margin:90px}
+#logisticsPatrol #otCase:empty{display:none}
+#logisticsPatrol #otRecords td:last-child{width:1%}
+
+#logisticsPatrol #otCase .la-search{display:flex;align-items:center;flex-wrap:wrap}
+#logisticsPatrol #otCase input.grow{flex:1 1 300px}
+#logisticsPatrol #otCount:empty{display:none}
+#logisticsPatrol #otCount:not(:empty){margin-left:5px}
+#logisticsPatrol #laWork .toolbar input{border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--card);color:var(--ink);max-width:100%}

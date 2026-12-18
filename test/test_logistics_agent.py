@@ -208,6 +208,73 @@ class PatrolTests(unittest.TestCase):
         item=self.client.get(url.replace(str(d["version"]),str(d["version"]+100))).json()["rows"][0]
         self.assertIsNone(item["plan"]["kind"])
 
+    def open_ot(self):
+        self.user["rights"].append("edit")
+        agent.run()
+        d=agent.report(self.user)
+        self.assertEqual(d["otCount"],1)
+        self.assertEqual(self.client.get(self.base+f"cases?mode=ot&version={d['version']}").json()["total"],1)
+        body=dict(no="A",version=d["version"])
+        post=lambda: self.client.post(self.base+"ot",json=body,headers=self.headers)
+        self.assertEqual(post().json(),{"id":1,"created":True})
+        self.assertEqual(post().json(),{"id":1,"created":False})
+        return d["version"]
+
+    def test_ot_audit_and_version(self):
+        v=self.open_ot()
+        url=self.base+"ot/1"
+        self.assertEqual(self.client.get(self.base+"ot?q=abc").json()["total"],1)
+        cmd=dict(rev=1,action="观察",hours=6,note="明日再核对")
+        self.assertEqual(self.client.post(url,json=cmd).status_code,403)
+        post=lambda: self.client.post(url,json=cmd,headers=self.headers)
+        self.assertEqual(post().status_code,200)
+        self.assertEqual(post().status_code,409)
+        self.assertEqual(agent.report(self.user)["pendingOT"],0)
+        with patch.object(agent,"time",return_value=v+300):
+            agent.run()
+        d=self.client.get(url).json()
+        self.assertEqual((d["state"],d["rev"],len(d["events"])),("观察中",2,2))
+        with patch.object(agent,"time",return_value=v+7*3600):
+            agent.run()
+        d=self.client.get(url).json()
+        self.assertEqual((d["state"],d["due"],d["rev"]),("待复核",None,3))
+        self.assertIn("到期",d["events"][0]["note"])
+        self.assertEqual(self.client.get(self.base+"ot").json()["pending"],1)
+        cmd.update(rev=3,action="结案",note="已核对签收")
+        self.assertEqual(post().status_code,200)
+        self.assertEqual(self.client.get(self.base+"ot").json()["total"],0)
+        cmd.update(rev=4)
+        self.assertEqual(post().status_code,409)
+        cmd.update(action="重开")
+        self.assertEqual(post().status_code,200)
+        self.user["rights"].remove("edit")
+        self.assertEqual(post().status_code,403)
+        self.assertFalse(self.client.get(url).json()["edit"])
+
+    def test_ot_preserves_case_after_snapshot_change(self):
+        v=self.open_ot()
+        self.db.execute("DELETE FROM alerts")
+        self.db.commit()
+        with patch.object(agent,"time",return_value=v+200):
+            agent.run()
+        d=self.client.get(self.base+"ot/1").json()
+        self.assertIn("移出",d["finding"])
+        self.assertEqual(d["state"],"待复核")
+        self.assertEqual(len(d["events"]),2)
+        self.assertEqual(self.client.post(self.base+"ot",json=dict(no="A",version=v),headers=self.headers).status_code,409)
+
+    def test_ot_rejects_stale_ineligible_and_readonly(self):
+        agent.run()
+        v=agent.report(self.user)["version"]
+        def post(no):
+            return self.client.post(self.base+"ot",json=dict(no=no,version=v),headers=self.headers).status_code
+        self.assertEqual(post("A"),403)
+        self.user["rights"].append("edit")
+        self.assertEqual(post("B"),409)
+        with patch.object(agent,"time",return_value=v+4000):
+            self.assertEqual(post("A"),409)
+        self.assertEqual(self.client.get(self.base+"ot").json()["total"],0)
+
     def test_case_feedback_separate_from_policy(self):
         with closing(duckdb.connect(str(core.DUCK_DB))) as con:
             con.execute("CREATE TABLE fct_order AS SELECT 履约单号 FROM fct_analytics")
