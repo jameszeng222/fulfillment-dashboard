@@ -175,6 +175,39 @@ class PatrolTests(unittest.TestCase):
             agent.run()
         self.assertEqual([x["mode"] for x in agent.report(self.user)["focus"]],["health"])
 
+    def test_trace_matches_execution_and_permissions(self):
+        agent.run()
+        d = agent.report(self.user)
+        self.assertEqual([r["skill"] for r in d["trace"]],
+                         ["health","pending","channels","qualify","signals","shortlist"])
+        self.assertTrue(all(not r["skipped"] and r["ms"] >= 0 for r in d["trace"]))
+        self.assertNotIn("ABC123", str(d["trace"]))
+        self.assertEqual([r["skill"] for r in agent.report(dict(self.user, rights=["track"]))["trace"]],
+                         ["health","pending","qualify"])
+        self.db.execute("UPDATE hub_progress SET state='failed' WHERE job='track17'")
+        self.db.commit()
+        with patch.object(agent,"time",return_value=d["version"]+100):
+            agent.run()
+        d = agent.report(self.user)
+        self.assertTrue(d["trace"][3]["skipped"])
+        self.assertEqual(d["inquiries"],0)
+
+    def test_single_inquiry_review(self):
+        agent.run()
+        d = agent.report(self.user)
+        url=self.base+f"cases?version={d['version']}&mode=inquiries"
+        item=self.client.get(url).json()["rows"][0]
+        self.assertEqual(item["plan"]["kind"],"OT")
+        self.assertNotIn("plan", self.client.get(self.base+"brief").json())
+        with patch.object(agent,"time",return_value=d["version"]+4000):
+            self.assertNotIn("plan",self.client.get(url).json()["rows"][0])
+        self.db.execute("DELETE FROM alerts WHERE rule='transport_timeout'")
+        self.db.commit()
+        with patch.object(agent,"time",return_value=d["version"]+100):
+            agent.run()
+        item=self.client.get(url.replace(str(d["version"]),str(d["version"]+100))).json()["rows"][0]
+        self.assertIsNone(item["plan"]["kind"])
+
     def test_case_feedback_separate_from_policy(self):
         with closing(duckdb.connect(str(core.DUCK_DB))) as con:
             con.execute("CREATE TABLE fct_order AS SELECT 履约单号 FROM fct_analytics")

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from . import core, logistics_patrol as patrol, ops_assistant, ops_auth, permissions
 from .ops_gateway import GatewayError
 from .sync_center import PERIODS
+from .logistics_workflow import step, inquiry_plan
 from . import claim_knowledge, logistics_triage as triage
 from datetime import date
 from pydantic import BaseModel, Field
@@ -32,7 +33,9 @@ def publish(db, summary, cases, details, source, stamp):
     old = {r[0] for r in db.execute("SELECT no FROM items WHERE kind='alerts'")}
     previous = db.execute("SELECT body FROM runs ORDER BY version DESC LIMIT 1").fetchone()
     prior = {r["key"]:r for r in json.loads(previous[0]).get("signals",[])} if previous else {}
-    summary["signals"] = triage.shortlist(summary.get("signals",[]),prior,stamp)
+    summary["signals"] = step(summary.setdefault("trace", []), triage.shortlist,
+                              lambda v: f"{sum(c['notify'] for c in v)} 组提示，{sum(not c['notify'] for c in v)} 组观察",
+                              summary.get("signals",[]), prior, stamp)
     summary.update(version=stamp, source=source,
                    added=len(cases.keys()-old) if previous else None,
                    removed=len(old-cases.keys()) if previous else None)
@@ -116,6 +119,7 @@ def report(user, version=None):
         if "channels" not in user.get("rights", []):
             data["channels"] = []
             data["restricted"] = True
+            data["trace"] = [r for r in data.get("trace", []) if r["skill"] not in ("channels", "signals", "shortlist")]
         data["ai"] = ops_assistant.can_use(user) and ops_assistant.configured()["ai"]
         data["history"] = [{k:r[k] for k in ("asOf","source","total","urgent","added","removed","inquiries")}
                            for r in (json.loads(row[0]) for row in db.execute(
@@ -169,9 +173,11 @@ def cases(request: Request, version: int, mode: Literal["alerts","urgent","new",
         rows = db.execute("SELECT body,fresh"+sql+" ORDER BY priority,fresh DESC,shipped DESC,no LIMIT 20 OFFSET ?",
                           [*args,(page-1)*20])
         items = [dict(json.loads(r["body"]), fresh=bool(r["fresh"])) for r in rows]
-        if snapshot["stale"]:
-            for item in items:
+        for item in items:
+            if snapshot["stale"] or snapshot["issues"]:
                 item.pop("inquiry", None)
+            elif item.get("inquiry"):
+                item["plan"] = inquiry_plan(item)
         return {"total": total, "rows": items}
 
 
