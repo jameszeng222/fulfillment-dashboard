@@ -83,5 +83,6 @@ class ChannelTotals(unittest.TestCase):
         self.assertEqual(len(data["rows"]), 2)
         self.assertEqual((total["orders"], total["samples"], total["avgDays"], total["p90Days"]), (5, 4, 3, 6.6))
         self.assertEqual((total["deliveryCounts"]["2"], total["deliveryRates"]["2"]), (3, 60))
+        self.assertEqual((total["workdayAvgDays"], total["workdayP90Days"]), (2.5, 5.2))
         self.assertEqual(total["alertRate"], 20)
         self.assertEqual(total["dispatch"]["elapsed"]["windows"]["5"]["assessed"], 5)

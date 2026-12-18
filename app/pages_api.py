@@ -21,7 +21,10 @@ from .carrier_delivery import (
 from .channel_timing import (
     ONLINE_START, TimingBasis, dispatch_clocks, dispatch_counts, dispatch_fields, dispatch_summary, timing_start, transport_archive_version,
 )
-from .delivery_attainment import ATTAINMENT_VERSION, DELIVERY_WINDOWS, delivery_days, delivery_rates, delivery_window_counts, dispatch_days
+from .delivery_attainment import (
+    ATTAINMENT_VERSION, DELIVERY_WINDOWS, WORKDAY_STATS, channel_clocks, channel_spans,
+    delivery_rates, delivery_window_counts, dispatch_days,
+)
 from .filter_time import DATE_BASIS_FIELDS, DEFAULT_DATE_BASIS, REPORTING_WEEKS, DateBasis, time_bounds, week_filter
 from .order_time import delivery_facts
 from .tracking_archive import fill_local_times
@@ -912,17 +915,17 @@ def _channel_trends(_snapshot, archive, date_basis, basis, cond, args, bounds, m
         join, online_start = analytics_snapshot.scan_source(con, archive) if basis == "online" else ("", ONLINE_START)
         timing_start_at, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
-            WITH scoped AS (
+            WITH delivery_clocks AS (
                 SELECT date_trunc('month',o.{field})::DATE AS month_start,
                        time_bucket(INTERVAL '7 days',o.{field}::DATE,DATE '2000-01-02') AS week_start,
-                       {minutes} AS duration_min, {delivery_days(timing_start_at)} AS calendar_days,
-                       {delivery_days(timing_start_at, workdays=True)} AS weekday_days
+                       {minutes} AS duration_min, {channel_clocks(timing_start_at)}
                 FROM {facts} o {join} WHERE {CHANNEL_COVERAGE} AND o.{field} IS NOT NULL{cond}
-            )
+            ), {channel_spans()}
             SELECT grouping(week_start) AS by_month,coalesce(month_start,week_start) AS period,
                    count(*) AS orders,count(*) FILTER (WHERE duration_min>0) AS samples,
                    round(avg(duration_min) FILTER (WHERE duration_min>0)/1440.0,2) AS avg,
                    round(quantile_cont(duration_min,0.90) FILTER (WHERE duration_min>0)/1440.0,2) AS p90,
+                   {WORKDAY_STATS},
                    count(*) FILTER (WHERE calendar_days BETWEEN 0 AND 6) AS within6,
                    count(*) FILTER (WHERE weekday_days BETWEEN 0 AND 6) AS workdayWithin6
             FROM scoped GROUP BY GROUPING SETS ((month_start),(week_start)) ORDER BY 1,2
@@ -1046,19 +1049,19 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
         join, online_start = analytics_snapshot.scan_source(con, archive)
         timing_start_at, minutes = _channel_duration(basis, online_start)
         cursor = con.execute(f"""
-            WITH scoped AS (
+            WITH delivery_clocks AS (
                 SELECT trim(o.当前渠道) AS channel,coalesce(nullif(o.C端承运商,''),'__empty__') AS lastmile,
                        {minutes} AS duration_min, o.{DELIVERED_BJ} IS NULL AS unconfirmed,
-                       {delivery_days(timing_start_at)} AS calendar_days,
-                       {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
+                       {channel_clocks(timing_start_at)},
                        {online_24h_fields(online_start)}
                 FROM {facts} o {join}
                 WHERE {CHANNEL_COVERAGE} AND trim(o.当前渠道) IN (SELECT unnest(?::VARCHAR[])){cond}
-            )
+            ), {channel_spans()}
             SELECT channel,lastmile,count(*) AS orders,count(*) FILTER(WHERE duration_min>0) AS samples,
                    count(*) FILTER(WHERE unconfirmed) AS unconfirmed,
                    round(avg(duration_min) FILTER(WHERE duration_min>0)/1440.0,2) AS "avgDays",
                    round(quantile_cont(duration_min,0.90) FILTER(WHERE duration_min>0)/1440.0,2) AS "p90Days",
+                   {WORKDAY_STATS},
                    {delivery_window_counts("calendar_days")},
                    {delivery_window_counts("weekday_days", prefix="w")},
                    {ONLINE_24H_COUNTS}
@@ -1069,6 +1072,7 @@ def _channel_members(_snapshot, archive, basis, members, cond, args, _online_buc
     empty_rates = delivery_rates({}, 0)
     by_name = {
         name: {"channel": name, "orders": 0, "unconfirmed": 0, "samples": 0, "avgDays": None, "p90Days": None,
+               "workdayAvgDays": None, "workdayP90Days": None,
                "deliveryRates": empty_rates, "workdayDeliveryRates": empty_rates}
         for name in members
     }
@@ -1134,8 +1138,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                             coalesce(o.目的国中文,o.目的国) AS ctry,
                             o.{DELIVERY_CLOCK} AS delivered, o.{DELIVERY_SOURCE} AS delivery_source,
                             {minutes} AS duration_min, {sla_start} AS sla_start,
-                            {delivery_days(timing_start_at)} AS calendar_days,
-                            {delivery_days(timing_start_at, workdays=True)} AS weekday_days,
+                            {channel_clocks(timing_start_at)},
                             coalesce(tgt.days,{rules.DEFAULT_SLA_DAYS}) AS sla_days,
                             {active} AS in_transit,
                             {dispatch_fields() + "," if include_dispatch else ""}
@@ -1147,7 +1150,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         sla_minutes = elapsed_minutes("o.sla_start", "o.delivered")
         sla_usable = f"{sla_minutes}>0"
         grouped = con.execute(f"""
-            WITH tgt(ch, days, basis) AS ({sla_sql}), scoped AS ({scoped})
+            WITH tgt(ch, days, basis) AS ({sla_sql}), delivery_clocks AS ({scoped}), {channel_spans()}
             {"," + dispatch_clocks() if include_dispatch else ""}
             SELECT grouping(o.key) AS grand_total, grouping(o.ctry) AS channel_total,
                    o.key, o.ctry, count(*) AS orders,
@@ -1158,6 +1161,7 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
                    count(*) FILTER (WHERE {usable} AND o.delivery_source='WMS') AS fallbackSamples,
                    round(avg(o.duration_min) FILTER (WHERE {usable}) / 1440.0, 2) AS avgDays,
                    round(quantile_cont(o.duration_min, 0.9) FILTER (WHERE {usable}) / 1440.0, 2) AS p90Days,
+                   {WORKDAY_STATS + "," if include_dispatch else ""}
                    {delivery_window_counts("o.calendar_days", windows=windows)},
                    {delivery_window_counts("o.weekday_days", prefix="w", windows=windows)},
                    {ONLINE_24H_COUNTS},
@@ -1194,7 +1198,8 @@ def _channel_report(_snapshot, _archive, saved, basis, cond, args, date_basis, d
         if not row.pop("channel_total"):
             if len(by_country) < 40:
                 by_country.append({"key": row["key"], "ch": name, "ctry": row["ctry"], "n": row["orders"],
-                                   "avgDays": row["avgDays"], "samples": row["samples"],
+                                   "avgDays": row["avgDays"], "workdayAvgDays": row.get("workdayAvgDays"),
+                                   "samples": row["samples"],
                                    "deliveryRates": row["deliveryRates"],
                                    "workdayDeliveryRates": row["workdayDeliveryRates"],
                                    "rate6": row["deliveryRates"]["6"]})

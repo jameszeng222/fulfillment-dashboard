@@ -236,9 +236,10 @@ def channels_download(user, report, day_mode, windows, *, rates_only=False):
     dimension = "自定义渠道" if report["dimension"] == "group" else "C 端渠道"
     day_label = "工作日" if day_mode == "workday" else "自然日"
     rates = "workdayDeliveryRates" if day_mode == "workday" else "deliveryRates"
-    fields = [("时效口径", lambda _: basis), ("妥投率计时", lambda _: day_label), (dimension, "channel"),
+    fields = [("时效口径", lambda _: basis), ("妥投率计时" if rates_only else "时效与妥投率计时", lambda _: day_label), (dimension, "channel"),
               ("单量", "orders"), ("有妥投时间", "signed"), ("有效签收样本", "samples"), ("WMS 补算样本", "fallbackSamples"),
-              ("平均时效（天）", "avgDays"), ("P90（天）", "p90Days")]
+              ("平均时效（天）", "workdayAvgDays" if day_mode == "workday" else "avgDays"),
+              ("P90（天）", "workdayP90Days" if day_mode == "workday" else "p90Days")]
     if rates_only:
         fields = fields[:4]
         counts = "workdayDeliveryCounts" if day_mode == "workday" else "deliveryCounts"

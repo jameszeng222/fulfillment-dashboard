@@ -159,9 +159,9 @@ function reportStorageKey(path) {
   if (/^\/api\/sku-analysis\/trends(?:\?|$)/.test(path)) return 'fulfillment-sku-comparison-v4:' + (ME?.username || 'preview') + ':' + path;
   const version = path.startsWith('/api/fulfillment-costs?') ? 'fee-filter-v3:' :
     path === metaPath ? 'quick-dates:' :
-    path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-10-days:' :
-    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-dispatch-hours-v5:' :
-    /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v3:' : '';
+    path.startsWith('/api/regional-analysis?') && /[?&]detail=attainment(?:&|$)/.test(path) ? 'attainment-local-v4:' :
+    /^\/api\/(?:channels|channel-members|channel-trends)(?:\?|$)/.test(path) ? 'channel-local-v6:' :
+    /^\/api\/(?:overview(?:\/timing)?|regional-analysis|regional-segments|sku-analysis|rules|track|orders(?:\/[^?]+)?)(?:\?|$)/.test(path) ? 'dispatch-date-v4:' : '';
   return reportCacheBase + encodeURIComponent(`${ME?.username || 'preview'}:${ME?.role || 'preview'}:${ME?.rights?.join(',') || ''}:${ME?.preview ? 'preview' : 'full'}`) + ':' + version + path;
 }
 
@@ -3485,6 +3485,8 @@ let channelDimension = 'lastmile';
 let channelTabOverride = null;
 let channelDayMode = 'calendar';
 const CHANNEL_DAY_LABELS = {calendar:'自然日', workday:'工作日'};
+const channelAvg = row => channelDayMode === 'workday' ? row.workdayAvgDays : row.avgDays;
+const channelP90 = row => channelDayMode === 'workday' ? row.workdayP90Days : row.p90Days;
 const channelDeliveryRates = row => channelDayMode === 'workday' ? row.workdayDeliveryRates : row.deliveryRates;
 const channelDeliveryRate = (row, days) => channelDeliveryRates(row)?.[days];
 const CHANNEL_DIMENSIONS = {lastmile:'C 端渠道',group:'自定义渠道'};
@@ -3843,6 +3845,7 @@ function renderChannelPeriod(data, filters) {
     if (data.snapshotAt) period.push('离线快照');
   }
   period.push('妥投率按' + TIMING_BASIS[data.basis].start);
+  if (data.timingClockVersion >= 4) period.push('海外仓按发货仓当地日期');
   for (const id of ['channelComparisonPeriod', 'channelCountryPeriod']) {
     const host = document.getElementById(id);
     host.classList.toggle('is-snapshot', Boolean(data.snapshotAt));
@@ -3911,8 +3914,8 @@ function renderChannelComparison(data, rows) {
     <div class="compare-samples"><span class="compare-metric-label">时效样本 / 单量</span>
       <b>${fmt(row.samples)}</b><small>/ ${fmt(row.orders)}</small>
     </div>
-    ${channelMeasure('平均用时', row.avgDays, ' 天', 'average')}
-    ${channelMeasure('P90 用时', row.p90Days, ' 天', 'p90')}
+    ${channelMeasure('平均用时', channelAvg(row), ' 天', 'average')}
+    ${channelMeasure('P90 用时', channelP90(row), ' 天', 'p90')}
     ${DELIVERY_WINDOWS.map(days => channelMeasure(days + ' 天内妥投', channelDeliveryRate(row, days), '%', days === 6 ? 'rate-primary' : 'rate', days === 6)).join('')}
     ${channelMeasure('24 小时上网率', online24hRate(row), '%', 'online', false,
       `${fmt(row.online24hCount)} 单达成 / ${fmt(row.online24hSamples)} 单出库已满 24 小时`)}
@@ -4319,7 +4322,7 @@ function renderChannelMembers() {
       <span class="rank-track" aria-hidden="true"><span style="width:${orders ? 100 * row.orders / orders : 0}%"></span></span>
       <span>${share(row.orders)}</span></div></td>
     <td>${fmt(row.unconfirmed)}</td><td>${fmt(row.samples)}</td>
-    <td>${days(row.avgDays)}</td><td>${days(row.p90Days)}</td>
+    <td>${days(channelAvg(row))}</td><td>${days(channelP90(row))}</td>
     ${DELIVERY_WINDOWS.map(day => `<td>${measure(channelDeliveryRate(row, day), '%')}</td>`).join('')}
     <td>${measure(online24hRate(row), '%')}</td></tr>`).join('')
     || '<tr><td colspan="14" class="tip">暂无可比较的渠道</td></tr>';
@@ -4371,6 +4374,8 @@ function renderChannelTrend() {
   if (!data.length) return;
   const month = channelTrendPeriod === 'month';
   const against = month ? '较上月' : '较上周';
+  const avg = channelDayMode === 'workday' ? 'workdayAvgDays' : 'avg';
+  const p90 = channelDayMode === 'workday' ? 'workdayP90Days' : 'p90';
   const rate = channelDayMode === 'workday' ? 'workdayRate6' : 'rate6';
   const rateTitle = `6 天内妥投率（${CHANNEL_DAY_LABELS[channelDayMode]}）`;
   const label = row => month ? row.start.slice(0,7) : row.start + ' 起';
@@ -4386,15 +4391,15 @@ function renderChannelTrend() {
     const volumeChange = previous?.orders ? delta(100 * row.orders / previous.orders, 100, '%', 1) : '';
     return `<tr><td><b>${esc(label(row))}</b>${row.partial ? '<span class="badge gray">部分周期</span>' : ''}</td>
       <td>${fmt(row.orders)}${volumeChange}</td><td>${fmt(row.samples)}</td>
-      <td>${days(row.avg)}${delta(row.avg, previous?.avg, ' 天', 2)}</td>
-      <td>${days(row.p90)}${delta(row.p90, previous?.p90, ' 天', 2)}</td>
+      <td>${days(row[avg])}${delta(row[avg], previous?.[avg], ' 天', 2)}</td>
+      <td>${days(row[p90])}${delta(row[p90], previous?.[p90], ' 天', 2)}</td>
       <td>${measure(row[rate], '%')}${delta(row[rate], previous?.[rate], ' 个百分点', 1)}</td></tr>`;
   }).reverse().join('');
   $('#channelTrendNote').textContent = `${month ? '按自然月' : '周日为每周起点（北京时间）'} · 相邻完整周期显示环比 · ${rateTitle}按${TIMING_BASIS[channelTrendData.basis].start}起算`;
-  void drawChannelTrendCharts(data, month, rate, rateTitle);
+  void drawChannelTrendCharts(data, month, rate, rateTitle, avg, p90);
 }
 
-async function drawChannelTrendCharts(data, month, rate, rateTitle) {
+async function drawChannelTrendCharts(data, month, rate, rateTitle, avg, p90) {
   try { await loadChartLibrary(); } catch { return; }
   if (VIEW !== 'channels' || data !== channelTrendData?.[channelTrendPeriod] ||
       rate !== (channelDayMode === 'workday' ? 'workdayRate6' : 'rate6')) return;
@@ -4428,8 +4433,8 @@ async function drawChannelTrendCharts(data, month, rate, rateTitle) {
     tooltip:{valueFormatter:value => measure(value,unit)},
   });
   initChart('channelTrendDuration').setOption({...common, yAxis:axis('{value} 天'), series:[
-    line('平均时效','avg',chartTheme.accent,' 天','bottom'),
-    line('P90','p90',chartTheme.ink,' 天','top'),
+    line('平均时效',avg,chartTheme.accent,' 天','bottom'),
+    line('P90',p90,chartTheme.ink,' 天','top'),
   ]}, {notMerge:true});
   const peakOrders = Math.max(...data.map(row => row.orders));
   initChart('channelTrendVolume').setOption({...common, yAxis:[axis(compactCount),
@@ -4450,11 +4455,11 @@ function renderChannelRates(d, rows) {
   showChannelDataDate(d);
   renderChannelComparison(d, rows);
   const dayLabel = CHANNEL_DAY_LABELS[channelDayMode];
-  $('#channelCountryRateScope').textContent = '单量 ≥ 200 的组合 · ' + dayLabel + '妥投率';
+  $('#channelCountryRateScope').textContent = '单量 ≥ 200 的组合 · ' + dayLabel + '时效和妥投率';
 
   $('#chanCountryBody').innerHTML = (d.byCountry || []).map(r => `
     <tr><td><b>${esc(r.ch)}</b></td><td>${esc(r.ctry || '—')}</td><td>${fmt(r.n)}</td><td>${fmt(r.samples)}</td>
-    <td>${measure(r.avgDays, ' 天')}</td><td>${measure(channelDeliveryRate(r, 2), '%')}</td><td>${measure(channelDeliveryRate(r, 6), '%')}</td></tr>`).join('')
+    <td>${measure(channelAvg(r), ' 天')}</td><td>${measure(channelDeliveryRate(r, 2), '%')}</td><td>${measure(channelDeliveryRate(r, 6), '%')}</td></tr>`).join('')
     || blankRow(7, '当前筛选无达到样本量的渠道组合');
 
 }

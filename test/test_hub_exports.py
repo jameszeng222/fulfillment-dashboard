@@ -20,6 +20,7 @@ class HubExports(unittest.TestCase):
     def test_channel_exports_keep_day_mode_and_alert_counts(self, _record):
         days = tuple(range(1, 31))
         row = dict(channel="A", orders=10000, alertOrders=2000, alertRate=20,
+                   avgDays=4, p90Days=5, workdayAvgDays=2, workdayP90Days=3,
                    deliveryCounts={str(d): d * 10 for d in days},
                    deliveryRates={str(d): d / 10 for d in days},
                    workdayDeliveryCounts={str(d): d * 200 + 1 for d in days},
@@ -39,6 +40,11 @@ class HubExports(unittest.TestCase):
         header, values = load_workbook(BytesIO(comparison.body)).active.values
         fields = dict(zip(header, values))
         self.assertEqual(fields["时效口径"], "创建到签收")
+        self.assertEqual([fields["平均时效（天）"], fields["P90（天）"]], [4, 5])
+        work = exports.channels_download({}, report, "workday", (1,))
+        header, values = load_workbook(BytesIO(work.body)).active.values
+        work_fields = dict(zip(header, values))
+        self.assertEqual([work_fields["平均时效（天）"], work_fields["P90（天）"]], [2, 3])
         self.assertEqual(fields["轨迹异常率（%）"], 20)
         self.assertEqual(fields["曾预警单量"], 2000)
         self.assertEqual(fields["1天内妥投率（自然日，%，按总单量）"], 0.1)

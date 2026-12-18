@@ -47,29 +47,36 @@ def workday_minutes(start, end, days_per_week="5"):
 DISPATCH_HOURS = (5, 9, 13, 17, 21, 25, 30)
 
 
-def dispatch_fields():
-    """Source timestamps are Beijing wall clocks. Never use the recipient's time zone."""
-    return f"""o.签出时间 IS NOT NULL AS dispatched,
-               o.创建时间 AS started_bj,
-               coalesce(o.签出时间, current_timestamp AT TIME ZONE 'Asia/Shanghai') AS ended_bj,
-               CASE WHEN upper(trim(o.仓库)) IN {DOMESTIC_WAREHOUSES} THEN 'cn'
-                    WHEN upper(trim(o.仓库)) IN ('USKY3-WINIT','USKY3-WINIT-03','USKY3') THEN 'east'
-                    WHEN upper(trim(o.仓库)) IN ('USWC2-WINIT','USWC2','MGZYTH01') THEN 'west'
-                    WHEN upper(trim(o.仓库)) = 'NF01' THEN 'za' END AS schedule"""
+def warehouse_schedule(column):
+    warehouse = f"upper(trim({column}))"
+    return f"""CASE WHEN {warehouse} IN {DOMESTIC_WAREHOUSES} THEN 'cn'
+                    WHEN {warehouse} IN ('USKY3-WINIT','USKY3-WINIT-03','USKY3') THEN 'east'
+                    WHEN {warehouse} IN ('USWC2-WINIT','USWC2','MGZYTH01') THEN 'west'
+                    WHEN {warehouse} = 'NF01' THEN 'za' END"""
 
 
-def dispatch_clocks():
-    """Local weekend boundaries follow the site's time zone, including US daylight saving."""
-    def local(stamp):
-        instant = f"timezone('Asia/Shanghai', {stamp})"
-        return f"""CASE schedule
+def warehouse_clock(stamp, schedule):
+    """Convert a Beijing timestamp to the dispatch warehouse's civil time."""
+    instant = f"timezone('Asia/Shanghai', {stamp})"
+    return f"""CASE {schedule}
             WHEN 'east' THEN timezone('America/New_York', {instant})
             WHEN 'west' THEN timezone('America/Los_Angeles', {instant})
             WHEN 'za' THEN timezone('Africa/Johannesburg', {instant})
             ELSE {stamp} END"""
 
+
+def dispatch_fields():
+    """Source timestamps are Beijing wall clocks. Never use the recipient's time zone."""
+    return f"""o.签出时间 IS NOT NULL AS dispatched,
+               o.创建时间 AS started_bj,
+               coalesce(o.签出时间, current_timestamp AT TIME ZONE 'Asia/Shanghai') AS ended_bj,
+               {warehouse_schedule("o.仓库")} AS schedule"""
+
+
+def dispatch_clocks():
+    """Local weekend boundaries follow the site's time zone, including US daylight saving."""
     return f"""localized AS (
-        SELECT *, {local("started_bj")} AS started_local, {local("ended_bj")} AS ended_local,
+        SELECT *, {warehouse_clock("started_bj", "schedule")} AS started_local, {warehouse_clock("ended_bj", "schedule")} AS ended_local,
                CASE WHEN schedule='cn' THEN 6 ELSE 5 END AS workdays
         FROM scoped
     ), timed AS (
