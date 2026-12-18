@@ -530,7 +530,7 @@ async function updateReport() {
   try {
     acceptUpdate();
     invalidatePages();
-    const tracking = {patrol: loadPatrol, tracking: () => loadTrack(trackPage), alerts: () => loadAlerts(alertPage),
+    const tracking = {tracking: () => loadTrack(trackPage), alerts: () => loadAlerts(alertPage),
       archive: () => loadAlerts(alertPage), 'special-tracking': () => loadTrackExceptions(exceptionPage)};
     if (usesFilterMeta()) revalidateMeta(true).catch(() => {});
     const load = {dash:loadDash, track:tracking[trackMode], channels:loadChannels,
@@ -654,7 +654,7 @@ function showView(v) {
   refreshThemedCharts();
   resizeVisibleCharts();
   if (META && usesFilterMeta()) loadMeta().catch(() => {});
-  const tracking = {patrol: loadPatrol, tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
+  const tracking = {tracking: loadTrack, alerts: loadAlerts, archive: loadAlerts, 'special-tracking': loadTrackExceptions};
   run({dash: loadDash, track: tracking[trackMode], channels: loadChannels, us: loadUs, sku: loadSku,
     inventory: refreshWinitInventory, fees: loadWinitFeesReport, complaints: loadComplaints, rules: loadRules}[v]);
   if (!ME.preview) run(loadActivity);
@@ -3012,13 +3012,7 @@ const coverageOptions = [
   ['other_unstored', '其他履约单 · 无本地结果'],
 ];
 
-function loadPatrol() {
-  return window.logisticsPatrol($('#logisticsPatrol'), api, (no, trigger) => run(() => openOrder(no, trigger)));
-}
-
 function setTrackMode(mode) {
-  if (mode === 'patrol' && !ME.logisticsAgent) mode = 'tracking';
-  $('#logisticsPatrol').hidden = mode !== 'patrol';
   if (ME?.preview) mode = 'tracking';
   if (trackMode !== mode && mode !== 'tracking') {
     $('#alertBody').replaceChildren();
@@ -3555,7 +3549,7 @@ async function changeAlerts(action, items) {
   }
   invalidatePages();
   await Promise.all([loadActivity(), drawerOrder ? refreshOrder(drawerOrder) : null,
-    VIEW === 'track' && !['special-tracking','patrol'].includes(trackMode) ?
+    VIEW === 'track' && trackMode !== 'special-tracking' ?
       (trackMode === 'tracking' ? loadTrack(trackPage) : loadAlerts(alertPage)) : null]);
 }
 
@@ -7414,8 +7408,15 @@ run(async function boot() {
     complaintMode = 'mom';
     jumpToComplaintMom = true;
   }
-  $('#trackTabs [data-mode="patrol"]').hidden = !ME.logisticsAgent;
-  if (['patrol','alerts','archive','special-tracking','channel-exceptions'].includes(v))
+  const fromPatrol = v === 'patrol';
+  if (fromPatrol) v='track';
+  if (ME.logisticsAgent && !ME.preview && allowedView('track')) {
+    window.logisticsChat(api, () => drawerOrder, (no,trigger) => {
+      if (drawerOrder && drawerOrder !== no) closeDrawer();
+      if (drawerOrder !== no) run(() => openOrder(no,trigger));
+    }, () => VIEW === 'channels' ? '渠道时效' : VIEW === 'track' && trackMode === 'alerts' ? '预警处理' : '轨迹监控');
+  }
+  if (['alerts','archive','special-tracking','channel-exceptions'].includes(v))
     setTrackMode(v === 'channel-exceptions' ? 'special-tracking' : v);
   if (v === 'regions-other') setRegionMarket('other');
   if (v === 'complaints-mom') {complaintMode='mom';jumpToComplaintMom=true;}
@@ -7446,7 +7447,7 @@ run(async function boot() {
     revisionCheckedAt = performance.now();
   }
   setTrackMode(v === 'channel-exceptions' ? 'special-tracking' :
-    (['patrol', 'alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
+    (['alerts', 'archive', 'special-tracking'].includes(v) ? v : 'tracking'));
   for (const view of ['complaints','inventory','fees']) $(`[data-v="${view}"]`).hidden = ME.businessReports?.[view] !== true;
   const accountMenu = $('#accountMenu');
   const accessLink = $('#siteAccess');
@@ -7712,7 +7713,7 @@ run(async function boot() {
   $('#mask').onclick = closeDrawer;
   $('#drawer').addEventListener('keydown', event => keepFocusInside(event, $('#drawer')));
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || $('#logisticsPatrol').open) return;
     if ($('#drawer').classList.contains('on')) closeDrawer();
     for (const filter of document.querySelectorAll('.multi-filter[open]')) {
       filter.open = false;
@@ -7728,6 +7729,7 @@ run(async function boot() {
   if (v === 'rules-winit-sync') setRulePane('winit-sync', false);
   if (v === 'detailed') openTracking({ coverage: 'detailed', sort: '逐条事件数' });
   else showView(routeView(v));
+  if (fromPatrol && !$('#askLogistics').hidden) $('#askLogistics').click();
   window.addEventListener('resize', resizeVisibleCharts);
   document.addEventListener('densitychange', resizeVisibleCharts);
 });

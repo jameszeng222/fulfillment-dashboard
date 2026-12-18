@@ -3,6 +3,7 @@ from time import perf_counter
 
 # Short operational descriptions live next to the functions invoked by the runner.
 SKILLS = {
+    "execute": ("自动值班", "站内报警、复查渠道监控、准备紧急 OT 核查材料"),
     "follow_up": ("OT 案件跟进", "核对在办案件的包裹、超时条件及观察期限"),
     "health": ("同步核对", "WMS、17TRACK、预警重算及近四日对账"),
     "pending": ("归并未结预警", "读取活动预警，按履约单去重"),
