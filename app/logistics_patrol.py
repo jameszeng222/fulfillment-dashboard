@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import sqlite3
 
+from .logistics_workflow import step
 from app import alert_history, core, pages_api, waybill, logistics_triage
 
 BJ = timezone(timedelta(hours=8))
@@ -175,22 +176,26 @@ def qualify(db, con, cases, now):
             continue
         cases[no]["inquiry"] = dict(outbound=outbound, package=package, stage=stage,
                                     lastEvent=str(event + timedelta(hours=8))[:19],
-                                    checked=str(checked) if checked else None)
+                                    checked=str(checked)[:19] if checked else None)
 
 
 def collect(db, con, now):
-    clocks, issues = health(db, now)
-    cases = pending(db)
-    channels_report, details = channels(con, now.date(), issues)
-    if not issues:
-        qualify(db, con, cases, now)
-    summary = dict(asOf=local_time(now.timestamp()), clocks=clocks, issues=issues,
+    trace = []
+    clocks, issues = step(trace, health, lambda v: "、".join(v[1]) or "同步正常", db, now)
+    cases = step(trace, pending, lambda v: f"{len(v)} 单在办", db)
+    channels_report, details = step(trace, channels, lambda v: f"{len(v[0])} 个渠道，{len(v[1])} 单待核查"
+                                    if v[0] else "无可比较样本或快照待重算", con, now.date(), issues)
+    step(trace, qualify, lambda _: f"{sum('inquiry' in c for c in cases.values())} 单候选，未提交",
+         db, con, cases, now, skip="数据待核对，暂停查件" if issues else None)
+    summary = dict(trace=trace, asOf=local_time(now.timestamp()), clocks=clocks, issues=issues,
                    day=str(now.date()-timedelta(days=2)), start=str(now.date()-timedelta(days=4)),
                    end=str(now.date()-timedelta(days=3)), channels=channels_report,
                    total=len(cases), urgent=sum(c["level"]=="紧急" for c in cases.values()),
                    inquiries=sum("inquiry" in c for c in cases.values()),
                    reasons=dict(Counter(name for c in cases.values() for name in c["labels"]).most_common()))
-    summary['signals'] = logistics_triage.signals(db, now, summary, cases, details)
+    summary['signals'] = step(trace, logistics_triage.signals,
+                              lambda v: "暂停业务归责，提示同步问题" if issues else f"{len(v)} 组风险",
+                              db, now, summary, cases, details)
     return summary, cases, details
 
 
