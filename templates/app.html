@@ -347,9 +347,9 @@
           </div><div class="toolbar">
             <button type="button" class="btn ghost sm export-button" id="exportChannels" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出时效对比</button>
             <button type="button" class="btn ghost sm export-button" id="exportChannelRates" title="导出第 1 至 30 天的累计妥投单量及妥投率" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-download"/></svg>导出 N 天妥投率</button>
-            <div class="tabs period-tabs segmented-switch" id="channelDayMode" role="radiogroup" aria-label="妥投率计时方式">
+            <div class="tabs period-tabs segmented-switch" id="channelDayMode" role="radiogroup" aria-label="渠道平均用时、P90 和妥投率计时方式">
               <button type="button" data-day-mode="calendar" role="radio" aria-checked="true" tabindex="0">自然日</button>
-              <button type="button" data-day-mode="workday" role="radio" aria-checked="false" tabindex="-1">工作日</button>
+              <button type="button" data-day-mode="workday" title="平均用时和 P90 扣除周六、周日，妥投率按工作日计" role="radio" aria-checked="false" tabindex="-1">工作日</button>
             </div>
           </div></div>
           <div class="channel-period" id="channelComparisonPeriod" aria-label="统计时间范围"></div>
@@ -978,14 +978,14 @@
                 <tr><th scope="row">客户下单</th><td>ERP 支付时间</td><td>同一履约单取明细中最早的有效支付时间，按北京时间显示。</td></tr>
                 <tr><th scope="row">创建履约单</th><td>ERP 创建时间</td><td>取同一履约单最早的有效创建时间。</td></tr>
                 <tr><th scope="row">出库</th><td>ERP / WMS 签出时间</td><td>取同一履约单最早的有效签出时间，按北京时间显示。分配和打包时间取各自在明细中最后一次记录，供查看库内节点。</td></tr>
-                <tr><th scope="row">17TRACK 时间</th><td>原始当地时间和 UTC 时间</td><td>海外仓的妥投时效将 17TRACK 时间换算成北京时间。国内仓直邮直接使用 17TRACK 妥投节点的原始当地时间，减去支付、创建、出库或上网时间。轨迹明细优先显示承运商当地时间，缺少时标注 UTC。</td></tr>
+                <tr><th scope="row">17TRACK 时间</th><td>原始当地时间和 UTC 时间</td><td>海外仓按发货仓当地时间划分日期和周末，连续耗时按实际经过时间计算。国内仓直邮直接使用 17TRACK 妥投节点的原始当地时间，减去支付、创建、出库或上网时间。轨迹明细优先显示承运商当地时间，缺少时标注 UTC。</td></tr>
                 <tr><th scope="row">物流上网</th><td>17TRACK 首条有效揽收或运输扫描</td><td>按归一运单号，从关键节点、近期轨迹与可匹配的历史轨迹取最早的一条揽收、起运、到达、清关或其他有效运输扫描。面单创建、电子信息预报、等待收件等记录不计。最早扫描换算后早于建单，或没有可用扫描时，该单不计上网时效。</td></tr>
                 <tr><th scope="row">物流妥投</th><td>优先 17TRACK，缺失时用 ERP / WMS 补算</td><td>ERP / WMS 补算时，国内仓记录按原值北京时间处理。WINIT 仓按承运商区分，YANWEN、SpeedX、VEHO、FedEx、OnTrac、DHL eCommerce 等已验证渠道按北京时间，其余按目的地当地时区及夏令时换算。早于出库、晚于导出时刻或时区无法确认的 WMS 签收记录不计入时效。</td></tr>
               </tbody>
             </table></div>
           </section>
           <section class="card table-card definitions-card">
-            <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>指标计算</h2><p class="tip">时效使用自然时间。业务预警的工作日口径以各规则说明为准。</p></div>
+            <div class="ct"><h2><span class="section-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart"/></svg></span>指标计算</h2><p class="tip">渠道时效可切换自然日和工作日。业务预警的工作日口径以各规则说明为准。</p></div>
             <div class="tblwrap"><table class="tbl">
               <thead><tr><th scope="col">指标</th><th scope="col">计算方式</th></tr></thead>
               <tbody>
@@ -994,11 +994,11 @@
                 <tr><th scope="row">妥投覆盖率</th><td>有有效妥投时间的履约单数 ÷ 本次筛选范围内的履约单数。取消单不计入妥投覆盖率。</td></tr>
                 <tr><th scope="row">海外仓发货占比</th><td>海外仓已出库履约单 ÷ 筛选范围内全部已出库履约单。按仓库代码判断，WINIT、NF01 和 MGZYTH01 归为海外仓，未归类仓库单独显示。</td></tr>
                 <tr><th scope="row">创建到出库达成率</th><td>按时出库单数 ÷（有效出库单数 + 该档已超时未出库单数）。以履约单创建为起点，等于时限算达成。缺少创建时间或出库早于创建不考核。自然小时连续计时。按仓库工作日计算时，国内仓按北京时间只扣周日，美东 USKY3、美西 USWC2 和 MGZYTH01、南非 NF01 按仓库当地时间扣周六和周日。未配置作息的仓库仅参与自然小时统计。</td></tr>
-                <tr><th scope="row">X 天内妥投率</th><td>渠道时效覆盖已出库有效单和待分配、待分拣、待打包、待签出单，排除仓库异常和已取消单。按出库日期筛选时仅统计有出库时间的订单。N 天内妥投率为按期妥投单量除以覆盖单量，按所选支付、创建、签出或上网日起算。数据总览与区域分析仍按筛选范围内全部有效单统计，按签出日起算。起点取北京时间日期，海外仓妥投取北京时间日期，国内直邮妥投取美东日期（随夏令时）。同日计 0 天，缺起点或妥投日期早于起点的订单只计入分母。</td></tr>
-                <tr><th scope="row">妥投率计时方式</th><td>自然日按日期相减。工作日从起点次日起累计至妥投日，只计周一至周五。平均时效、P90、P95 按所选起点的实际时长计算。</td></tr>
+                <tr><th scope="row">X 天内妥投率</th><td>渠道时效覆盖已出库有效单和待分配、待分拣、待打包、待签出单，排除仓库异常和已取消单。按出库日期筛选时仅统计有出库时间的订单。N 天内妥投率为按期妥投单量除以覆盖单量，按所选支付、创建、签出或上网日起算。数据总览与区域分析仍按筛选范围内全部有效单统计，按签出日起算。海外仓起点和妥投均按发货仓当地日期。国内直邮起点取北京日期，妥投取美东日期。同日计 0 天，缺起点或妥投日期早于起点的订单只计入分母。</td></tr>
+                <tr><th scope="row">渠道时效与妥投率计时</th><td>自然日按日期相减。工作日从起点次日起累计至妥投日，只计周一至周五。渠道平均用时和 P90 同步切换，工作日扣除与周六、周日重叠的时长，剩余 24 小时计 1 天。有效样本若全程在周末，计 0 天。</td></tr>
                 <tr><th scope="row">订单拆单率</th><td>拆单订单数 ÷ 筛选命中的可识别订单数。按平台和 ERP 订单号识别，一张订单有两个或以上有效履约单即为拆单。筛选命中任一履约单即纳入订单，判定类型时看整张订单。同仓指所有履约单仓库相同，异仓指涉及两个或以上仓库。仓库缺失且无法判定时单独显示。</td></tr>
                 <tr><th scope="row">承诺时效达成率</th><td>在承诺天数内妥投的有效样本数 ÷ 有效签收样本数。按每单的「当前渠道」配置确定 SLA 起点与承诺天数，渠道表现按 C 端显示物流渠道对比。</td></tr>
-                <tr><th scope="row">平均时效和 P90</th><td>时效样本须有有效起点和妥投时间，且用时大于零。未确认妥投的订单仍计入 N 天妥投率分母。P90 是时效的第 90 百分位，约 90% 的有效样本在这个耗时内妥投。</td></tr>
+                <tr><th scope="row">平均时效和 P90</th><td>时效样本须有有效起点和妥投时间，且扣除周末前用时大于零。未确认妥投的订单仍计入 N 天妥投率分母。P90 是时效的第 90 百分位，约 90% 的有效样本在这个耗时内妥投。</td></tr>
                 <tr><th scope="row">在途超时占比</th><td>分母是有可用 SLA 起点的在途单。分子是在数据基准日已超过当前渠道承诺天数的订单。相比业务预警的「运输超时」，这里按渠道承诺天数计算。</td></tr>
               </tbody>
             </table></div>
@@ -1214,6 +1214,6 @@
   </form>
 </dialog>
 <script src="/static/date-calendar.js?v=2" defer></script>
-<script src="/static/app.js?v=hub-yesterday-1217" defer></script>
+<script src="/static/app.js?v=hub-warehouse-clock-1218" defer></script>
 </body>
 </html>

@@ -6,7 +6,7 @@ import duckdb
 
 from app.carrier_delivery import with_delivery_clock
 from app.channel_timing import workday_minutes
-from app.delivery_attainment import DELIVERY_WINDOWS, delivery_rates, delivery_window_counts, dispatch_days
+from app.delivery_attainment import DELIVERY_WINDOWS, delivery_days, delivery_rates, delivery_window_counts, dispatch_days
 from app.pages_api import _channel_members, _channel_trends, _period_is_partial
 from app.tracking_issues import address_issue_sql
 from app.us_analysis import attainment
@@ -34,7 +34,7 @@ class DeliveryRatesTest(unittest.TestCase):
             rows = dict(db.execute(f"SELECT 履约单号,物流分钟 FROM {sql}").fetchall())
             self.assertEqual(rows, {"direct": 8520, "overseas": 9300, "missing": None, "wms": 9300})
 
-    def test_dispatch_dates_use_eastern_dst_and_beijing_for_overseas(self):
+    def test_direct_dates_unchanged_and_overseas_dates_local(self):
         with duckdb.connect() as db:
             rows = db.execute(f"""
                 SELECT {dispatch_days()}, {dispatch_days(workdays=True)}
@@ -48,7 +48,45 @@ class DeliveryRatesTest(unittest.TestCase):
                     ('NF01', TIMESTAMP '2026-07-01 23:59', NULL, NULL)
                 ) o(仓库,签出时间,统计妥投北京时间,"17TRACK妥投UTC")
             """).fetchall()
-        self.assertEqual(rows, [(4,2), (5,3), (3,3), (2,0), (0,0), (None,None), (None,None)])
+        self.assertEqual(rows, [(4,2), (4,2), (3,3), (2,0), (None,None), (None,None), (None,None)])
+
+    def test_local_midnights_and_weekends(self):
+        with duckdb.connect() as db:
+            rows = db.execute(f"""
+                WITH stamps AS (
+                    SELECT *, NULL::TIMESTAMP AS "17TRACK妥投UTC"
+                    FROM (VALUES
+                        ('USKY3-WINIT', TIMESTAMP '2026-12-14 12:59', TIMESTAMP '2026-12-14 13:00'),
+                        ('USWC2-WINIT', TIMESTAMP '2026-12-14 12:59', TIMESTAMP '2026-12-14 13:00'),
+                        ('MGZYTH01', TIMESTAMP '2026-12-14 15:59', TIMESTAMP '2026-12-14 16:00'),
+                        ('USKY3-WINIT-03', TIMESTAMP '2026-07-04 11:59', TIMESTAMP '2026-07-04 12:00'),
+                        ('USWC2', TIMESTAMP '2026-07-04 14:59', TIMESTAMP '2026-07-04 15:00'),
+                        ('NF01', TIMESTAMP '2026-12-14 05:59', TIMESTAMP '2026-12-14 06:00'),
+                        ('UNKNOWN', TIMESTAMP '2026-12-14 12:59', TIMESTAMP '2026-12-14 13:00'),
+                        ('USKY3', TIMESTAMP '2026-12-14 23:59', TIMESTAMP '2026-12-15 00:01'),
+                        ('USKY3', NULL, TIMESTAMP '2026-12-14 13:00')
+                    ) t(仓库,签出时间,统计妥投北京时间)
+                )
+                SELECT {dispatch_days()}, {dispatch_days(workdays=True)} FROM stamps o
+            """).fetchall()
+        self.assertEqual(rows, [(1,1),(0,0),(1,1),(1,0),(1,0),(1,1),(0,0),(0,0),(None,None)])
+
+    def test_selected_starts_across_dst_and_direct_mail(self):
+        with duckdb.connect() as db:
+            rows = db.execute(f"""
+                WITH stamps AS (
+                    SELECT wh AS 仓库, TIMESTAMP '2026-03-07 12:59' AS paid,
+                           TIMESTAMP '2026-03-07 13:01' AS created,
+                           TIMESTAMP '2026-03-08 13:00' AS shipped,
+                           TIMESTAMP '2026-03-09 11:59' AS online,
+                           TIMESTAMP '2026-03-09 12:01' AS 统计妥投北京时间,
+                           TIMESTAMP '2026-03-09 04:01' AS "17TRACK妥投UTC"
+                    FROM (VALUES ('USKY3'),('XC01')) w(wh)
+                )
+                SELECT {delivery_days("o.paid")}, {delivery_days("o.created")},
+                       {delivery_days("o.shipped")}, {delivery_days("o.online")} FROM stamps o
+            """).fetchall()
+        self.assertEqual(rows, [(3,2,1,1), (2,2,1,0)])
 
     def test_address_warning_can_use_carrier_status_or_description(self):
         with duckdb.connect() as db:
@@ -159,12 +197,38 @@ class DeliveryRatesTest(unittest.TestCase):
                             self.assertEqual(row["samples"], 2 if basis in ("shipped", "created") else 1)
                             if basis == "created":
                                 self.assertEqual((row["avgDays"], row["p90Days"], trend["avg"]), (7, 7, 7))
+                            if basis == "shipped":
+                                for metric in ("workdayAvgDays", "workdayP90Days"):
+                                    self.assertEqual(row[metric], 4)
+                                    self.assertEqual(trend[metric], 4)
                             if basis == "online":
                                 self.assertEqual(row["deliveryRates"]["2"], 0.0)
                                 self.assertEqual(row["deliveryRates"]["3"], 14.3)
                         self.assertEqual((trend["orders"], trend["rate6"], trend["workdayRate6"]), (7, natural, workday))
                         self.assertEqual((member["orders"], member["deliveryRates"]["6"], member["workdayDeliveryRates"]["6"]),
                                          (7, natural, workday))
+
+    def test_weekend_zero_included_and_missing_ignored(self):
+        from app.delivery_attainment import channel_clocks, channel_spans, WORKDAY_STATS
+        with duckdb.connect() as db:
+            row = db.execute(f"""
+                WITH o AS (
+                    SELECT 'USKY3' AS 仓库, start_bj, end_bj AS 妥投时效终点,
+                           end_bj AS 统计妥投北京时间, NULL::TIMESTAMP AS "17TRACK妥投UTC"
+                    FROM (VALUES
+                        (TIMESTAMP '2026-03-07 06:00', TIMESTAMP '2026-03-09 21:00'),
+                        (TIMESTAMP '2026-03-07 15:00', TIMESTAMP '2026-03-08 20:00'),
+                        (TIMESTAMP '2026-03-07 15:00', NULL),
+                        (TIMESTAMP '2026-03-07 15:00', TIMESTAMP '2026-03-05 18:00')
+                    ) t(start_bj,end_bj)
+                ), delivery_clocks AS (
+                    SELECT date_diff('minute',start_bj,妥投时效终点) AS duration_min,
+                           {channel_clocks("o.start_bj")} FROM o
+                ), {channel_spans()}
+                SELECT count(delivery_weekday_min), {WORKDAY_STATS} FROM scoped
+            """).fetchone()
+        # Local Friday 17:00 to Monday 09:00 is 16 hours, weekend trip is zero.
+        self.assertEqual(row, (2, 0.33, 0.6))
 
     def test_us_curve_counts_through_day_ten_in_both_modes(self):
         with duckdb.connect() as db:
